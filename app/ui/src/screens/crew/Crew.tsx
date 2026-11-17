@@ -21,6 +21,7 @@ import type { Facts } from "./RunSummary";
 import { LIVENESS_MS, headsGrew, initialPick, isWorkerId, isWorking, stalledSince, workersIn } from "./crewLive";
 import { parseWhen } from "../when";
 import { chatItems, lastLine } from "./chat";
+import { LiveFeed } from "./LiveFeed";
 import { DirectorGeneral, SubAgentList } from "../orch/DirectorGeneral";
 import type { SubAgent } from "../orch/DirectorGeneral";
 
@@ -355,6 +356,12 @@ export function Crew() {
         </div>
         <RunFacts scope={n} f={f} />
         <SubAgentList agents={{ list: subAgents, open: openAgent }} />
+        <section className="v-crew__lead-thread" aria-label={S.crew.leadThread}>
+          <Text as="h3" variant="label">{S.crew.leadThread}</Text>
+          {root?.lead_stream
+            ? <LiveFeed stream={root.lead_stream} live={f.live} finished={!f.live} taskFrom={S.crew.runAsk} />
+            : <Text variant="body-sm" muted>{S.crew.noLeadThread}</Text>}
+        </section>
       </section>
     );
   };

@@ -315,6 +315,9 @@ pub struct App {
     runs: Arc<Mutex<HashMap<String, Run>>>,
     /// Worker transcripts by agent id, tailed into stream `w-<agent_id>`.
     transcripts: Mutex<HashMap<String, Transcript>>,
+    /// Each run's own Run lead transcript by session id, tailed into stream `rl-<session_id>`. Apart from
+    /// `transcripts`, so no worker lookup ever finds one.
+    lead_transcripts: Mutex<HashMap<String, Transcript>>,
     /// Held from the caps check until the run is recorded, so two Start clicks
     /// (or two projects at once) cannot both pass the check on the same count.
     launching: Mutex<()>,
@@ -507,6 +510,7 @@ impl App {
             worker_diffs: Arc::new(worker_diff::WorkerDiffs::default()),
             sweeping: Mutex::new(std::collections::HashSet::new()),
             transcripts: Mutex::new(HashMap::new()),
+            lead_transcripts: Mutex::new(HashMap::new()),
             launching: Mutex::new(()),
             limits: Mutex::new(caps::RunLimits::default()),
             run_workers: Mutex::new(HashMap::new()),
@@ -1685,7 +1689,14 @@ impl App {
                 .collect();
             self.refresh_worker_diffs(targets);
         }
-        Ok(node_json(&node, &|id| self.worker_diffs.get(id)))
+        let mut out = node_json(&node, &|id| self.worker_diffs.get(id));
+        // The run's own Run lead transcript, tailed like a worker's: the root (the Run lead's node) names its stream.
+        if let Some((_, r)) = &run
+            && self.pump_run_lead(r).is_ok()
+        {
+            out["lead_stream"] = json!(run_lead_stream(&r.session_id));
+        }
+        Ok(out)
     }
 
     /// Count the workers that are due on a background thread; returns at once.
@@ -1738,6 +1749,30 @@ impl App {
                 .collect()
         };
         self.publish_workers(&run.session_id, &run.run_id, &workers, &ctx);
+        if self.pump_run_lead(run).is_ok() {
+            let recent = self.bus.recent(&run_lead_stream(&run.session_id), INSPECT_BYTES);
+            lock(&self.control).set_run_lead(&run.session_id, recent.iter().map(|l| l.text.to_string()).collect());
+        }
+    }
+
+    /// Tail the run's own Run lead transcript (the main session's, beside its `subagents` folder) into its stream, new
+    /// bytes only, through the allowlist and redacted with the run's nonces and its control nonce, like a worker's.
+    fn pump_run_lead(&self, run: &Run) -> Result<(), Value> {
+        let allow = self.allow()?;
+        let stream = run_lead_stream(&run.session_id);
+        if !bus::valid_stream_id(&stream) {
+            return Err(invalid("session_id", "not a stream id"));
+        }
+        let path = self.claude.join("projects").join(project_slug(&run.cwd)).join(format!("{}.jsonl", run.session_id));
+        let mut red = run.nonces.clone();
+        red.add(lock(&self.control).nonce(&run.session_id));
+        let mut map = lock(&self.lead_transcripts);
+        let tr = map.entry(run.session_id.clone()).or_insert_with(|| Transcript::new(Tailer::new(allow, path), Redactor::default()));
+        tr.absorb(&red);
+        if let Err(e) = tr.pump(&self.bus, &stream) {
+            self.note("transcript_read_failed", &[("kind", e.kind() as u64)]);
+        }
+        Ok(())
     }
 
     fn discover_workers(&self, run: &Run) -> Result<Vec<Worker>, Value> {
@@ -2839,6 +2874,12 @@ const INSPECT_BYTES: usize = 16 * 1024;
 
 fn worker_stream(agent_id: &str) -> String {
     format!("w-{agent_id}")
+}
+
+/// The stream a run's own Run lead transcript is tailed into. `run-` is the run's terminal and `lead-` a
+/// Director-General's; agent ids are hex, so `rl-` never meets a worker's key in the transcript map either.
+fn run_lead_stream(session_id: &str) -> String {
+    format!("rl-{session_id}")
 }
 
 /// Longest reason text sent to the UI.

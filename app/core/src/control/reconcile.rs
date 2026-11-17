@@ -44,7 +44,7 @@ impl Report {
 fn kind_of_tool(tool: &str) -> Option<&'static str> {
     Some(match tool {
         "list_workers" => "list",
-        "inspect_worker" => "inspect",
+        "inspect_worker" | "inspect_run_lead" => "inspect",
         "message_worker" => "message",
         "redirect_worker" => "redirect",
         "stop_worker" => "stop",

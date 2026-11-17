@@ -136,7 +136,16 @@ const stream = [
   "[tool] Write: test/rateLimit.redis.test.ts",
 ].map((text, i) => ({ seq: i + 1, text }));
 
-const diff = `diff --git a/src/server.ts b/src/server.ts
+/** The run's own Run lead transcript (`rl-<session>`), the same line format as a worker's. */
+const LEAD_STREAM = "rl-0f8fad5b-d9cb-469f-a165-70867728950e";
+const leadStream = [
+  `[user] /vajra-deliver {"ask": "Add per-key rate limiting", "run_id": "${RUN}"}`,
+  "I'll plan this as seven tasks: a limiter design, the middleware, the keys page, the 429 body, a Redis store, docs and the checks.",
+  "[tool] Workflow: vajra-deliver",
+  "The plan is approved. Dispatching t1 to the Architect first; t2 and t3 start once the design lands.",
+].map((text, i) => ({ seq: i + 1, text }));
+
+const diff =`diff --git a/src/server.ts b/src/server.ts
 --- a/src/server.ts
 +++ b/src/server.ts
 @@ -12,7 +12,9 @@ import { errors } from "./http/errors";
@@ -224,6 +233,7 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
     "deliver-20261106-0915": { session_id: "s-0915", run_id: "20261106-0915", cwd: "~/code/harbor-web" },
   } }),
   stream_window: (args?: Record<string, unknown>) => {
+    if (args?.stream === LEAD_STREAM) return { lines: leadStream, head_seq: leadStream.length, first_seq: 1, at_start: true, at_end: true, gap: false };
     if (typeof args?.stream === "string" && args.stream.startsWith("orchestrator-")) {
       const dg = [
         "you\tWhere are we on rate limiting?",
@@ -290,7 +300,7 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
     { task: `${RUN}.t3`, title: "Show limits on the API keys page", owner: "Frontend", criterion: "AC-3", status: "not_run", head: null, path: null, commands: null, report: null },
   ] }),
   active_runs: () => ({ count: 1, runs: [{ run_id: RUN, campaign: SLUG }] }),
-  crew: () => crew,
+  crew: () => ({ ...crew, lead_stream: LEAD_STREAM }),
   // Closing finished workers: the Architect has work only its worktree holds; the Docs writer was closed on its own.
   closeout_status: () => ({ workers: [
     { worker: "architect", state: "unsaved_work", changed_files: 3, unpushed_commits: 2, no_upstream: false },
@@ -303,7 +313,10 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
   act_close_finished: () => ({ receipt: { action_id: "a_fixture3", state: "done" }, result: { closed: [], skipped: [{ worker: "architect", label: "t1", reason: "unsaved_work", changed_files: 3, unpushed_commits: 2, no_upstream: false, busy_terminals: 0 }, { worker: "verifier", label: "t5", reason: "terminal_busy", changed_files: 0, unpushed_commits: 0, no_upstream: false, busy_terminals: 2 }] } }),
   worktree_info: (a) => ({ worker: String(a?.worker), worktree: `.claude/worktrees/${String(a?.worker)}`, branch: `vajra/${RUN}/t2`, base: "4e1c9a2" }),
   // A paused feed counts what is new past the last row it shows.
-  tail: (args?: Record<string, unknown>) => ({ lines: stream.filter((l) => l.seq > Number(args?.afterSeq ?? 0)), gap: false, head_seq: stream.length, spill_start: null, spill_end: null }),
+  tail: (args?: Record<string, unknown>) => {
+    const s = args?.stream === LEAD_STREAM ? leadStream : stream;
+    return { lines: s.filter((l) => l.seq > Number(args?.afterSeq ?? 0)), gap: false, head_seq: s.length, spill_start: null, spill_end: null };
+  },
   control_message: () => ({ action_id: `a_fix${Date.now().toString(16)}`, state: "queued" }),
   control_redirect: () => ({ action_id: `a_fix${Date.now().toString(16)}`, state: "queued" }),
   task: () => ({ task: { title: "Token bucket middleware", owner_agent: "bhima", deps: ["t1"], files: ["src/middleware/rateLimit.ts", "src/server.ts"], acceptance: ["AC-1", "AC-3"], attempts: 1 } }),

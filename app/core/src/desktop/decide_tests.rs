@@ -434,7 +434,7 @@ fn approve_and_reject_are_not_reachable_from_the_lead() {
         assert!(!crate::sessions::argv::LEAD_TOOLS.contains(tool), "{tool}");
     }
     let names: Vec<String> = crate::control::mcp::tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-    assert_eq!(names.len(), 6);
+    assert_eq!(names.len(), 7);
     assert!(names.iter().all(|n| !n.starts_with("start") && !n.contains("dismiss")), "{names:?}");
     assert!(names.iter().all(|n| !n.contains("approve") && !n.contains("reject")), "{names:?}");
 }

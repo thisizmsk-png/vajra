@@ -193,3 +193,39 @@ describe("the Lead's chat", () => {
     await waitFor(() => expect(screen.getByRole("log", { name: L.label }).textContent).toContain("Working on the bucket."));
   });
 });
+
+describe("the Run lead's own thread", () => {
+  const openRunLead = (crew: CrewNodeDto & { lead_stream?: string }) => {
+    const f = fakeIpc({
+      ...liveRun(), crew, task: { task: {} },
+      lead_status: { available: true, busy: false, name: "Lead", stream: "lead-r1", generation: 1 },
+      stream_window: (a?: Record<string, unknown>) => (a?.stream === "rl-s1" ? win(["[user] Add rate limiting", "Dispatching t2 to the Backend worker."]) : win(["Working."])),
+    });
+    setTransport(f.transport);
+    window.location.hash = "#/crew?slug=camp&id=r1";
+    render(<Live><Crew /></Live>);
+    return f;
+  };
+  const pickRunLead = async () =>
+    fireEvent.click(within(await screen.findByRole("tree")).getByText(S.crew.runLead).closest("[role=treeitem]") as HTMLElement);
+
+  it("reads the stream the core names, read only: no message box of its own", async () => {
+    const f = openRunLead({ ...tree, lead_stream: "rl-s1" });
+    await pickRunLead();
+    const thread = await screen.findByRole("region", { name: S.crew.leadThread });
+    await waitFor(() => expect(within(thread).getByRole("log", { name: L.label }).textContent).toContain("Dispatching t2 to the Backend worker."));
+    // It opens with the run's ask, not a task from a Run lead.
+    expect(within(thread).getByText(S.crew.runAsk)).toBeTruthy();
+    expect(within(thread).queryByText(L.fromLeadTask)).toBeNull();
+    expect(within(thread).queryByRole("textbox")).toBeNull();
+    expect(f.calls.some((c) => c.cmd === "stream_window" && c.args?.stream === "rl-s1")).toBe(true);
+  });
+
+  it("says so when the core names no stream, and reads none", async () => {
+    const f = openRunLead(tree);
+    await pickRunLead();
+    const thread = await screen.findByRole("region", { name: S.crew.leadThread });
+    expect(within(thread).getByText(S.crew.noLeadThread)).toBeTruthy();
+    expect(f.calls.some((c) => String(c.args?.stream ?? "").startsWith("rl-"))).toBe(false);
+  });
+});

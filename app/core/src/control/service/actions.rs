@@ -55,6 +55,32 @@ impl Service {
         Ok(out)
     }
 
+    /// One run's own Run lead: its run, session, worker count and last transcript lines, every line untrusted agent
+    /// output and redacted. Read only. Only a run in the caller's scope is found: a Director-General sees its project's.
+    pub fn inspect_run_lead(&mut self, actor: Actor, run_id: &str, lines: u64) -> Result<Value> {
+        if !(1..=MAX_LINES).contains(&lines) {
+            return Err(ControlError::InvalidArgs(format!("lines must be 1..={MAX_LINES}")));
+        }
+        let now = SystemTime::now();
+        let hits: Vec<&Session> = self.in_scope().filter(|s| s.run_id == run_id).collect();
+        // Not a live run this caller may see (or, never in practice, two sessions claiming one run id): refused alike.
+        let [s] = hits.as_slice() else { return Err(ControlError::RunNotCurrent) };
+        let red = self.redactor();
+        let skip = s.lead_lines.len().saturating_sub(lines as usize);
+        let tail: Vec<Value> = s.lead_lines[skip..].iter().map(|l| untrusted(&red.clean(l))).collect();
+        let out = json!({
+            "run_id": s.run_id, "session_id": s.id, "role": "run_lead",
+            "workers": s.workers.len(), "live_workers": s.workers.iter().filter(|w| !w.finished()).count(),
+            "lines": tail,
+        });
+        let sid = s.id.clone();
+        let mut a = self.new_action(Kind::Inspect, actor, None, now)?;
+        a.session_id = sid;
+        a.run_id = run_id.to_string();
+        self.record(&a, State::Done, json!({}), now)?;
+        Ok(out)
+    }
+
     // ------------------------------------------------------------ messages
 
     pub fn message_worker(&mut self, actor: Actor, worker: &str, text: &str) -> Result<Value> {

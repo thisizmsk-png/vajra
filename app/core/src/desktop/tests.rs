@@ -893,6 +893,50 @@ fn the_core_refreshes_workers_and_transcripts_without_a_crew_view() {
 }
 
 #[test]
+fn the_core_tails_a_runs_own_run_lead_redacted_and_apart_from_its_workers() {
+    // Part 2: the Director-General reads each run's Run lead. Its transcript (the main session's, beside `subagents`)
+    // is tailed into `rl-<session_id>`, with the run's nonces and its control nonce redacted, and no worker lookup
+    // ever finds it.
+    let t = Tmp::new();
+    let app = t.app();
+    let sid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let cwd = t.0.join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    let (_, first) = seed_worker(&t, &cwd, sid);
+    let lead = t.home().join(".claude/projects").join(project_slug(&cwd)).join(format!("{sid}.jsonl"));
+    fs::write(&lead, format!("{}\n", first.replace("Run these Bash commands", "LEAD-MARKER run these Bash commands"))).unwrap();
+    let launch = "ab".repeat(16);
+    let stream = format!("run-{sid}");
+    app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: cwd.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
+    let mut nonces = Redactor::default();
+    nonces.add(Some(&launch));
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: cwd.clone(), nonces });
+    lock(&app.control).start_session(sid, "20261105-1230").unwrap();
+    let control = lock(&app.control).nonce(sid).unwrap().to_string();
+    append_echo(&lead, &first, &format!("{launch} {control}"));
+    app.refresh_workers();
+    let i = lock(&app.control).inspect_run_lead(Actor::Lead, "20261105-1230", 50).unwrap();
+    let text = i.to_string();
+    assert!(text.contains("LEAD-MARKER"), "{i}");
+    assert!(text.contains("steer"), "the echo line is there: {i}");
+    assert!(!text.contains(&launch) && !text.contains(&control), "{i}");
+    let rl = app.bus.tail(&format!("rl-{sid}"), 0, MAX_PAGE);
+    assert!(rl.lines.iter().any(|l| l.text.contains("LEAD-MARKER")));
+    assert!(rl.lines.iter().all(|l| !l.text.contains(&launch) && !l.text.contains(&control)));
+    // The stream carries only new bytes on the next refresh.
+    let n = rl.lines.len();
+    app.refresh_workers();
+    assert_eq!(app.bus.tail(&format!("rl-{sid}"), 0, MAX_PAGE).lines.len(), n);
+    // The lead is not a worker: not in the workers map, the worktree lookup, or the Lead's inspect.
+    assert!(app.crew_worktree(sid).is_err() && app.crew_worktree(&format!("rl-{sid}")).is_err());
+    assert!(lock(&app.control).inspect_worker(Actor::Lead, sid, 10).is_err());
+    // The crew tree names the stream, so the UI never builds it.
+    let tree = app.crew("c", "20261105-1230").unwrap();
+    assert_eq!(tree["lead_stream"], format!("rl-{sid}"), "{tree}");
+    app.sup.kill(&stream).unwrap();
+}
+
+#[test]
 fn task_metadata_is_derived_from_the_journal_label_and_resolves_task_calls() {
     // Review P2: every discovered worker used to publish task_id/round = None, so `t1` never resolved.
     assert_eq!(task_meta("20261105-1810", "task.t1.r2"), (Some("20261105-1810.t1".into()), Some(2)));

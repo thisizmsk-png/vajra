@@ -63,6 +63,8 @@ struct Session {
     dir: SessionDir,
     nonce: String,
     workers: Vec<WorkerInfo>,
+    /// The newest lines of the run's own Run lead transcript, already redacted by discovery (redacted again on read).
+    lead_lines: Vec<String>,
     /// The project the run belongs to (ADR-15 2.3), set by the app at launch. Its Director-General sees this session.
     project: Option<String>,
 }
