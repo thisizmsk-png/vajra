@@ -136,6 +136,8 @@ edit() {{ echo "worker line" >> src/lib.rs; }}
 echo "start $(basename "$WT") $(perl -MTime::HiRes=time -e 'printf "%.3f", time')" >> '{log}'
 case "$MODE" in
   edit|wide|net|nodeny) edit ;;
+  # Codex's own session file records what the turn spent (a Codex writer; the stream is not read for it).
+  usage) edit; printf '{{"type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":1200,"cached_input_tokens":600,"output_tokens":60}}}}}}}}\n' >> "$D/rollout-x-$TID.jsonl" ;;
   flood) perl -e 'print "x" x 1000, "\n" for 1..400'; edit ;;
   slow) edit; sleep 0.4 ;;
   edit_then_504) edit; echo 'unexpected status 504 Gateway Timeout'; exit 1 ;;
@@ -2050,6 +2052,43 @@ fn a_forged_result_line_on_the_checks_terminal_does_not_pass_the_round() {
         let rv = card.checks.iter().find(|c| c["kind"] == "review").unwrap();
         assert_eq!(rv["valid"], false, "{file}: the review's answer is refused, never the forged one: {rv}");
     }
+}
+
+/// #301: through the real worker runtime and the run protocol with a hash-chained log, a Codex writer's usage (read from
+/// its own session file) reaches the log as a worker receipt and a run receipt that is its sum, before the last anchor.
+#[test]
+fn a_real_workers_usage_lands_in_the_run_log_as_receipts() {
+    use crate::desktop::phases::{CoreGate, GateConfig};
+    use crate::desktop::plan::{Criterion, PlanTask};
+    use crate::desktop::runlog::{Kind as LogKind, WorkerTokens};
+    use crate::desktop::runlog_store::RunLog;
+    use crate::desktop::runproto::*;
+    let r = rig("usage", Opts { mode: "usage", ..Opts::default() });
+    let seats = vec![seat("w1", "codex")];
+    let cfg = RunConfig {
+        project: "p".into(), run: "r1".into(), repo: r.repo.clone(), base: r.base.clone(), ask: "add a worker line".into(), seats: seats.clone(),
+        max_in_flight: 4, limits: Limits { rounds: 1, ..Limits::default() }, redact: Redactor::default(),
+    };
+    let gate = CoreGate::new(GateConfig { project: "p".into(), repo: r.repo.clone(), seats, defaults: Vec::new(), redact: Redactor::default() }, Arc::new(r.rt.clone()));
+    let log = Arc::new(RunLog::open(&r.d.join("runlog"), "r1").unwrap());
+    let p = RunProtocol::new(cfg, Arc::new(CoreWorkers { rt: r.rt.clone(), gw: r.gw.clone() }), Arc::new(gate), Arc::new(SystemClock::default())).with_log(log.clone(), None);
+    let task = PlanTask {
+        id: "t1".into(), title: "add the line".into(), owner_role: "backend".into(), files: vec!["src/**".into()], deps: vec![], criteria: vec!["ac-1".into()],
+        brief: "Add a line to src/lib.rs.".into(), touches_security: false,
+    };
+    let crit = vec![Criterion { id: "ac-1".into(), criterion: "the line is there".into(), check: "grep -q worker src/lib.rs".into() }];
+    p.plan_tasks(PlanInput { round: 1, criteria: Some(crit), tasks: vec![task], ..PlanInput::default() }).unwrap();
+    let Dispatched::Ticket { ticket, .. } = p.dispatch_worker("t1").unwrap() else { panic!("held") };
+    p.await_any(std::slice::from_ref(&ticket), Duration::from_secs(20)).unwrap().ended.expect("the worker ended");
+    p.stop();
+    p.flush_record();
+    let used = WorkerTokens { fresh: Some(600), cache_write: None, cache_read: Some(600), output: Some(60) };
+    let entries = log.since(0, 500).0;
+    let workers: Vec<_> = entries.iter().filter_map(|e| match &e.kind { LogKind::WorkerReceipt { task, tokens, .. } => Some((task.clone(), *tokens)), _ => None }).collect();
+    assert_eq!(workers, vec![("t1".to_string(), used)], "the worker's figures, from its own session file");
+    assert!(entries.iter().any(|e| matches!(&e.kind, LogKind::RunReceipt { workers: 1, tokens } if *tokens == used)));
+    // That the signed record covers them is `each_workers_tokens_are_logged_and_add_up_to_the_runs_inside_the_signed_prefix`,
+    // which has a record to anchor into; this rig has none.
 }
 
 /// vajra-63's H1 residual: a background process prints a forged Codex `agent_message` between the model's last one
