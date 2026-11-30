@@ -347,7 +347,7 @@ pub fn codex_profile_name() -> std::io::Result<String> {
     Ok(format!("vajra-{}", crate::control::nonce::random_hex(8)?))
 }
 
-fn valid_profile_name(n: &str) -> bool {
+pub(crate) fn valid_profile_name(n: &str) -> bool {
     n.strip_prefix("vajra-").is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
 }
 
