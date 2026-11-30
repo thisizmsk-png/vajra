@@ -345,3 +345,19 @@ fn a_director_general_steers_a_worker_only_in_an_owner_turn_once_per_worker() {
     s.call_tool_for_run(Some(RUN_A), "message_worker", &json!({"worker": w, "text": "y"})).unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// bhishma on #308, N1: the once-per-worker count is per resolved worker. One worker answers to its agent id, the
+/// `agent:` form, its task id and its engine id; after one name was used in an owner turn, every other is refused.
+#[test]
+fn a_second_name_for_the_same_worker_in_one_owner_turn_is_refused() {
+    let (mut s, dir) = setup();
+    let call = |s: &mut Service, tool: &str, w: &str| s.call_tool_for_project(PA, 1, tool, &json!({"worker": w, "text": "x"}));
+    call(&mut s, "message_worker", "t1").unwrap();
+    for name in ["62270000aaaa0000a", "agent:62270000aaaa0000a", "bhima", "t1"] {
+        for tool in ["message_worker", "redirect_worker"] {
+            assert_eq!(refused(call(&mut s, tool, name)), relay::ONE_PER_WORKER, "{tool} {name}");
+        }
+    }
+    assert_eq!(queue(&dir, A).len(), 1);
+    let _ = fs::remove_dir_all(&dir);
+}

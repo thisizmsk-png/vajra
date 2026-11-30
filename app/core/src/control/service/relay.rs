@@ -62,14 +62,21 @@ impl Service {
     /// worker on its own. A run's own Lead (not project-bound) is not gated here. `send` is the message or redirect.
     pub(super) fn owner_turn_steer(&mut self, worker: &str, send: impl FnOnce(&mut Self) -> Result<Value>) -> Result<Value> {
         let Some((project, _)) = self.bound_project.clone() else { return send(self) };
+        // The count is kept per resolved worker, never per name (bhishma on #308, N1): one worker answers to its agent
+        // id, the `agent:` form, its task id or suffix and its engine id. A core worker has one name, `core:<ticket>`.
+        // A name that resolves to nothing keeps itself as the key; its send fails and records nothing.
+        let key = match worker.strip_prefix(CORE_PREFIX) {
+            Some(_) => worker.to_string(),
+            None => self.resolve(worker).map(|(sid, w)| format!("{sid}/{}", w.key())).unwrap_or_else(|_| worker.to_string()),
+        };
         match self.owner_turns.get(&project) {
             None => return Err(ControlError::RelayRefused(NO_OWNER_TURN)),
-            Some(t) if t.steered.iter().any(|w| w == worker) => return Err(ControlError::RelayRefused(ONE_PER_WORKER)),
+            Some(t) if t.steered.contains(&key) => return Err(ControlError::RelayRefused(ONE_PER_WORKER)),
             Some(_) => {}
         }
         let out = send(self)?;
         if let Some(t) = self.owner_turns.get_mut(&project) {
-            t.steered.push(worker.to_string());
+            t.steered.push(key);
         }
         Ok(out)
     }
