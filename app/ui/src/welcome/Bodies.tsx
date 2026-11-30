@@ -225,17 +225,19 @@ export function EngineBody({ engine }: { engine: SetupList["engine"] | null }) {
     if (!w) return setCopy(C.engine.copyFailed);
     w.then(() => setCopy(C.engine.copied), () => setCopy(C.engine.copyFailed));
   };
+  // Walkthrough F2: no line that would work (a leftover folder, or no checked engine copy in this app) is a plain
+  // message, never a line that can only fail.
+  if (!engine.line) return <Text variant="body-sm">{engine.reason === "leftover_folder" ? C.engine.leftover : C.engine.noBundle}</Text>;
   return (
     <>
       <Text variant="body-sm">{C.engine.intro}</Text>
-      {engine.reason === "leftover_folder" && <Text variant="body-sm">{C.engine.leftover}</Text>}
       <ol className="v-wel__steps">{C.engine.steps.map((s) => <li key={s}>{s}</li>)}</ol>
       <div className="v-wel__codewrap">
         <pre className="v-wel__code" tabIndex={0} aria-label={C.engine.lines}>{engine.command}</pre>
         <Button size="sm" onClick={doCopy} data-autofocus>{C.engine.copy}</Button>
       </div>
       <div role="status" className="v-wel__live">{copy && <Text variant="body-sm">{copy}</Text>}</div>
-      <Text variant="body-sm" muted>{C.engine.changes}</Text>
+      <Text variant="body-sm" muted>{C.engine.changes[engine.line]}</Text>
     </>
   );
 }

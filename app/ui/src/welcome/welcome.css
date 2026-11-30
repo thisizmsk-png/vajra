@@ -53,7 +53,7 @@
 .v-wel__more { padding: var(--space-xs) 0 var(--space-md) 24px; }
 .v-wel__steps { margin: 0; padding-left: 18px; font-size: 12px; line-height: 17px; color: var(--c-text-secondary); }
 .v-wel__codewrap { display: flex; align-items: flex-start; gap: var(--space-sm); }
-.v-wel__code { flex: 1; min-width: 0; margin: 0; padding: var(--space-sm) 10px; background: var(--c-background); border: 1px solid var(--c-border); border-radius: var(--radius-md); font: 400 12px/18px var(--font-mono); color: var(--c-text); white-space: pre; overflow-x: auto; user-select: text; }
+.v-wel__code { flex: 1; min-width: 0; margin: 0; padding: var(--space-sm) 10px; background: var(--c-background); border: 1px solid var(--c-border); border-radius: var(--radius-md); font: 400 12px/18px var(--font-mono); color: var(--c-text); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .v-wel__code:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 2px; }
 
 /* A live region stays in the page so its message is announced; while empty it takes no room (it cancels the body's gap). */

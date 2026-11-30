@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
 import { forgetRead } from "../src/reads";
+import { parseSetupList } from "../src/setupContract";
 import { Shell } from "../src/Shell";
 import { CheckList, CheckRow } from "../src/welcome/CheckRow";
 import { derive } from "../src/welcome/model";
@@ -35,8 +36,10 @@ const setupRow = (id: string, name: string, state: string, version: string | nul
 const setup = (claude: "installed" | "manual", engine: boolean) => ({
   schema: "vajra.harness_setup/1",
   rows: [setupRow("claude", "Claude Code", claude, claude === "installed" ? "2.1.323" : null), setupRow("codex", "Codex CLI", "manual", null), setupRow("gemini", "Gemini CLI", "manual", null)],
-  engine: { installed: engine, command: "bash ~/.claude/skills/vajra/scripts/install.sh" },
+  engine: { installed: engine, command: BUNDLED, line: "bundled" },
 });
+const TGZ = "/Applications/Vajra Desktop.app/Contents/Resources/engine/engine.tgz";
+const BUNDLED = `echo '${"a".repeat(64)}  ${TGZ}' | /usr/bin/shasum -a 256 -c && /bin/mkdir -p ~/.claude/skills && /bin/mkdir ~/.claude/skills/vajra && /usr/bin/tar -xzf '${TGZ}' -C ~/.claude/skills/vajra && /bin/bash ~/.claude/skills/vajra/scripts/install.sh`;
 
 interface World { discover: unknown; pre: unknown; claude: "installed" | "manual"; login: "signed_in" | "signed_out" | "not_installed"; engine: boolean; listed?: boolean; extra?: Record<string, unknown> }
 let f: ReturnType<typeof fakeIpc>;
@@ -165,21 +168,53 @@ describe("welcome: the seven states in the design", () => {
     fireEvent.click((await screen.findAllByRole("radio"))[0]);
     await waitFor(() => expect(rowHead(W.engine.title).getAttribute("aria-expanded")).toBe("true"));
     expect(screen.getByText(W.engine.intro)).toBeTruthy();
-    expect(screen.getByLabelText(W.engine.lines).textContent).toContain("bash ~/.claude/skills/vajra/scripts/install.sh");
+    expect(screen.getByLabelText(W.engine.lines).textContent).toBe(BUNDLED);
     expect(screen.getByRole("button", { name: W.engine.copy })).toBeTruthy();
+    // The small print is the one for the line shown: it stages the app's own copy, then runs it (walkthrough F2).
+    expect(screen.getByText(W.engine.changes.bundled)).toBeTruthy();
+    expect(screen.queryByText(W.engine.changes.skills_copy)).toBeNull();
+    expect(within(rowHead(W.engine.title)).getByText(W.engine.missingSummary)).toBeTruthy();
     expect(within(rowHead(W.agent.title)).getByText(W.agent.readySummary("Claude Code", "2.1.323"))).toBeTruthy();
     expect(screen.getByText(W.finish(1))).toBeTruthy();
     expect(startButton().getAttribute("aria-disabled")).toBe("true");
     expect(screen.queryByText(W.engine.leftover)).toBeNull();
   });
 
-  it("5 engine missing with a leftover folder: says to move it to the Trash, and still shows the line", async () => {
-    const leftover = { ...setup("installed", false), engine: { installed: false, command: "bash ~/.claude/skills/vajra/scripts/install.sh", state: "missing", one_click: false, reason: "leftover_folder" } };
+  it("5 engine missing, copy already in the skills folder: the line runs it, and the small print says so", async () => {
+    const copy = { ...setup("installed", false), engine: { installed: false, command: "bash ~/.claude/skills/vajra/scripts/install.sh", state: "missing", one_click: false, reason: null, line: "skills_copy" } };
+    boot({ pre: { rows: GIT_OK, start_enabled: true }, claude: "installed", login: "signed_in", extra: { setup_list: () => copy } });
+    fireEvent.click((await screen.findAllByRole("radio"))[0]);
+    await waitFor(() => expect(rowHead(W.engine.title).getAttribute("aria-expanded")).toBe("true"));
+    expect(screen.getByLabelText(W.engine.lines).textContent).toBe("bash ~/.claude/skills/vajra/scripts/install.sh");
+    expect(screen.getByText(W.engine.changes.skills_copy)).toBeTruthy();
+    expect(screen.queryByText(W.engine.changes.bundled)).toBeNull();
+  });
+
+  it("5 engine missing with a leftover folder: says to move it to the Trash, and shows no line that could only fail", async () => {
+    const leftover = { ...setup("installed", false), engine: { installed: false, command: "", state: "missing", one_click: false, reason: "leftover_folder", line: null } };
     boot({ pre: { rows: GIT_OK, start_enabled: true }, claude: "installed", login: "signed_in", extra: { setup_list: () => leftover } });
     fireEvent.click((await screen.findAllByRole("radio"))[0]);
     await waitFor(() => expect(rowHead(W.engine.title).getAttribute("aria-expanded")).toBe("true"));
     expect(screen.getByText(W.engine.leftover)).toBeTruthy();
-    expect(screen.getByLabelText(W.engine.lines).textContent).toContain("bash ~/.claude/skills/vajra/scripts/install.sh");
+    expect(screen.queryByLabelText(W.engine.lines)).toBeNull();
+    expect(screen.queryByRole("button", { name: W.engine.copy })).toBeNull();
+  });
+
+  it("5 engine missing, no checked engine copy in the app (walkthrough F2): a plain message, no Terminal line", async () => {
+    const none = { ...setup("installed", false), engine: { installed: false, command: "", state: "missing", one_click: false, reason: "no_bundled_engine", line: null } };
+    boot({ pre: { rows: GIT_OK, start_enabled: true }, claude: "installed", login: "signed_in", extra: { setup_list: () => none } });
+    fireEvent.click((await screen.findAllByRole("radio"))[0]);
+    await waitFor(() => expect(rowHead(W.engine.title).getAttribute("aria-expanded")).toBe("true"));
+    expect(screen.getByText(W.engine.noBundle)).toBeTruthy();
+    expect(within(rowHead(W.engine.title)).getByText(W.engine.noLineSummary)).toBeTruthy();
+    expect(screen.queryByLabelText(W.engine.lines)).toBeNull();
+    expect(screen.queryByText(W.engine.intro)).toBeNull();
+    expect(screen.queryByText(/~\/\.claude\/skills\/vajra\/scripts/)).toBeNull();
+  });
+
+  it("a line of unknown kind is never shown: its small print could not say what it does", () => {
+    const r = parseSetupList({ ...setup("installed", false), engine: { installed: false, command: "bash ~/.claude/skills/vajra/scripts/install.sh", state: "missing", one_click: false, reason: null, line: "magic" } });
+    expect(r.ok && r.value.engine).toMatchObject({ command: "", line: null });
   });
 
   it("6 ready: the three rows collapse, the ask gets focus, Start run sends the same call Start a run sends", async () => {

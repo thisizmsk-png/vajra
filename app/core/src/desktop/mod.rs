@@ -1209,14 +1209,19 @@ impl App {
         let mut l = crate::providers::setup::list_marked(&self.provider_probe(), engine, &marks);
         use crate::providers::install::engine::flow;
         l.engine = crate::providers::setup::engine_row(engine, flow::installing(&self.home), flow::interrupted(&self.data), &marks);
+        use crate::providers::install::engine::manual::Source;
         let line = self.engine_line();
         l.engine.command = line.command;
-        l.engine.reason = (line.leftover && !l.engine.installed).then_some("leftover_folder");
+        (l.engine.line, l.engine.reason) = match line.source {
+            Source::Bundled | Source::SkillsCopy => (Some(line.source.wire()), None),
+            Source::Leftover | Source::Unavailable => (None, (!l.engine.installed).then_some(line.source.wire())),
+        };
         serde_json::to_value(l).map_err(|e| fail("internal", e))
     }
 
     /// The Terminal line that installs the engine by hand (red team G2 M1): from the engine bundled in this app when
-    /// the build pinned it and nothing is at the skills folder yet, else the catalog's command.
+    /// the build pinned it and nothing is at the skills folder yet, the catalog's command when a copy with an installer
+    /// is already there, else no line (walkthrough F2).
     fn engine_line(&self) -> crate::providers::install::engine::manual::Line {
         let fallback = crate::providers::catalog::catalog().map_or_else(|_| preflight::INSTALL_CMD.to_string(), |c| c.engine_scripts.manual_command.clone());
         let resources = lock(&self.resources).clone();
