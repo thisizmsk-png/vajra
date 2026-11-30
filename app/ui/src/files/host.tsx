@@ -28,8 +28,8 @@ export function FilesSide({ project }: { project: Pick<Project, "id" | "register
 }
 
 /** "Open file..." for a registered project; mounted once it has been asked for, so its chunk loads on first use. */
-export function QuickOpenHost({ project }: { project: Pick<Project, "id" | "registered"> | null }) {
+export function QuickOpenHost({ project, onOpened }: { project: Pick<Project, "id" | "registered"> | null; onOpened?: () => void }) {
   const f = useFiles();
   if (!project?.registered || !f.quickOpen) return null;
-  return <Suspense fallback={null}><Quick projectId={project.id} /></Suspense>;
+  return <Suspense fallback={null}><Quick projectId={project.id} onOpened={onOpened} /></Suspense>;
 }

@@ -13,6 +13,34 @@ type Row = { e: Entry; level: number; parent: string | null } | { note: string; 
 
 const STATUS_MARK: Record<string, string> = { M: "M", A: "A", D: "D", R: "R" };
 
+// Folders first, then by name in code-unit order, as the core lists them, so merging in deleted entries keeps its order.
+const sortEntries = (list: Entry[]) =>
+  list.sort((a, b) => ((a.kind === "dir") === (b.kind === "dir") ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : a.kind === "dir" ? -1 : 1));
+
+/** Deleted files from the changed list as tree entries under their folders, with every folder on their way. */
+export function deletedEntries(changes: ReadonlyMap<string, Change>): { children: Map<string, Entry[]>; dirs: Set<string> } {
+  const children = new Map<string, Entry[]>();
+  const dirs = new Set<string>();
+  const add = (parent: string, e: Entry) => {
+    const list = children.get(parent) ?? [];
+    if (!list.some((x) => x.name === e.name)) list.push(e);
+    children.set(parent, list);
+  };
+  for (const c of changes.values()) {
+    if (c.status !== "D") continue;
+    const parts = c.path.split("/").filter(Boolean);
+    if (!parts.length) continue;
+    for (let i = 0; i < parts.length; i++) {
+      const path = parts.slice(0, i + 1).join("/");
+      const parent = parts.slice(0, i).join("/");
+      const last = i === parts.length - 1;
+      if (!last) dirs.add(path);
+      add(parent, { name: parts[i], path, kind: last ? "file" : "dir", link: false, size: null, ignored: false });
+    }
+  }
+  return { children, dirs };
+}
+
 export function FileTree({ projectId, worktree, showIgnored, filter, changes, selected, onOpen }: {
   projectId: string;
   worktree: string | null;
@@ -29,12 +57,19 @@ export function FileTree({ projectId, worktree, showIgnored, filter, changes, se
   const refs = useRef(new Map<string, HTMLLIElement>());
   const gen = useRef(0);
 
+  // Files deleted since the base are not on disk, so no listing has them: they (and any folder that now exists only
+  // because of them) are merged in from the changed files, so a deletion can be opened to its Changes view.
+  const ghosts = useMemo(() => deletedEntries(changes), [changes]);
+  const ghostRef = useRef(ghosts);
+  ghostRef.current = ghosts;
+
   const load = useCallback((path: string) => {
     const g = gen.current;
     setFolders((m) => new Map(m).set(path, { state: "loading", entries: m.get(path)?.entries ?? [], truncated: false }));
     filesApi.list(projectId, worktree, path, showIgnored).then(
       (l) => g === gen.current && setFolders((m) => new Map(m).set(path, { state: "ok", entries: l.entries, truncated: l.truncated })),
-      () => g === gen.current && setFolders((m) => new Map(m).set(path, { state: "error", entries: [], truncated: false })),
+      // A folder that is gone from disk but holds deleted files is shown with those files alone.
+      () => g === gen.current && setFolders((m) => new Map(m).set(path, { state: ghostRef.current.dirs.has(path) ? "ok" : "error", entries: [], truncated: false })),
     );
   }, [projectId, worktree, showIgnored]);
 
@@ -69,19 +104,25 @@ export function FileTree({ projectId, worktree, showIgnored, filter, changes, se
   const q = filter.trim().toLowerCase();
   const rows = useMemo(() => {
     const out: Row[] = [];
+    // A folder's entries: what the core listed, plus deleted files and gone folders it does not list.
+    const entriesOf = (path: string): Entry[] => {
+      const listed = folders.get(path)?.entries ?? [];
+      const extra = (ghosts.children.get(path) ?? []).filter((g) => !listed.some((e) => e.name === g.name));
+      return extra.length ? sortEntries([...listed, ...extra]) : listed;
+    };
     // Whether a loaded entry, or something loaded under it, matches the filter.
     const matches = (e: Entry): boolean => {
       if (!q || e.path.toLowerCase().includes(q)) return true;
-      const f = e.kind === "dir" ? folders.get(e.path) : undefined;
-      return !!f && f.entries.some(matches);
+      return e.kind === "dir" && (folders.has(e.path) || ghosts.dirs.has(e.path)) && entriesOf(e.path).some(matches);
     };
     const walk = (path: string, level: number, parent: string | null) => {
       const f = folders.get(path);
       if (!f) return;
-      if (f.state === "loading" && !f.entries.length) return void out.push({ note: S.files.loading, level, key: `${path}#loading` });
+      const entries = entriesOf(path);
+      if (f.state === "loading" && !entries.length) return void out.push({ note: S.files.loading, level, key: `${path}#loading` });
       if (f.state === "error") return void out.push({ note: S.files.loadFailed, level, key: `${path}#error` });
-      if (!f.entries.length && path === "") return void out.push({ note: S.files.empty, level, key: "#empty" });
-      for (const e of f.entries) {
+      if (!entries.length && path === "") return void out.push({ note: S.files.empty, level, key: "#empty" });
+      for (const e of entries) {
         if (!matches(e)) continue;
         out.push({ e, level, parent });
         // With a filter, folders holding a match are shown open.
@@ -91,7 +132,7 @@ export function FileTree({ projectId, worktree, showIgnored, filter, changes, se
     };
     walk("", 1, null);
     return out;
-  }, [folders, open, q]);
+  }, [folders, open, q, ghosts]);
 
   const items = rows.filter((r): r is Extract<Row, { e: Entry }> => "e" in r);
   const focusPath = focus && items.some((r) => r.e.path === focus) ? focus : (items[0]?.e.path ?? null);

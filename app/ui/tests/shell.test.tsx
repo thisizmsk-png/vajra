@@ -643,6 +643,36 @@ describe("Files: the side panel (⌘E), Open file (⌘P) and the Files view", ()
     expect(await screen.findByRole("button", { name: "main.ts", current: true })).toBeTruthy();
   });
 
+  it("⌘P from Settings, where the side panel cannot show, goes to the Files view with the file open", async () => {
+    boot(`#/p/${T}/settings`, files);
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "project_list")).toBe(true));
+    await act(async () => {});
+    key("p");
+    const search = await screen.findByRole("combobox", { name: S.files.openFileSearch });
+    fireEvent.change(search, { target: { value: "main" } });
+    await screen.findByRole("option", { name: /main\.ts/ });
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(window.location.hash).toBe(`#/p/${T}/files`));
+    expect(await screen.findByRole("tree", { name: S.files.tree })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "main.ts", current: true })).toBeTruthy();
+  });
+
+  it("Open file lists files deleted since the base and opens one to its changes", async () => {
+    boot(`#/p/${T}/orch`, {
+      ...files,
+      files_changed: { base: "abc", files: [{ path: "src/gone.ts", status: "D", from: null }], truncated: false },
+      files_diff: { path: "src/gone.ts", kind: "deleted", diff: "-old\n", truncated: false, base_text: null, base_hidden: false },
+    });
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "project_list")).toBe(true));
+    await act(async () => {});
+    key("p");
+    const search = await screen.findByRole("combobox", { name: S.files.openFileSearch });
+    fireEvent.change(search, { target: { value: "gone" } });
+    await screen.findByRole("option", { name: /gone\.ts/ });
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "files_diff" && c.args?.path === "src/gone.ts")).toBe(true));
+  });
+
   it("the Files view tab shows the full panel; a project the core has not registered gets no ⌘P and an explanation", async () => {
     boot(`#/p/${T}/files`, files);
     expect(await screen.findByRole("link", { name: S.views.files, current: "page" })).toBeTruthy();

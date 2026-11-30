@@ -264,7 +264,9 @@ function Frame() {
               {filesSide && <FilesSide project={project} />}
               {showInspector && project && <Inspector project={project} focus={focusCampaign} crew={crew} worker={workerRow} />}
             </div>
-            <QuickOpenHost project={canOpenFile ? project : null} />
+            {/* Where the side panel cannot show (Settings), a picked file is shown in the Files view instead. */}
+            <QuickOpenHost project={canOpenFile ? project : null}
+              onOpened={!filesSidable && route.screen !== "files" ? () => go("files", {}, pid) : undefined} />
             {/* The terminal dock (FG-05/FG-16/FG-24). It shows nothing until a terminal is opened (⌃`, or "open here"); the
                 Unsorted bucket has no folder, so no default place. */}
             <div className="v-dock" data-slot="terminal">

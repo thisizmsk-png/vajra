@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTransport } from "../src/ipc";
-import { FileTree } from "../src/files/FileTree";
+import { FileTree, deletedEntries } from "../src/files/FileTree";
 import { FileViewer, modesFor } from "../src/files/FileViewer";
 import { Markdown, classifyLink, decodeEntities, resolveRelative } from "../src/files/Markdown";
 import { HIGHLIGHT_MAX, hastToLines, highlight, languageFor, plainLines } from "../src/files/code";
@@ -97,6 +97,46 @@ describe("the file tree", () => {
     expect(screen.getAllByRole("treeitem").map((i) => i.textContent)).toEqual(["src", "main.ts"]);
     rerender(<FileTree projectId="p1" worktree={null} showIgnored={false} filter="zzz" changes={new Map()} selected={null} onOpen={() => {}} />);
     expect(screen.getByText(S.files.noMatch)).toBeTruthy();
+  });
+
+  it("shows files deleted since the base, and a folder whose last file was deleted, and opens them", async () => {
+    const changes = new Map<string, Change>([
+      ["src/old.ts", { path: "src/old.ts", status: "D", from: null }],
+      ["gone/deep/last.ts", { path: "gone/deep/last.ts", status: "D", from: null }],
+    ]);
+    // The core lists only what is on disk: the gone folder is not found.
+    const { onOpen } = tree({
+      files_list: (a?: Record<string, unknown>) => {
+        const p = String(a?.path);
+        if (p.startsWith("gone")) throw { error: "not_found", detail: "no such file or folder" };
+        return { path: p, entries: LIST[p] ?? [], truncated: false, skipped: 0 };
+      },
+    }, { changes });
+    const gone = await screen.findByRole("treeitem", { name: "gone" });
+    expect(screen.getAllByRole("treeitem").map((i) => i.textContent?.replace(/[•MADR]$/, ""))).toEqual(["gone", "src", "README.md", "package.json"]);
+    expect(gone.getAttribute("aria-description")).toBe(S.files.changedInside);
+    fireEvent.click(gone);
+    fireEvent.click(await screen.findByRole("treeitem", { name: "deep" }));
+    const last = await screen.findByRole("treeitem", { name: "last.ts" });
+    expect(last.getAttribute("aria-description")).toBe(S.files.status.D);
+    expect(screen.queryByText(S.files.loadFailed)).toBeNull();
+    fireEvent.click(last);
+    expect(onOpen).toHaveBeenCalledWith("gone/deep/last.ts");
+    fireEvent.click(screen.getByRole("treeitem", { name: "src" }));
+    fireEvent.click(await screen.findByRole("treeitem", { name: "old.ts" }));
+    expect(onOpen).toHaveBeenCalledWith("src/old.ts");
+    expect(screen.getAllByRole("treeitem").map((i) => i.getAttribute("aria-label") ?? i.textContent).filter((t) => t?.startsWith("main"))).toHaveLength(1);
+  });
+
+  it("builds deleted entries with every folder on their way, once", () => {
+    const d = deletedEntries(new Map<string, Change>([
+      ["a/b/c.ts", { path: "a/b/c.ts", status: "D", from: null }],
+      ["a/b/d.ts", { path: "a/b/d.ts", status: "D", from: null }],
+      ["a/e.ts", { path: "a/e.ts", status: "M", from: null }],
+    ]));
+    expect([...d.dirs].sort()).toEqual(["a", "a/b"]);
+    expect(d.children.get("")?.map((e) => e.path)).toEqual(["a"]);
+    expect(d.children.get("a/b")?.map((e) => [e.path, e.kind])).toEqual([["a/b/c.ts", "file"], ["a/b/d.ts", "file"]]);
   });
 
   it("says when a folder cannot be listed", async () => {

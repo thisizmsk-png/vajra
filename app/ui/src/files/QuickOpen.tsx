@@ -27,7 +27,8 @@ export function rank(paths: readonly string[], q: string): string[] {
   return out.sort((a, b) => b.s - a.s).map((x) => x.p);
 }
 
-export function QuickOpen({ projectId }: { projectId: string }) {
+/** `onOpened`: called after a file is opened, where the side panel cannot show it (the shell goes to the Files view). */
+export function QuickOpen({ projectId, onOpened }: { projectId: string; onOpened?: () => void }) {
   const f = useFiles();
   const [paths, setPaths] = useState<string[] | null>(null);
   const [cut, setCut] = useState(false);
@@ -42,8 +43,17 @@ export function QuickOpen({ projectId }: { projectId: string }) {
     setQ("");
     setActive(0);
     setFailed(false);
-    filesApi.index(projectId, worktree).then(
-      (r) => { if (live) { setPaths(r.paths); setCut(r.truncated); } },
+    // Files deleted since the base are not on disk, so the index lacks them; they come from the changed files, so a
+    // deletion can be found and opened to its Changes view. A failed changed-files read only leaves them out.
+    const deleted = filesApi.changed(projectId, worktree).then((c) => c.files.filter((f) => f.status === "D").map((f) => f.path), () => [] as string[]);
+    Promise.all([filesApi.index(projectId, worktree), deleted]).then(
+      ([r, gone]) => {
+        if (!live) return;
+        const all = new Set(r.paths);
+        for (const p of gone) all.add(p);
+        setPaths([...all].sort());
+        setCut(r.truncated);
+      },
       () => live && setFailed(true),
     );
     return () => { live = false; };
@@ -57,6 +67,7 @@ export function QuickOpen({ projectId }: { projectId: string }) {
     if (!p) return;
     close();
     openFileAt(p, undefined, { worktree });
+    onOpened?.();
   };
   const status = failed ? S.files.loadFailed : !paths ? S.files.loading : shown.length === 0 && q ? S.files.openFileNone(q) : S.files.openFileCount(shown.length, q ? matches.length : paths.length);
   return (
