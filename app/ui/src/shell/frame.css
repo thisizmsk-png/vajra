@@ -109,6 +109,10 @@
 .v-work > .v-shell__main { flex: 1; }
 .v-dock[hidden] { display: none; }
 
+/* Files side panel (⌘E): next to the view, before the inspector; wide enough for code, never more than half the area. */
+.v-files-side { display: flex; flex-direction: column; flex: none; width: clamp(360px, 40vw, 560px); max-width: 50%; min-height: 0; border-left: 1px solid var(--c-border); background: var(--c-background); }
+.v-files-side > .v-empty, .v-files-side > .v-loading { margin: var(--space-md); }
+
 /* Inspector: 300 px, 360 from 1600 px. */
 .v-insp { width: 300px; flex: none; display: flex; flex-direction: column; gap: 18px; padding: 14px; overflow: auto; border-left: 1px solid var(--c-border); background: var(--c-surface); }
 @media (min-width: 1600px) { .v-insp { width: 360px; } }
