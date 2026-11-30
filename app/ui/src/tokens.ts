@@ -55,11 +55,14 @@ export function workerUses(entries: readonly { kind: string; body?: unknown }[])
   return out;
 }
 
-/** The run's total as the core logged it (the last `run_receipt` entry), or null when none is logged yet. */
+/** The run's total as the core logged it, or null when none is logged yet. A resumed run appends to the same log, and each
+ *  app life logs its own `run_receipt` for its own workers, so the total is the sum of every one. */
 export function runTotal(entries: readonly { kind: string; body?: unknown }[]): Tokens | null {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const e = entries[i];
-    if (e.kind === "run_receipt" && isObj(e.body)) return parseTokens(e.body.tokens);
+  const each: Tokens[] = [];
+  for (const e of entries) {
+    if (e.kind !== "run_receipt" || !isObj(e.body)) continue;
+    const t = parseTokens(e.body.tokens);
+    if (t) each.push(t);
   }
-  return null;
+  return each.length ? addTokens(each) : null;
 }

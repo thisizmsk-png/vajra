@@ -64,6 +64,16 @@ describe("RunTokens", () => {
     expect(screen.getByRole("alert").textContent).toBe(S.tokens.mismatch);
   });
 
+  it("a resumed run, two app lives each with their own worker receipts and run receipt, adds up with no warning", () => {
+    const life2 = [
+      entry(4, "worker_receipt", { task: "t4", ticket: "r1.t4.r1", tokens: { fresh: 100, cache_write: null, cache_read: 50, output: 10 } }),
+      entry(5, "run_receipt", { workers: 1, tokens: { fresh: 100, cache_write: null, cache_read: 50, output: 10 } }),
+    ];
+    render(<RunTokens entries={[...log, ...life2]} />);
+    expect(screen.getByText("This run used 5.8k tokens across 3 workers.")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("shows nothing before any worker has reported", () => {
     const { container } = render(<RunTokens entries={[entry(1, "run_started", { resumed_from: null })]} />);
     expect(container.textContent).toBe("");
