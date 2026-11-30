@@ -5805,12 +5805,18 @@ fn the_terminal_line_installs_from_the_bundled_engine_on_a_clean_mac() {
     let pre = app.preflight().unwrap();
     let workflow = pre["rows"].as_array().unwrap().iter().find(|r| r["name"] == "workflow").unwrap();
     assert_eq!(workflow["fix"], want.as_str(), "{workflow}");
+    // Review on #302: with no line, the failed row still says what to do, by a code the screen words.
+    let reason = if want.is_empty() { json!("no_bundled_engine") } else { Value::Null };
+    assert_eq!(workflow.get("fix_reason").cloned().unwrap_or(Value::Null), reason, "{workflow}");
     // bhishma on #283: a folder left at the skills folder with no installer gets no line (it could only fail) and a
     // plain reason.
     fs::create_dir_all(t.home().join(".claude/skills/vajra/workflows")).unwrap();
     let l = app.setup_list().unwrap();
     assert_eq!(l["engine"]["command"], "", "{l}");
     assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&Value::Null, &json!("leftover_folder")), "{l}");
+    let pre = app.preflight().unwrap();
+    let workflow = pre["rows"].as_array().unwrap().iter().find(|r| r["name"] == "workflow").unwrap();
+    assert_eq!((&workflow["fix"], &workflow["fix_reason"]), (&json!(""), &json!("leftover_folder")), "{workflow}");
     // A copy with its own installer: the catalog's line runs it.
     fs::create_dir_all(t.home().join(".claude/skills/vajra/scripts")).unwrap();
     fs::write(t.home().join(".claude/skills/vajra/scripts/install.sh"), "#!/bin/bash\n").unwrap();

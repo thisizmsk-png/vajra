@@ -484,6 +484,11 @@ export const S = {
   home: {
     title: "Home",
     preflight: "Checks",
+    /** What to do when an engine check fails and there is no Terminal line that would work (walkthrough F2). */
+    fixReason: {
+      no_bundled_engine: "This copy of Vajra doesn't include a checked copy of the engine. Install the latest release of Vajra Desktop.",
+      leftover_folder: "There is a vajra folder in Claude Code's skills folder (~/.claude/skills/vajra) with no install script. Move it to the Trash, then check again.",
+    } as Record<string, string>,
     /** Plain names for the checks the core reports by its own ids. A check not listed here shows the name the core sent. */
     checkNames: {
       "claude": "Claude Code",
