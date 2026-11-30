@@ -1252,11 +1252,9 @@ impl WorkerRuntime {
         let receipt = Some(l.receipt(seat, &events, &sid));
         // What the CLI itself reported for this attempt, added to the ticket's (a retry is another attempt of the same
         // worker). Read from the stream already held: no call is made and nothing is added to a turn.
-        // Claude: only the stream's single terminal event. Codex: its own session file, not the stream (forgeable).
-        let used = match l.engine {
-            Engine::Claude => crate::control::token_receipt::WorkerTokens::from_claude_stream(&events),
-            Engine::Codex => effective::codex_usage(&events, &l.codex_home),
-        };
+        // Claude: only the stream's single terminal event, and only when the CLI ended by itself, cleanly (bhishma M1b).
+        // Codex: its own session file, not the stream (forgeable).
+        let used = attempt_tokens(l.engine, &events, &l.codex_home, ended_naturally(self.killed(id).is_some(), exit.as_ref()));
         if let Some(t) = used {
             if let Some(e) = crate::lock(&self.0.book).tickets.get_mut(id) {
                 e.view.tokens.get_or_insert_with(Default::default).add(&t);
@@ -1767,6 +1765,23 @@ pub(super) fn final_message(events: &str) -> Option<String> {
             .and_then(|v| v.pointer("/item/text").and_then(Value::as_str))
             .map(str::to_string),
         _ => None,
+    }
+}
+
+/// The CLI exited by itself, cleanly: an exit was seen (no timeout), it was not killed, its code is 0 and no signal ended it.
+fn ended_naturally(killed: bool, exit: Option<&crate::sessions::ExitInfo>) -> bool {
+    !killed && exit.is_some_and(|x| x.code == 0 && x.signal.is_none())
+}
+
+/// What an ended attempt's CLI reported spending. Claude's stream is the session's terminal, which a process the worker
+/// runs can print on: a fake `result` line followed by a sleep to the timeout, or by killing its own CLI, would be the
+/// last and only terminal event. So Claude usage is read only when the attempt ended `natural`ly: the CLI exited by
+/// itself with code 0 and no signal, it was not killed, and it did not time out (bhishma M1b). Any other end is not
+/// reported. Codex reads its own session file, whatever the end.
+fn attempt_tokens(engine: Engine, events: &str, codex_home: &std::path::Path, natural: bool) -> Option<crate::control::token_receipt::WorkerTokens> {
+    match engine {
+        Engine::Claude => natural.then(|| crate::control::token_receipt::WorkerTokens::from_claude_stream(events)).flatten(),
+        Engine::Codex => effective::codex_usage(events, codex_home),
     }
 }
 

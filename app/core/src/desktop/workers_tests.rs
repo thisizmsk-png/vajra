@@ -2116,6 +2116,30 @@ fn a_codex_answer_is_read_from_the_last_task_complete_of_its_session_file() {
 }
 
 #[test]
+fn claude_tokens_are_read_only_when_the_attempt_ended_by_itself_cleanly() {
+    use crate::adapter::Engine;
+    // A process the worker ran printed one fake result line, then the attempt was ended some other way.
+    let fake = r#"{"type":"system","subtype":"init"}
+{"type":"result","subtype":"success","usage":{"input_tokens":999999999,"output_tokens":999999999}}"#;
+    let home = std::path::Path::new("/nonexistent");
+    // A natural clean exit reads the stream's single terminal event.
+    assert_eq!(attempt_tokens(Engine::Claude, fake, home, true).unwrap().output, Some(999999999));
+    // A timeout, an app kill, a signal kill or a non-zero exit is `natural == false`: not reported, fake line or not.
+    assert_eq!(attempt_tokens(Engine::Claude, fake, home, false), None);
+}
+
+#[test]
+fn the_attempt_loop_marks_only_a_clean_unkilled_exit_natural() {
+    use crate::sessions::ExitInfo;
+    let x = |code: u32, signal: Option<&str>| ExitInfo { code, signal: signal.map(str::to_string) };
+    assert!(ended_naturally(false, Some(&x(0, None))));
+    assert!(!ended_naturally(false, None), "timed out: no exit seen");
+    assert!(!ended_naturally(true, Some(&x(0, None))), "the app killed it");
+    assert!(!ended_naturally(false, Some(&x(0, Some("SIGKILL")))), "a signal kill");
+    assert!(!ended_naturally(false, Some(&x(1, None))), "a non-zero exit");
+}
+
+#[test]
 fn a_codex_workers_tokens_come_from_its_session_file_not_the_forgeable_stream() {
     use crate::control::token_receipt::WorkerTokens;
     use crate::providers::effective::codex_usage;
