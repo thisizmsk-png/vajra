@@ -387,6 +387,15 @@ fn with_the_engine_a_key_that_cannot_be_read_keeps_the_base_hidden() {
     let g = fx.app.files_diff(&fx.pid, None, "src/lib.rs").unwrap();
     assert_eq!((g["base_hidden"].as_bool(), &g["base_text"], g["notice"].as_str()), (Some(true), &Value::Null, Some(UNCHECKED)), "{g}");
     assert!(!g.to_string().contains("pub fn a"), "{g}");
+    // bhishma recheck: the state folder without its search bit hides the key; that is "could not check", not "absent".
+    fs::remove_dir_all(&key).unwrap();
+    fs::write(&key, "ab12cd34ef56ab12cd34ef56ab12cd34\n").unwrap();
+    let state = key.parent().unwrap().to_path_buf();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o600)).unwrap();
+    let s = fx.app.files_diff(&fx.pid, None, "src/lib.rs");
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let s = s.unwrap();
+    assert_eq!((s["base_hidden"].as_bool(), &s["base_text"], s["notice"].as_str()), (Some(true), &Value::Null, Some(UNCHECKED)), "{s}");
 }
 
 #[test]

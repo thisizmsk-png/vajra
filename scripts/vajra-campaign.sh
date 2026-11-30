@@ -605,7 +605,15 @@ cmd_holds_key() {
   local tmp size rc
   # Only a key file that is truly absent is a "no". One that is there but is not a readable regular file, cannot be
   # read, or is empty is a failure (exit 1), which the core reads as "could not check": it fails closed.
-  if [ ! -e "$KEY_FILE" ] && [ ! -L "$KEY_FILE" ]; then
+  # "Absent" is only believed when every folder on the way can be searched: a folder without its search bit makes
+  # the key look absent while it is there. So walk home, .claude, then the state folder: the first one missing means
+  # the key is truly absent; each one that exists must be a searchable folder.
+  local hk_dir hk_absent=0
+  for hk_dir in "$HOME" "$HOME/.claude" "$VAJRA_DIR"; do
+    if [ ! -e "$hk_dir" ] && [ ! -L "$hk_dir" ]; then hk_absent=1; break; fi
+    { [ -d "$hk_dir" ] && [ -x "$hk_dir" ]; } || die "holds-key: cannot search $hk_dir"
+  done
+  if [ "$hk_absent" -eq 1 ] || { [ ! -e "$KEY_FILE" ] && [ ! -L "$KEY_FILE" ]; }; then
     size="$(head -c $((HOLDS_KEY_CAP + 1)) | wc -c | tr -d ' ')"
     [ "$size" -le "$HOLDS_KEY_CAP" ] || { echo "holds-key: input over $HOLDS_KEY_CAP bytes" >&2; exit 2; }
     exit 0

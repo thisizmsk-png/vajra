@@ -355,6 +355,16 @@ rm -rf "$HKK/.claude/vajra/.hmac-key"; : > "$HKK/.claude/vajra/.hmac-key"
 printf 'x' | HOME="$HKK" C holds-key >/dev/null 2>&1; [ $? -eq 1 ]; check "holds-key: an empty key file is exit 1" $?
 rm -f "$HKK/.claude/vajra/.hmac-key"; ln -s "$WORK/nowhere" "$HKK/.claude/vajra/.hmac-key"
 printf 'x' | HOME="$HKK" C holds-key >/dev/null 2>&1; [ $? -eq 1 ]; check "holds-key: a key path that is a dangling link is exit 1" $?
+# bhishma recheck: a folder on the way that cannot be searched hides the key; that is exit 1, never "absent".
+rm -f "$HKK/.claude/vajra/.hmac-key"; cp "$HOME/.claude/vajra/.hmac-key" "$HKK/.claude/vajra/.hmac-key"
+chmod 000 "$HKK/.claude/vajra"
+printf 'x' | HOME="$HKK" C holds-key >/dev/null 2>&1; rc=$?; chmod 700 "$HKK/.claude/vajra"
+[ "$rc" -eq 1 ]; check "holds-key: a state folder without its search bit is exit 1" $?
+chmod 000 "$HKK/.claude"
+printf 'x' | HOME="$HKK" C holds-key >/dev/null 2>&1; rc=$?; chmod 700 "$HKK/.claude"
+[ "$rc" -eq 1 ]; check "holds-key: a .claude folder without its search bit is exit 1" $?
+HKN="$WORK/hk-noclaude"; mkdir -p "$HKN"
+printf 'x' | HOME="$HKN" C holds-key >/dev/null 2>&1; check "holds-key: no .claude folder at all is exit 0 (truly absent)" $?
 # bhishma L1: the candidate bytes never go to the shared temp folder, and no copy is left in the key's folder.
 HKT="$WORK/hk-tmp"; mkdir -p "$HKT"
 printf '%s' "$KEY" | TMPDIR="$HKT" C holds-key >/dev/null 2>&1
