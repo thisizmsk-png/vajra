@@ -264,9 +264,14 @@ pub fn build_resume_argv(session_id: &str, run_id: &str, campaign: &str, steer_n
 
 /// ADR-14: continue an ended run session with the one fixed turn, `claude --resume <sid> "Execute approved plan
 /// <run_id>.<index> (<action>)"`. The plan is named by id and its fixed-vocabulary action only; permission prompts are answered by the human through Take over.
-pub fn build_approve_resume_argv(session_id: &str, turn: &super::ApprovedPlanTurn) -> Result<Vec<String>, InvalidInput> {
+pub fn build_approve_resume_argv(session_id: &str, turn: &super::ApprovedPlanTurn, steer_nonce: &str) -> Result<Vec<String>, InvalidInput> {
     check_session_id(session_id)?;
-    Ok(vec!["claude".into(), "--resume".into(), session_id.into(), "--append-system-prompt".into(), RUN_LEAD_FRAMING.into(), turn.text().into()])
+    // The resume rotated the session's nonce (M1), so the one in the Run lead's history is retired: a workflow it starts
+    // from this turn must carry the new one, or its workers would hold a nonce the hook no longer signs with (bhishma
+    // on #308, L2). The approved turn's own words come first and stay unchanged.
+    check_nonce(steer_nonce)?;
+    let text = format!("{}. Pass steer_nonce {steer_nonce} to every workflow you start from here on; the earlier one is retired.", turn.text());
+    Ok(vec!["claude".into(), "--resume".into(), session_id.into(), "--append-system-prompt".into(), RUN_LEAD_FRAMING.into(), text])
 }
 
 /// JSON string escaping for the slash-command argument. Not serde_json: it
