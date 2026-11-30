@@ -6,7 +6,46 @@ import { isIpcError, runLogVerify } from "../../ipc";
 import type { RunLogEntry, RunLogStanding, RunLogVerify } from "../../ipc";
 import { emptyRunLog, followRunLog } from "../../runLog";
 import type { RunLogStats, RunLogView } from "../../runLog";
+import { addTokens, figure, parseTokens, runTotal, tokensText, totalOf, workerUses } from "../../tokens";
+import type { Tokens } from "../../tokens";
+import { Table } from "../../../components/ui/desktop";
 import "./runLog.css";
+
+const NONE: Tokens = { fresh: null, cache_write: null, cache_read: null, output: null };
+const T = S.tokens;
+
+/** The run's token use, from its log's `worker_receipt` entries: the total, and one row per worker. Shown once the
+ *  run has logged any; the total is the sum of the rows, as the core's `run_receipt` entry is. */
+export function RunTokens({ entries }: { entries: readonly RunLogEntry[] }) {
+  const uses = workerUses(entries);
+  if (!uses.length) return null;
+  const rows = addTokens(uses.map((u) => u.tokens));
+  // The total is the one the core logged (the run_receipt entry, inside the signed record); the rows are only checked
+  // against it. With no run_receipt yet (the run is live), the rows' sum is shown.
+  const logged = runTotal(entries);
+  const total = logged ?? rows;
+  const differs = logged !== null && totalOf(logged) !== totalOf(rows);
+  return (
+    <Section title={T.title}>
+      <Text variant="body-sm">{T.runTotal(tokensText(totalOf(total)), uses.length)}</Text>
+      {differs && <div role="alert"><Text variant="body-sm">{T.mismatch}</Text></div>}
+      <Table
+        caption={T.table}
+        rows={uses}
+        rowKey={(u) => u.ticket}
+        columns={[
+          { key: "w", header: T.worker, cell: (u) => u.task || u.ticket },
+          { key: "in", header: T.input, numeric: true, cell: (u) => figure(u.tokens.fresh) },
+          { key: "out", header: T.output, numeric: true, cell: (u) => figure(u.tokens.output) },
+          { key: "cr", header: T.cacheRead, numeric: true, cell: (u) => figure(u.tokens.cache_read) },
+          { key: "cw", header: T.cacheWrite, numeric: true, cell: (u) => figure(u.tokens.cache_write) },
+          { key: "t", header: T.total, numeric: true, cell: (u) => figure(totalOf(u.tokens)) },
+        ]}
+      />
+      <Text variant="body-sm" muted>{T.source}</Text>
+    </Section>
+  );
+}
 
 const L = S.run.log;
 const ROW_H = 32;
@@ -58,6 +97,8 @@ export function what(e: RunLogEntry): string {
       const scope = str(b.scope);
       return W.receipt(scope === "run" ? L.wholeRun : scope.replace(/^task:/, ""), str(b.model), tokens, `$${(num(b.usd_micros) / 1e6).toFixed(2)}`);
     }
+    case "worker_receipt": return W.worker_receipt(str(b.task), tokensText(totalOf(parseTokens(b.tokens) ?? NONE)));
+    case "run_receipt": return W.run_receipt(num(b.workers), tokensText(totalOf(parseTokens(b.tokens) ?? NONE)));
     case "anchored": return W.anchored(num(b.seq));
     case "recovered": return W.recovered(num(b.dropped_bytes), num(b.at_seq));
     case "noop": return W.noop(str(b.what), str(b.why));
@@ -117,6 +158,8 @@ export function RunLog({ runId, stats }: { runId: string; stats?: RunLogStats })
 
   const n = view.entries.length;
   return (
+    <>
+    <RunTokens entries={view.entries} />
     <Section title={L.title}>
       <Text variant="body-sm" muted>{L.chain}</Text>
       {read === "loading" && n === 0 && <Text variant="body-sm" muted>{L.loading}</Text>}
@@ -170,5 +213,6 @@ export function RunLog({ runId, stats }: { runId: string; stats?: RunLogStats })
         </>
       )}
     </Section>
+    </>
   );
 }

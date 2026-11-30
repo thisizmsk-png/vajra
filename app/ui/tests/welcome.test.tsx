@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
 import { forgetRead } from "../src/reads";
+import { parseSetupList } from "../src/setupContract";
 import { Shell } from "../src/Shell";
 import { CheckList, CheckRow } from "../src/welcome/CheckRow";
 import { derive } from "../src/welcome/model";
@@ -35,8 +36,10 @@ const setupRow = (id: string, name: string, state: string, version: string | nul
 const setup = (claude: "installed" | "manual", engine: boolean) => ({
   schema: "vajra.harness_setup/1",
   rows: [setupRow("claude", "Claude Code", claude, claude === "installed" ? "2.1.323" : null), setupRow("codex", "Codex CLI", "manual", null), setupRow("gemini", "Gemini CLI", "manual", null)],
-  engine: { installed: engine, command: "bash ~/.claude/skills/vajra/scripts/install.sh" },
+  engine: { installed: engine, command: BUNDLED, line: "bundled" },
 });
+const TGZ = "/Applications/Vajra Desktop.app/Contents/Resources/engine/engine.tgz";
+const BUNDLED = `echo '${"a".repeat(64)}  ${TGZ}' | /usr/bin/shasum -a 256 -c && /bin/mkdir -p ~/.claude/skills && /bin/mkdir ~/.claude/skills/vajra && /usr/bin/tar -xzf '${TGZ}' -C ~/.claude/skills/vajra && /bin/bash ~/.claude/skills/vajra/scripts/install.sh`;
 
 interface World { discover: unknown; pre: unknown; claude: "installed" | "manual"; login: "signed_in" | "signed_out" | "not_installed"; engine: boolean; listed?: boolean; extra?: Record<string, unknown> }
 let f: ReturnType<typeof fakeIpc>;
@@ -165,21 +168,53 @@ describe("welcome: the seven states in the design", () => {
     fireEvent.click((await screen.findAllByRole("radio"))[0]);
     await waitFor(() => expect(rowHead(W.engine.title).getAttribute("aria-expanded")).toBe("true"));
     expect(screen.getByText(W.engine.intro)).toBeTruthy();
-    expect(screen.getByLabelText(W.engine.lines).textContent).toContain("bash ~/.claude/skills/vajra/scripts/install.sh");
+    expect(screen.getByLabelText(W.engine.lines).textContent).toBe(BUNDLED);
     expect(screen.getByRole("button", { name: W.engine.copy })).toBeTruthy();
+    // The small print is the one for the line shown: it stages the app's own copy, then runs it (walkthrough F2).
+    expect(screen.getByText(W.engine.changes.bundled)).toBeTruthy();
+    expect(screen.queryByText(W.engine.changes.skills_copy)).toBeNull();
+    expect(within(rowHead(W.engine.title)).getByText(W.engine.missingSummary)).toBeTruthy();
     expect(within(rowHead(W.agent.title)).getByText(W.agent.readySummary("Claude Code", "2.1.323"))).toBeTruthy();
     expect(screen.getByText(W.finish(1))).toBeTruthy();
     expect(startButton().getAttribute("aria-disabled")).toBe("true");
     expect(screen.queryByText(W.engine.leftover)).toBeNull();
   });
 
-  it("5 engine missing with a leftover folder: says to move it to the Trash, and still shows the line", async () => {
-    const leftover = { ...setup("installed", false), engine: { installed: false, command: "bash ~/.claude/skills/vajra/scripts/install.sh", state: "missing", one_click: false, reason: "leftover_folder" } };
+  it("5 engine missing, copy already in the skills folder: the line runs it, and the small print says so", async () => {
+    const copy = { ...setup("installed", false), engine: { installed: false, command: "bash ~/.claude/skills/vajra/scripts/install.sh", state: "missing", one_click: false, reason: null, line: "skills_copy" } };
+    boot({ pre: { rows: GIT_OK, start_enabled: true }, claude: "installed", login: "signed_in", extra: { setup_list: () => copy } });
+    fireEvent.click((await screen.findAllByRole("radio"))[0]);
+    await waitFor(() => expect(rowHead(W.engine.title).getAttribute("aria-expanded")).toBe("true"));
+    expect(screen.getByLabelText(W.engine.lines).textContent).toBe("bash ~/.claude/skills/vajra/scripts/install.sh");
+    expect(screen.getByText(W.engine.changes.skills_copy)).toBeTruthy();
+    expect(screen.queryByText(W.engine.changes.bundled)).toBeNull();
+  });
+
+  it("5 engine missing with a leftover folder: says to move it to the Trash, and shows no line that could only fail", async () => {
+    const leftover = { ...setup("installed", false), engine: { installed: false, command: "", state: "missing", one_click: false, reason: "leftover_folder", line: null } };
     boot({ pre: { rows: GIT_OK, start_enabled: true }, claude: "installed", login: "signed_in", extra: { setup_list: () => leftover } });
     fireEvent.click((await screen.findAllByRole("radio"))[0]);
     await waitFor(() => expect(rowHead(W.engine.title).getAttribute("aria-expanded")).toBe("true"));
     expect(screen.getByText(W.engine.leftover)).toBeTruthy();
-    expect(screen.getByLabelText(W.engine.lines).textContent).toContain("bash ~/.claude/skills/vajra/scripts/install.sh");
+    expect(screen.queryByLabelText(W.engine.lines)).toBeNull();
+    expect(screen.queryByRole("button", { name: W.engine.copy })).toBeNull();
+  });
+
+  it("5 engine missing, no checked engine copy in the app (walkthrough F2): a plain message, no Terminal line", async () => {
+    const none = { ...setup("installed", false), engine: { installed: false, command: "", state: "missing", one_click: false, reason: "no_bundled_engine", line: null } };
+    boot({ pre: { rows: GIT_OK, start_enabled: true }, claude: "installed", login: "signed_in", extra: { setup_list: () => none } });
+    fireEvent.click((await screen.findAllByRole("radio"))[0]);
+    await waitFor(() => expect(rowHead(W.engine.title).getAttribute("aria-expanded")).toBe("true"));
+    expect(screen.getByText(W.engine.noBundle)).toBeTruthy();
+    expect(within(rowHead(W.engine.title)).getByText(W.engine.noLineSummary)).toBeTruthy();
+    expect(screen.queryByLabelText(W.engine.lines)).toBeNull();
+    expect(screen.queryByText(W.engine.intro)).toBeNull();
+    expect(screen.queryByText(/~\/\.claude\/skills\/vajra\/scripts/)).toBeNull();
+  });
+
+  it("a line of unknown kind is never shown: its small print could not say what it does", () => {
+    const r = parseSetupList({ ...setup("installed", false), engine: { installed: false, command: "bash ~/.claude/skills/vajra/scripts/install.sh", state: "missing", one_click: false, reason: null, line: "magic" } });
+    expect(r.ok && r.value.engine).toMatchObject({ command: "", line: null });
   });
 
   it("6 ready: the three rows collapse, the ask gets focus, Start run sends the same call Start a run sends", async () => {
@@ -280,6 +315,91 @@ describe("welcome: behaviour that has no drawing", () => {
     fireEvent.click(await screen.findByRole("checkbox"));
     fireEvent.click(screen.getAllByRole("radio")[0]);
     await waitFor(() => expect(f.calls.filter((c) => c.cmd === "project_add")).toHaveLength(4));
+  });
+});
+
+// F4 and F5 of the factory walkthrough: a fresh user adds a folder with "Use this path", then moves around the app.
+describe("first run: the saved folder and the Director-General's chat", () => {
+  const DG_STATUS = { available: true, busy: false, name: "Director-General", state: "idle", reason: "waiting for a question", project_id: P, generation: 1, stream: "orchestrator-p-g1" };
+  const EMPTY_WINDOW = { lines: [], head_seq: 0, first_seq: 0, at_start: true, at_end: true, gap: false };
+  const dgReplies = { lead_status: DG_STATUS, stream_window: EMPTY_WINDOW, ask_lead: { ask_id: "k1" }, kb_search: { hits: [], code: 0 } };
+  const usePath = async () => {
+    boot({ discover: { found: [], truncated: false }, extra: dgReplies });
+    await screen.findByText(W.folder.noneBody);
+    fireEvent.change(screen.getByLabelText(W.folder.pathLabel), { target: { value: project.root } });
+    fireEvent.click(screen.getByRole("button", { name: W.folder.usePath }));
+    // The row turns Ready and the project tab appears.
+    await waitFor(() => expect(within(rowHead(W.folder.title)).getByText(W.folder.pickedSummary(project.name, project.root))).toBeTruthy());
+    await screen.findByRole("link", { name: new RegExp(project.name) });
+  };
+  const backFromSettings = async () => {
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(S.views.settings) }));
+    await waitFor(() => expect(document.title).toContain(S.views.settings));
+    fireEvent.click(await screen.findByRole("link", { name: S.settings.backTo(project.name) }));
+    // Back lands on the project's top view: the Director-General's chat.
+    await waitFor(() => expect(window.location.hash).toBe(`#/p/${P}/orch`));
+    await screen.findByRole("heading", { level: 1, name: S.views.orch });
+  };
+  const openSetup = async () => {
+    fireEvent.click(await screen.findByRole("link", { name: S.dg.setup.open }));
+    await screen.findByRole("heading", { name: W.title });
+  };
+
+  it("F4: add a project, go to Settings and back: the folder is still set and Start does not ask for it again", async () => {
+    await usePath();
+    await backFromSettings();
+    await openSetup();
+    const row = rowHead(W.folder.title);
+    expect(within(row).getByText(W.folder.pickedSummary(project.name, project.root))).toBeTruthy();
+    expect(within(row).queryByText(W.folder.none)).toBeNull();
+    expect(screen.getByText(W.progress(1))).toBeTruthy();
+  });
+
+  it("F4: clicking the project tab keeps the folder too", async () => {
+    await usePath();
+    fireEvent.click(screen.getByRole("link", { name: new RegExp(project.name) }));
+    await screen.findByRole("heading", { name: W.title });
+    expect(within(rowHead(W.folder.title)).getByText(W.folder.pickedSummary(project.name, project.root))).toBeTruthy();
+    expect(within(rowHead(W.folder.title)).queryByText(W.folder.none)).toBeNull();
+  });
+
+  it("F4: History's Repository folder field shows the saved folder", async () => {
+    await usePath();
+    await backFromSettings();
+    act(() => { window.location.hash = `#/p/${P}/history`; window.dispatchEvent(new HashChangeEvent("hashchange")); });
+    const field = await screen.findByLabelText(S.history.repo) as HTMLInputElement;
+    expect(field.value).toBe(project.root);
+  });
+
+  it("F5: the Director-General tab opens its chat with a working message box, before any run", async () => {
+    await usePath();
+    fireEvent.click(screen.getByRole("link", { name: S.views.orch }));
+    expect(await screen.findByRole("heading", { level: 1, name: S.views.orch })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: W.title })).toBeNull();
+    // Setup is a step beside the chat, not a screen in its place.
+    expect(screen.getByRole("region", { name: S.dg.setup.title })).toBeTruthy();
+    const box = await screen.findByRole("textbox", { name: S.dg.ask });
+    await waitFor(() => expect(box.hasAttribute("disabled")).toBe(false));
+    fireEvent.change(box, { target: { value: "What is in this repository?" } });
+    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(f.calls.find((c) => c.cmd === "ask_lead")?.args).toEqual({ projectId: P, text: "What is in this repository?" }));
+    // The Director-General never starts a run itself.
+    expect(f.calls.some((c) => c.cmd === "act_start_run")).toBe(false);
+  });
+
+  it("F5: the Director-General card in the column opens the same chat", async () => {
+    await usePath();
+    await backFromSettings();
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp(S.column.waiting) }));
+    expect(await screen.findByRole("heading", { level: 1, name: S.views.orch })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: W.title })).toBeNull();
+    expect(await screen.findByRole("textbox", { name: S.dg.ask })).toBeTruthy();
+  });
+
+  it("F5: with no project yet, the first-run checklist is the screen (setup really is missing)", async () => {
+    boot();
+    expect(await screen.findByRole("heading", { name: W.title })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: S.dg.ask })).toBeNull();
   });
 });
 

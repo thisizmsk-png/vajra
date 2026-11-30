@@ -30,9 +30,16 @@ export interface SetupRow {
 /** The engine-scripts row (D7). An unknown state reads as missing; `one_click` holds only for a known state. */
 export type EngineState = "installed" | "missing" | "broken" | "installing";
 const ENGINE_STATES: readonly EngineState[] = ["installed", "missing", "broken", "installing"];
-/** Why the Terminal line can't install from the app's own engine copy: a folder is already where it would go. */
-export type EngineReason = "leftover_folder";
-export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null }
+/** Why there is no Terminal line: a folder with no install script is already where the engine would go, or this build
+ *  carries no checked engine copy and nothing is in the skills folder (factory walkthrough F2). */
+export type EngineReason = "leftover_folder" | "no_bundled_engine";
+const ENGINE_REASONS: readonly EngineReason[] = ["leftover_folder", "no_bundled_engine"];
+/** What the shown line runs, so the small print says exactly that: the app's own checked copy, or the copy already in
+ *  the skills folder. */
+export type EngineLine = "bundled" | "skills_copy";
+const ENGINE_LINES: readonly EngineLine[] = ["bundled", "skills_copy"];
+/** `command` is empty, and `line` null, when there is no line to paste. A command is kept only with a known `line`. */
+export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null; line: EngineLine | null }
 export interface SetupList { rows: SetupRow[]; engine: EngineRow }
 
 type O = Record<string, unknown>;
@@ -61,8 +68,8 @@ export function parseSetupList(v: unknown): ParseResult<SetupList> {
   if (!obj(v) || typeof v.schema !== "string") return { ok: false, reason: "malformed", detail: "not a setup list" };
   if (schemaMajor(v.schema, "harness_setup") !== SETUP_MAJOR) return { ok: false, reason: "unsupported_version", detail: v.schema };
   // The engine's Terminal line names the app's own engine copy twice (its hash check and its unpack), so it gets more
-  // room than other text.
-  if (!Array.isArray(v.rows) || !obj(v.engine) || typeof v.engine.installed !== "boolean" || !text(v.engine.command, 1024)) return { ok: false, reason: "invalid", detail: "rows or engine" };
+  // room than other text. An empty command means there is no line.
+  if (!Array.isArray(v.rows) || !obj(v.engine) || typeof v.engine.installed !== "boolean" || (v.engine.command !== "" && !text(v.engine.command, 1024))) return { ok: false, reason: "invalid", detail: "rows or engine" };
   const rows: SetupRow[] = [];
   for (const r of v.rows.slice(0, 32)) {
     const p = row(r);
@@ -72,7 +79,10 @@ export function parseSetupList(v: unknown): ParseResult<SetupList> {
   const known = ENGINE_STATES.includes(v.engine.state as EngineState);
   // An older core sends no state: read it from `installed`. An unknown one reads as missing, never as installed.
   const state: EngineState = v.engine.state === undefined ? (v.engine.installed ? "installed" : "missing") : known ? (v.engine.state as EngineState) : "missing";
-  const engine: EngineRow = { installed: v.engine.installed && state === "installed", command: v.engine.command, state, one_click: (known || v.engine.state === undefined) && state !== "installing" && v.engine.one_click === true, reason: v.engine.reason === "leftover_folder" && state !== "installed" ? "leftover_folder" : null };
+  // A line whose kind isn't known is never shown: the small print under it could not say what it does.
+  const line = v.engine.command !== "" && ENGINE_LINES.includes(v.engine.line as EngineLine) ? (v.engine.line as EngineLine) : null;
+  const reason = ENGINE_REASONS.includes(v.engine.reason as EngineReason) && state !== "installed" ? (v.engine.reason as EngineReason) : null;
+  const engine: EngineRow = { installed: v.engine.installed && state === "installed", command: line ? v.engine.command : "", state, one_click: (known || v.engine.state === undefined) && state !== "installing" && v.engine.one_click === true, reason, line };
   return { ok: true, value: { rows, engine } };
 }
 

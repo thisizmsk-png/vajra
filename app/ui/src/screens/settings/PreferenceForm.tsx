@@ -17,12 +17,14 @@ export function PreferenceForm({ projectId, projectName, section, onDirty, agent
   // Reset during render, not in an effect: an effect runs after paint, so an edit made in that gap (the form has just
   // appeared) would be wiped. The first load of a scope clears nothing; a new scope clears the draft and the message;
   // a new revision (another window saved, or our own save landed) clears only the draft, so our own "Saved." stays.
+  // Another Settings tab clears the message too: "Saved." belongs to the tab it was said on (walkthrough F6).
   const scope = projectId ?? ""; const rev = prefs.view?.rev;
-  const [seen, setSeen] = useState<{ scope: string; rev: number | undefined }>({ scope, rev });
-  if (seen.scope !== scope || seen.rev !== rev) {
-    setSeen({ scope, rev });
+  const [seen, setSeen] = useState<{ scope: string; rev: number | undefined; section: string }>({ scope, rev, section });
+  if (seen.scope !== scope || seen.rev !== rev || seen.section !== section) {
+    setSeen({ scope, rev, section });
     if (seen.scope !== scope) { setPatch({}); setMessage(""); }
-    else if (seen.rev !== undefined && rev !== undefined) setPatch({});
+    else if (seen.rev !== undefined && rev !== undefined && seen.rev !== rev) setPatch({});
+    if (seen.section !== section) setMessage("");
   }
   useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
   if (!prefs.view) return <div className="v-pref">{prefs.error ? <><p role="alert">{prefs.error}</p><Button onClick={prefs.reload}>{C.reload}</Button></> : <p role="status">{C.reading}</p>}</div>;
@@ -78,7 +80,8 @@ export function PreferenceForm({ projectId, projectName, section, onDirty, agent
       {projectId && <Button size="sm" variant="ghost" disabled={locked} onClick={() => inherit("shortcuts")}>{C.inheritShortcuts}</Button>}
     </>}
     {prefs.error && <p role="alert">{prefs.error}</p>}
-    {prefs.receipt && <p role="status">{C.receipt(prefs.receipt.state, prefs.receipt.action_id, prefs.receipt.reason)}</p>}
+    {/* A done save says "Saved." and nothing more; the action id is shown only while an outcome needs review (F6). */}
+    {prefs.receipt && prefs.receipt.state !== "done" && <p role="status">{C.receipt(prefs.receipt.state, prefs.receipt.action_id, prefs.receipt.reason)}</p>}
     {prefs.uncertain && <Button disabled={prefs.busy} onClick={() => { void prefs.retry().then(ok => { if (ok) { setPatch({}); setMessage(C.saved); } }); }}>{C.retry}</Button>}
     {message && <p role="status">{message}</p>}
     <div className="v-pref__actions">

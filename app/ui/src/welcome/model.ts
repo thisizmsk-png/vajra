@@ -64,7 +64,7 @@ export const agentReady = (a: AgentInfo): boolean => agentSignedIn(a) || agentUn
 export const agentSignedOut = (a: AgentInfo): boolean => a.row.state === "installed" && a.login === "signed_out";
 
 /** `notGit`: the folder just offered is not a git repository, so nothing was added and the row says what to do. */
-export function derive(i: { repos: Repos; picked: Picked; tools: Tools; agents: Read<AgentInfo[]>; engine: Read<boolean>; notGit?: boolean }): Model {
+export function derive(i: { repos: Repos; picked: Picked; tools: Tools; agents: Read<AgentInfo[]>; engine: Read<boolean>; engineLine?: boolean; notGit?: boolean }): Model {
   const list = Array.isArray(i.agents) ? i.agents : null;
   const toolsOk = i.tools !== "missing";
   const ready = list?.find(agentSignedIn) ?? list?.find(agentUnsure);
@@ -94,7 +94,7 @@ export function derive(i: { repos: Repos; picked: Picked; tools: Tools; agents: 
   const engine: Check = engineOk ? { kind: "pass", word: C.word.pass, summary: C.engine.readySummary }
     : i.engine === "loading" ? todo(C.checking)
     : i.engine === "failed" ? todo(C.agent.failedSummary)
-    : first === 3 ? need(C.engine.missingSummary) : todo(C.engine.missingSummary);
+    : (first === 3 ? need : todo)(i.engineLine === false ? C.engine.noLineSummary : C.engine.missingSummary);
 
   const count = [proj, toolsOk && agentOk, engineOk].filter(Boolean).length;
   return { folder, agent, engine, ready: count, first, agentOk, toolsOk, engineOk };
