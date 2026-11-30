@@ -624,19 +624,35 @@ cmd_holds_key() {
   # The candidate bytes may be the key itself, so their copy lives in the key's own folder (denied to agents), never
   # in the shared temp folder. A run killed at the timeout cannot clean up, so copies over a minute old are swept first.
   find "$VAJRA_DIR" -maxdepth 1 -type f -name '.holds-key.*' -mmin +1 -exec rm -f {} + 2>/dev/null
+  local tmp2 got st
   tmp="$(umask 077; mktemp "$VAJRA_DIR/.holds-key.XXXXXX")" || die "cannot create a temp file"
   HK_TMP="$tmp"
-  trap 'rm -f "${HK_TMP:-}"' EXIT
-  # A copy cut short (a full disk or quota after mktemp) could leave the key out of what is scanned: any failure to
-  # write it, or to measure it, is "could not check" (exit 1), never a "no".
-  head -c $((HOLDS_KEY_CAP + 1)) > "$tmp" || die "holds-key: cannot copy the input"
+  trap 'rm -f "${HK_TMP:-}" "${HK_TMP2:-}"' EXIT
+  # A copy cut short (a full disk or quota after mktemp) could leave the key out of what is scanned, so every step that
+  # writes or measures a copy has its status checked, and the bytes counted on the way in must equal the copy's size:
+  # any failure or mismatch is "could not check" (exit 1), never a "no".
+  got="$(head -c $((HOLDS_KEY_CAP + 1)) | tee "$tmp" | wc -c; st="${PIPESTATUS[*]}"; [ "$st" = "0 0 0" ])" \
+    || die "holds-key: cannot copy the input"
+  got="${got//[[:space:]]/}"
   size="$(wc -c < "$tmp")" || die "holds-key: cannot copy the input"
   size="${size//[[:space:]]/}"
+  { [ -n "$got" ] && [ "$size" = "$got" ]; } || die "holds-key: the copy is short"
   [ "$size" -le "$HOLDS_KEY_CAP" ] || { echo "holds-key: input over $HOLDS_KEY_CAP bytes" >&2; exit 2; }
-  # As it is, and with all whitespace taken out (a key broken over lines or spaced out still counts).
-  LC_ALL=C grep -a -q -i -F -f <(printf '%s\n' "$KEY") "$tmp"; rc=$?
+  # As it is, and with all whitespace taken out (a key broken over lines or spaced out still counts). The pattern comes
+  # through a pipe from a builtin (never an argv), with that write checked too: an empty pattern would match nothing.
+  printf '%s\n' "$KEY" | LC_ALL=C grep -a -q -i -F -f - "$tmp"; st="${PIPESTATUS[*]}"; rc="${st##* }"
+  [ "${st%% *}" = 0 ] || die "holds-key: the check failed"
   if [ "$rc" -eq 1 ]; then
-    LC_ALL=C tr -d ' \t\r\n\v\f' < "$tmp" | LC_ALL=C grep -a -q -i -F -f <(printf '%s\n' "$KEY"); rc=$?
+    tmp2="$(umask 077; mktemp "$VAJRA_DIR/.holds-key.XXXXXX")" || die "cannot create a temp file"
+    HK_TMP2="$tmp2"
+    got="$(LC_ALL=C tr -d ' \t\r\n\v\f' < "$tmp" | tee "$tmp2" | wc -c; st="${PIPESTATUS[*]}"; [ "$st" = "0 0 0" ])" \
+      || die "holds-key: cannot copy the input"
+    got="${got//[[:space:]]/}"
+    size="$(wc -c < "$tmp2")" || die "holds-key: cannot copy the input"
+    size="${size//[[:space:]]/}"
+    { [ -n "$got" ] && [ "$size" = "$got" ]; } || die "holds-key: the copy is short"
+    printf '%s\n' "$KEY" | LC_ALL=C grep -a -q -i -F -f - "$tmp2"; st="${PIPESTATUS[*]}"; rc="${st##* }"
+    [ "${st%% *}" = 0 ] || die "holds-key: the check failed"
   fi
   case "$rc" in 0) exit 3 ;; 1) exit 0 ;; *) die "holds-key: the check failed" ;; esac
 }
