@@ -93,7 +93,7 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
   }, [setup.list, setup.error, provs]);
   const engineRead: Read<boolean> = setup.error ? "failed" : setup.list ? setup.list.engine.installed : "loading";
   const tools = toolsOf(pre);
-  const m = derive({ repos, picked, tools, agents, engine: engineRead, notGit });
+  const m = derive({ repos, picked, tools, agents, engine: engineRead, engineLine: setup.list ? setup.list.engine.line !== null : undefined, notGit });
 
   // Coming back to the window, or a sign-in tab closing, is when a check can have changed. An event, not a timer.
   const settled = m.ready === 3;

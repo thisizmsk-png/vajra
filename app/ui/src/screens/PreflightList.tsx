@@ -14,6 +14,8 @@ export function PreflightList({ rows }: { rows: Preflight["rows"] }) {
           <span>{Object.prototype.hasOwnProperty.call(S.home.checkNames, r.name) ? S.home.checkNames[r.name] : r.name}</span>
           <Text variant="body-sm" muted>{r.detail}</Text>
           {!r.ok && r.fix && <code className="v-home__fix">{r.fix}</code>}
+          {/* No line that would work (walkthrough F2): plain words saying what to do, never an empty fix. */}
+          {!r.ok && !r.fix && r.fix_reason && <Text variant="body-sm">{S.home.fixReason[r.fix_reason] ?? S.home.fixReason.no_bundled_engine}</Text>}
           {!r.ok && r.action && <RowAction row={r} />}
         </li>
       ))}

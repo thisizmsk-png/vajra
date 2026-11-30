@@ -1,5 +1,8 @@
 // Dev only (loaded through devFixture.ts behind `?fixture=welcome-<state>`): a Mac with no projects, for screenshots of the
-// first-run welcome. States: clean, none, failed, signedout, engine, ready. Nothing here reaches a real engine.
+// first-run welcome. States: clean, none, failed, signedout, engine, nobundle (no checked engine copy in the app), ready.
+// Nothing here reaches a real engine.
+const TGZ = "/Applications/Vajra Desktop.app/Contents/Resources/engine/engine.tgz";
+const BUNDLED_LINE = `echo '${"9c".repeat(32)}  ${TGZ}' | /usr/bin/shasum -a 256 -c && /bin/mkdir -p ~/.claude/skills && /bin/mkdir ~/.claude/skills/vajra && /usr/bin/tar -xzf '${TGZ}' -C ~/.claude/skills/vajra && /bin/bash ~/.claude/skills/vajra/scripts/install.sh`;
 const P = "p_01JC5X8Z3A9K2M4N6P7Q8R9S0T";
 const SITE = { schema: "vajra.project/1", id: P, name: "vajra-site", root: "/Users/you/code/vajra-site", created: null, archived: null, rev: 1 };
 const REPOS = [
@@ -29,7 +32,9 @@ export function welcomeFixture(state: string) {
         return {
           schema: "vajra.harness_setup/1",
           rows: [row("claude", "Claude Code", claudeIn ? "installed" : "manual", claudeIn ? "2.1.323" : null, { can_sign_in: claudeIn }), row("codex", "Codex CLI", "manual", null), row("gemini", "Gemini CLI", "manual", null)],
-          engine: { installed: state === "ready", command: "bash ~/.claude/skills/vajra/scripts/install.sh" },
+          engine: state === "nobundle"
+            ? { installed: false, command: "", state: "missing", one_click: false, reason: "no_bundled_engine", line: null }
+            : { installed: state === "ready", command: BUNDLED_LINE, state: state === "ready" ? "installed" : "missing", one_click: false, reason: null, line: "bundled" },
         };
       case "provider_list":
         return { schema: "vajra.providers/1", providers: [{ id: "claude", name: "Claude Code", installed: claudeIn, path: claudeIn ? "/usr/local/bin/claude" : null, version: claudeIn ? "2.1.323" : null, tested: "tested", tested_range: "2.x",

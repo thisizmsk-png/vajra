@@ -4,11 +4,23 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
 import { PreflightList } from "../src/screens/PreflightList";
+import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
 
 afterEach(() => { cleanup(); setTransport(); });
 
 const row = { name: "Git settings for agents", ok: false, detail: "Agents are off: git isn't installed.", fix: "", action: "install_dev_tools" as const, action_label: "Install developer tools", action_note: "When the install finishes, restart Vajra." };
+
+describe("an engine row with no line that would work (walkthrough F2, review on #302)", () => {
+  it("says what to do in plain words instead of an empty fix", () => {
+    setTransport(fakeIpc().transport);
+    const engine = { name: "workflow", ok: false, detail: "~/.claude/workflows/vajra-deliver.js is missing", fix: "" };
+    render(<PreflightList rows={[{ ...engine, fix_reason: "no_bundled_engine" }, { ...engine, name: "vajra doctor", fix_reason: "leftover_folder" }]} />);
+    expect(screen.getByText(S.home.fixReason.no_bundled_engine)).toBeTruthy();
+    expect(screen.getByText(S.home.fixReason.leftover_folder)).toBeTruthy();
+    expect(document.querySelector(".v-home__fix")).toBeNull();
+  });
+});
 
 describe("preflight row action", () => {
   it("runs only on click, then shows the next step", async () => {
