@@ -281,6 +281,11 @@ export const S = {
     proposal: "Run proposal",
     proposals: "Proposed runs",
     proposalLede: "The Director-General proposes; nothing runs until you start it.",
+    setup: {
+      title: "Finish setup to start the first run",
+      body: "The project folder is saved. Check the agent and the engine, then describe the first task. You can ask the Director-General questions now.",
+      open: "Open setup",
+    },
     exactAsk: "Goal, as the workers will be asked",
     threads: "Threads",
     threadCount: (n: number, owners: string) => `${n} ${n === 1 ? "thread" : "threads"}: ${owners}`,

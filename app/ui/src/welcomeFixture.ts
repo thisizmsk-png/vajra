@@ -35,6 +35,9 @@ export function welcomeFixture(state: string) {
         return { schema: "vajra.providers/1", providers: [{ id: "claude", name: "Claude Code", installed: claudeIn, path: claudeIn ? "/usr/local/bin/claude" : null, version: claudeIn ? "2.1.323" : null, tested: "tested", tested_range: "2.x",
           capabilities: { pty_attach: true, transcript: true, inspect: true, message: true, redirect: true, stop: "hook_block", resume: true, vajra_workflow: true }, limits: [],
           login: { route: "Uses your Claude Code login", state: login, checked_by: "cli_status", detail: null }, billing: { source: "login", key_in_app_env: null } }] };
+      // The project just added has a Director-General and no conversation yet (no run has started).
+      case "lead_status": return { available: true, busy: false, name: "Director-General", state: "idle", reason: "Waiting for a question", project_id: P, generation: 1, stream: `orchestrator-${P}-g1` };
+      case "stream_window": return { lines: [], head_seq: 0, first_seq: 0, at_start: true, at_end: true, gap: false };
       case "act_start_run": return { receipt: { action_id: "a_fixture", state: "done" }, result: { campaign: "fix-date-header", run_id: "20261114-0900", stream: "s1" } };
       case "plugin:dialog|open": return null;
       default: return undefined;
