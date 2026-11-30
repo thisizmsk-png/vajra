@@ -169,7 +169,7 @@ fn rig_on(tag: &str, mode: &str, read_back: Duration, account: &str) -> Rig {
         std::fs::create_dir_all(p).unwrap();
     }
     // As `App::open` does in the app: the folders every Codex profile must deny (bhishma #303 M1).
-    crate::adapter::codex_gate::require_denied(crate::adapter::profiles::vajra_deny_dirs(&home, &data));
+    crate::adapter::codex_gate::require_denied(&home, &data);
     std::fs::write(d.join("mode"), mode).unwrap();
     let claude = fake_claude(&d);
     let held = Arc::new(Held::default());

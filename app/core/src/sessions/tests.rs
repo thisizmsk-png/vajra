@@ -407,8 +407,9 @@ fn sessions_gateway_launch_env_is_allowlist_plus_codex_home_and_stdin_is_null() 
     // The gateway worker's real argv (`codex_worker_argv`): the raw base argv has no profile and the Codex gate refuses it.
     use crate::adapter::profiles::{codex_worker_argv, RoleKind, WorkerLaunch};
     // Folders outside the worktree (the gate refuses a write on one that holds a denied folder), registered as the app's.
-    let deny = [std::path::PathBuf::from("/nonexistent-vajra-gw/state"), std::path::PathBuf::from("/nonexistent-vajra-gw/data")];
-    crate::adapter::codex_gate::require_denied(deny.to_vec());
+    let (gw_home, gw_data) = (std::path::Path::new("/nonexistent-vajra-gw/home"), std::path::Path::new("/nonexistent-vajra-gw/data"));
+    let deny = crate::adapter::profiles::vajra_deny_dirs(gw_home, gw_data);
+    crate::adapter::codex_gate::require_denied(gw_home, gw_data);
     // A ticket temp apart from the worktree, as in a real launch (one folder twice is a duplicate TOML key, refused).
     let ticket_tmp = dir.join("ticket-tmp");
     let wl = WorkerLaunch {

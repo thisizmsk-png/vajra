@@ -28,7 +28,7 @@ fn worker(prompt: &'static str, deny: &'static [PathBuf], model: Option<&'static
 /// both routes.
 fn builder_argvs() -> Vec<(&'static str, Vec<String>)> {
     // As `App::open` does: the folders every profile must deny (the test state folder and app data folder).
-    require_denied(deny());
+    require_denied(Path::new("/h"), Path::new("/h/data"));
     let deny: &'static [PathBuf] = Box::leak(deny().into_boxed_slice());
     let mut out = vec![
         ("plain lead", profiles::codex_run_lead_argv(Path::new("/opt/bin/codex"), "do the thing well", PROFILE, deny, Path::new("/p"), Path::new("/tmp")).unwrap()),
@@ -175,8 +175,78 @@ fn a_table_that_leaves_the_vajra_folders_open_is_refused() {
 fn an_unset_deny_list_refuses_every_codex_agent_start() {
     let table = format!(r#"{{"/"="read","{}"="none","{}"="none"}}"#, DENY[0], DENY[1]);
     assert!(table_protects_in(&table, &[]).is_err_and(|e| e.0.contains("not set")));
-    assert_eq!(table_protects_in(&table, &[deny()]), Ok(()));
+    assert_eq!(table_protects_in(&table, &[Required::of(Path::new("/h"), Path::new("/h/data"))]), Ok(()));
     assert_eq!(check(&s(&["codex", "--version"])), Ok(()));
+}
+
+/// The gate's two folders are exactly the deny list every profile is built with.
+#[test]
+fn the_required_folders_are_the_profiles_deny_list() {
+    let d = std::env::temp_dir().join(format!("vajra-gate-req-{}", std::process::id()));
+    std::fs::create_dir_all(d.join("home/.claude/vajra")).unwrap();
+    std::fs::create_dir_all(d.join("data")).unwrap();
+    for (home, data) in [(d.join("home"), d.join("data")), (PathBuf::from("/h"), PathBuf::from("/h/data"))] {
+        let r = Required::of(&home, &data);
+        assert_eq!(r.all().cloned().collect::<Vec<_>>(), profiles::vajra_deny_dirs(&home, &data), "{home:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// bhishma #303 M1b: nothing inside the state folder may be opened, as written or through a link elsewhere whose real
+/// path is inside it. A folder inside the app data folder still may (the run Lead's own folder).
+#[test]
+fn a_grant_inside_the_state_folder_is_refused() {
+    let d = std::env::temp_dir().join(format!("vajra-gate-m1b-{}", std::process::id()));
+    let (home, data) = (d.join("home"), d.join("data"));
+    let state = home.join(".claude/vajra");
+    std::fs::create_dir_all(state.join("campaigns")).unwrap();
+    std::fs::create_dir_all(data.join("runs/r/lead")).unwrap();
+    std::fs::create_dir_all(d.join("elsewhere")).unwrap();
+    std::fs::write(state.join("hmac.key"), b"k").unwrap();
+    let link = d.join("elsewhere/innocent");
+    std::os::unix::fs::symlink(state.join("hmac.key"), &link).unwrap();
+    let req = [Required::of(&home, &data)];
+    let base: Vec<String> = req[0].all().map(|p| format!(r#""{}"="none""#, p.display())).collect();
+    let table = |extra: &str| format!(r#"{{"/"="read",{},{extra}}}"#, base.join(","));
+    for (what, extra) in [
+        ("a read on the key file", format!(r#""{}"="read""#, state.join("hmac.key").display())),
+        ("a write on the campaigns folder", format!(r#""{}"="write""#, state.join("campaigns").display())),
+        ("a read on a link elsewhere into the key", format!(r#""{}"="read""#, link.display())),
+    ] {
+        let r = table_protects_in(&table(&extra), &req);
+        assert!(r.is_err(), "{what}: {r:?}");
+    }
+    let lead = format!(r#""{}"="read""#, data.join("runs/r/lead").display());
+    assert_eq!(table_protects_in(&table(&lead), &req), Ok(()), "a folder inside the app data folder");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// bhishma #303 R1: a shell -c script that runs any positional parameter as a command makes that argument the program,
+/// past wrappers, their options and values, and eval. Each form with codex there is refused; the same script with an
+/// ordinary program there passes.
+#[test]
+fn a_shell_script_running_a_positional_parameter_is_checked() {
+    let forms: [(&str, usize); 9] = [
+        (r#"exec "$0""#, 0),
+        (r#"exec "$1""#, 1),
+        (r#"exec "${1}" "$2""#, 1),
+        (r#"eval "$@""#, 1),
+        (r#"nice -n 5 "$@""#, 1),
+        (r#"timeout 30s "$@""#, 1),
+        (r#"X=1 command nohup $*"#, 1),
+        (r#"cd /tmp && exec "$2""#, 2),
+        (r#"if true; then "$1"; fi"#, 1),
+    ];
+    for (script, n) in forms {
+        let mut argv = s(&["/bin/sh", "-c", script, "name", "a1", "a2"]);
+        argv[2 + n + 1] = "/opt/bin/codex".into();
+        assert!(check(&argv).is_err(), "{script} with codex as ${n}: {argv:?}");
+        let mut ok = argv.clone();
+        ok[2 + n + 1] = "/bin/ls".into();
+        assert_eq!(check(&ok), Ok(()), "{script} with ls as ${n}");
+    }
+    // Used only as an argument, codex is not a program.
+    assert_eq!(check(&s(&["/bin/sh", "-c", r#"printf '%s\n' "$1"; git -C "$2" status"#, "sh", "codex", "/x/codex"])), Ok(()));
 }
 
 /// The gate never stands in front of a start that isn't Codex, even one that names a Codex folder or the word.

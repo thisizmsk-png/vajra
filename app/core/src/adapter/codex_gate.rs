@@ -13,7 +13,7 @@
 //! read-back checks in the session's own `turn_context`, and a session whose deny is missing is ended there.
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::profiles;
 
@@ -116,9 +116,12 @@ fn check_words(w: &[String]) -> Result<(), Refused> {
         if script_runs_codex(script) {
             return Err(Refused("a shell script that starts Codex".into()));
         }
-        // `$0` is the word after the script; `"$@"` starts at the one after that.
-        if script_runs_args(script) {
-            return w.get(c + 3..).map_or(Ok(()), check_words);
+        // bhishma #303 R1: every positional parameter in command position is a program: `$0` is the word after the
+        // script, `$N` the Nth after it, and `"$@"` or `$*` start at `$1`.
+        for n in script_positional_commands(script) {
+            if let Some(rest) = w.get(c + 2 + n..).filter(|r| !r.is_empty()) {
+                check_words(rest)?;
+            }
         }
         return Ok(());
     }
@@ -130,24 +133,54 @@ fn check_words(w: &[String]) -> Result<(), Refused> {
     Ok(())
 }
 
-/// The command word of each simple command in a shell script, without quotes or `$`, past assignments and the words
-/// that run the next one.
-fn command_words(s: &str) -> impl Iterator<Item = &str> {
-    let sep = |c: char| matches!(c, ';' | '&' | '|' | '(' | ')' | '`' | '\n' | '{' | '}');
-    s.split(sep).filter_map(|seg| {
-        let mut toks = seg.split_whitespace().map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == '$'));
-        toks.find(|t| !t.contains('=') && !matches!(*t, "exec" | "command" | "env" | "nohup" | "time" | "builtin" | "!"))
-    })
+/// Words that run the word after them (with their own options and values) or only group or steer commands. A shell is
+/// one too (`bash "$@"` runs its first argument as a script), which is fail closed.
+const RUNNERS: [&str; 18] = [
+    "exec", "command", "builtin", "eval", "env", "!", "{", "}", "if", "then", "else", "elif", "while", "until", "do",
+    "time", "nohup", "sudo",
+];
+
+fn is_runner(t: &str) -> bool {
+    let n = name(t);
+    RUNNERS.contains(&t) || WRAPPERS.contains(&n) || SHELLS.contains(&n) || n == "env" || n == "sandbox-exec"
+}
+
+/// An option or an option's value for a runner: `-n`, `--foo`, a count or a duration (`5`, `2.5s`, `10m`).
+fn is_runner_arg(t: &str) -> bool {
+    let num = t.trim_end_matches(['s', 'm', 'h', 'd']);
+    t.starts_with('-') || (!num.is_empty() && num.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+/// The command word of each simple command in a shell script, without quotes, past assignments, runners and their
+/// options and values.
+fn command_words(s: &str) -> Vec<String> {
+    let sep = |c: char| matches!(c, ';' | '&' | '|' | '(' | ')' | '`' | '\n');
+    s.split(sep)
+        .filter_map(|seg| {
+            let mut toks = seg.split_whitespace().map(|t| t.trim_matches(|c| c == '"' || c == '\''));
+            toks.find(|t| !t.is_empty() && !(t.contains('=') && !t.starts_with('$')) && !is_runner(t) && !is_runner_arg(t)).map(str::to_string)
+        })
+        .collect()
 }
 
 /// Whether a shell script has `codex` (or a path ending in it) as a word in command position.
 fn script_runs_codex(s: &str) -> bool {
-    command_words(s).any(is_codex)
+    command_words(s).iter().any(|w| is_codex(w.trim_start_matches('$')))
 }
 
-/// Whether a shell script runs its own arguments as a command (`exec "$@"`, `"$@"`, `$*`).
-fn script_runs_args(s: &str) -> bool {
-    command_words(s).any(|c| c == "@" || c == "*")
+/// The positional parameters a shell script runs as a command: `$0`..`$9` and `${N}` as N, `$@` and `$*` as 1.
+fn script_positional_commands(s: &str) -> Vec<usize> {
+    command_words(s)
+        .iter()
+        .filter_map(|w| {
+            let p = w.strip_prefix('$')?.trim_matches(|c| c == '{' || c == '}');
+            match p {
+                "@" | "*" => Some(1),
+                d if !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()) => d.parse().ok(),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// Everything after the Codex word.
@@ -236,33 +269,58 @@ fn profile_selected(config: &[&str]) -> Result<(), Refused> {
     }
 }
 
-/// The folders every Codex profile must deny: `profiles::vajra_deny_dirs` for the app's home and data folder, as written
-/// and as real paths (bhishma #303 M1). Set by `App::open`. A release build keeps the first set: one app, one list. A
-/// test build keeps one per test app, and a table passes when it protects any one of them.
-static REQUIRED: std::sync::Mutex<Vec<Vec<std::path::PathBuf>>> = std::sync::Mutex::new(Vec::new());
-
-/// Set the folders every Codex profile must deny. Until this runs, every Codex agent start is refused (fail closed).
-pub fn require_denied(dirs: Vec<std::path::PathBuf>) {
-    let mut r = REQUIRED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if dirs.is_empty() || r.contains(&dirs) || (!cfg!(test) && !r.is_empty()) {
-        return;
-    }
-    r.push(dirs);
+/// The folders every Codex profile must deny, each as written and as its real path: the Vajra state folder (it holds the
+/// signing key) and the app data folder. Together they are `profiles::vajra_deny_dirs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Required {
+    pub state: Vec<PathBuf>,
+    pub data: Vec<PathBuf>,
 }
 
-fn required() -> Vec<Vec<std::path::PathBuf>> {
+impl Required {
+    /// The same forms `profiles::vajra_deny_dirs` gives, kept apart by folder.
+    pub fn of(home: &Path, data: &Path) -> Self {
+        let forms = |d: PathBuf| {
+            let real = d.canonicalize().ok().or_else(|| Some(d.parent()?.canonicalize().ok()?.join(d.file_name()?)));
+            let mut v = vec![d.clone()];
+            v.extend(real.filter(|r| *r != d));
+            v
+        };
+        Required { state: forms(home.join(".claude").join("vajra")), data: forms(data.to_path_buf()) }
+    }
+    fn all(&self) -> impl Iterator<Item = &PathBuf> {
+        self.state.iter().chain(self.data.iter())
+    }
+}
+
+/// Set by `App::open` (bhishma #303 M1). A release build keeps the first set: one app, one list. A test build keeps one
+/// per test app, and a table passes when it protects any one of them.
+static REQUIRED: std::sync::Mutex<Vec<Required>> = std::sync::Mutex::new(Vec::new());
+
+/// Set the folders every Codex profile must deny. Until this runs, every Codex agent start is refused (fail closed).
+pub fn require_denied(home: &Path, data: &Path) {
+    let req = Required::of(home, data);
+    let mut r = REQUIRED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if r.contains(&req) || (!cfg!(test) && !r.is_empty()) {
+        return;
+    }
+    r.push(req);
+}
+
+fn required() -> Vec<Required> {
     REQUIRED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
 }
 
-/// bhishma #303 M1: the file-system table, parsed as TOML, must set each required folder to `none`, and grant `read` or
-/// `write` on none of them nor on any folder that holds one (a write there could move a denied folder aside). The one
-/// exception is the whole-disk `read` the builders start with. A folder inside a denied one may be read or written: the
-/// more specific entry wins in Codex (S11), and the run Lead reads its own folder inside the data folder that way.
+/// bhishma #303 M1 and M1b: the file-system table, parsed as TOML, must set each required folder to `none`. No `read` or
+/// `write` entry may name one, a folder that holds one (a write there could move a denied folder aside), or anything
+/// inside the state folder (the key, the campaigns), whether as written or as its real path (a link elsewhere into it).
+/// The exceptions: the whole-disk `read` the builders start with, and a folder inside the app data folder (the more
+/// specific entry wins in Codex, S11; the run Lead reads its own folder there).
 fn table_protects(v: &str) -> Result<(), Refused> {
     table_protects_in(v, &required())
 }
 
-fn table_protects_in(v: &str, sets: &[Vec<std::path::PathBuf>]) -> Result<(), Refused> {
+fn table_protects_in(v: &str, sets: &[Required]) -> Result<(), Refused> {
     let no = |m: &str| Err(Refused(m.into()));
     let Ok(doc) = format!("t={v}").parse::<toml::Table>() else { return no("the profile's file-system table is not a TOML table") };
     let Some(toml::Value::Table(t)) = doc.get("t") else { return no("the profile's file-system table is not a TOML table") };
@@ -280,7 +338,7 @@ fn table_protects_in(v: &str, sets: &[Vec<std::path::PathBuf>]) -> Result<(), Re
     }
     let none = |d: &Path| entries.iter().any(|(p, a)| *p == d && *a == "none");
     // The set this table protects (a release build has exactly one; a test build one per test app).
-    let sets: Vec<&Vec<std::path::PathBuf>> = sets.iter().filter(|set| set.iter().all(|d| none(d))).collect();
+    let sets: Vec<&Required> = sets.iter().filter(|set| set.all().all(|d| none(d))).collect();
     if sets.is_empty() {
         return no("the profile does not deny the Vajra state folder and the app data folder");
     }
@@ -291,8 +349,11 @@ fn table_protects_in(v: &str, sets: &[Vec<std::path::PathBuf>]) -> Result<(), Re
         let real = p.canonicalize().ok();
         let forms = std::iter::once(p.to_path_buf()).chain(real);
         for f in forms {
-            if sets.iter().flat_map(|s| s.iter()).any(|d| d.starts_with(&f)) {
+            if sets.iter().flat_map(|s| s.all()).any(|d| d.starts_with(&f)) {
                 return no("the profile grants read or write on a Vajra folder or a folder that holds one");
+            }
+            if sets.iter().flat_map(|s| s.state.iter()).any(|d| f.starts_with(d)) {
+                return no("the profile grants read or write inside the Vajra state folder");
             }
         }
     }
