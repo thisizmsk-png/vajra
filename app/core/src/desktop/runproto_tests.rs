@@ -82,7 +82,19 @@ fn commit_of(id: &str) -> String {
     format!("{:0>40}", id.bytes().map(|b| format!("{:x}", b % 16)).collect::<String>())
 }
 
+impl FakeWorkers {
+    /// What the ticket's CLI reported it spent.
+    fn report_tokens(&self, id: &str, t: crate::control::token_receipt::WorkerTokens) {
+        crate::lock(&self.tickets).get_mut(id).unwrap().0.tokens = Some(t);
+    }
+}
+
 impl Workers for FakeWorkers {
+    fn run_tickets(&self, _run: &str) -> Vec<Tick> {
+        let mut v: Vec<Tick> = crate::lock(&self.tickets).values().map(|(t, _, _)| t.clone()).collect();
+        v.sort_by(|a, b| a.id.cmp(&b.id));
+        v
+    }
     fn limit_writers(&self, run: &str, n: u32) {
         crate::lock(&self.limits).push((run.to_string(), n));
     }
@@ -100,7 +112,7 @@ impl Workers for FakeWorkers {
         let wt = self.fast.load(Ordering::SeqCst).then(|| PathBuf::from(format!("/wt/{id}")));
         let t = Tick {
             id: id.clone(), state: State::Running, outcome: None, reason: None, commit: None, attempt: 1, elapsed_s: 0, queue_position: None, replayed: false,
-            worktree: wt, files: Vec::new(),
+            worktree: wt, files: Vec::new(), tokens: None,
         };
         b.insert(id.clone(), (t, spec, seat));
         Ok(id)
@@ -131,7 +143,9 @@ impl Workers for FakeWorkers {
     }
     fn kill_run(&self, _: &str, reason: KillReason) {
         crate::lock(&self.kills).push(reason);
-        let live: Vec<String> = crate::lock(&self.tickets).iter().filter(|(_, (t, _, _))| t.state != State::Ended).map(|(k, _)| k.clone()).collect();
+        // As the real runtime: a kill only requests the end. A check's attempt thread (`.verify.`) ends it itself, after
+        // it has read and stored its usage, so the fake leaves those to the test.
+        let live: Vec<String> = crate::lock(&self.tickets).iter().filter(|(k, (t, _, _))| t.state != State::Ended && !k.contains(".verify.")).map(|(k, _)| k.clone()).collect();
         for id in live {
             self.end(&id, if reason == KillReason::Stopped { Outcome::Stopped } else { Outcome::Failed });
         }
@@ -1613,6 +1627,94 @@ fn a_receipt_is_logged_before_the_runs_last_anchor() {
     let at = entries.iter().position(|e| matches!(e.kind, LogKind::Receipt { .. })).unwrap() as u64 + 1;
     let s = crate::desktop::runlog::signed("r1", &entries, &crate::desktop::runlog::anchors("r1", &progress_text(&rec)));
     assert!(s.verified() && s.signed_to >= at, "the receipt (seq {at}) is inside the signed prefix {s:?}");
+}
+
+#[test]
+fn each_workers_tokens_are_logged_and_add_up_to_the_runs_inside_the_signed_prefix() {
+    use crate::control::token_receipt::WorkerTokens as T;
+    let (r, rec, log) = logged_with(Limits::default());
+    r.p.plan_tasks(plan1()).unwrap();
+    let (t1, t3) = (r.dispatch("t1"), r.dispatch("t3"));
+    r.w.end(&t1, Outcome::Done);
+    r.w.end(&t3, Outcome::Done);
+    // A Claude-style worker reports every category; a Codex-style one reports no cache writes.
+    let a = T { fresh: Some(12), cache_write: Some(300), cache_read: Some(4000), output: Some(55) };
+    let b = T { fresh: Some(600), cache_write: None, cache_read: Some(600), output: Some(60) };
+    r.w.report_tokens(&t1, a);
+    r.w.report_tokens(&t3, b);
+    r.p.stop();
+    r.p.flush_record();
+    let entries = log.since(0, 500).0;
+    let workers: Vec<(String, String, T)> = entries.iter().filter_map(|e| match &e.kind {
+        LogKind::WorkerReceipt { task, ticket, tokens } => Some((task.clone(), ticket.clone(), *tokens)),
+        _ => None,
+    }).collect();
+    assert_eq!(workers.len(), 2, "{workers:?}");
+    assert_eq!((workers[0].0.as_str(), workers[1].0.as_str()), ("t1", "t3"));
+    assert_eq!(workers[1].2.cache_write, None, "a field the CLI did not report is not reported, never 0");
+    let run: Vec<(u32, T)> = entries.iter().filter_map(|e| match &e.kind {
+        LogKind::RunReceipt { workers, tokens } => Some((*workers, *tokens)),
+        _ => None,
+    }).collect();
+    assert_eq!(run.len(), 1);
+    // The per-worker figures add up to the run total, field by field.
+    let sum = |f: fn(&T) -> Option<u64>| workers.iter().filter_map(|w| f(&w.2)).sum::<u64>();
+    assert_eq!(run[0].0, 2);
+    assert_eq!(run[0].1, T { fresh: Some(sum(|t| t.fresh)), cache_write: Some(sum(|t| t.cache_write)), cache_read: Some(sum(|t| t.cache_read)), output: Some(sum(|t| t.output)) });
+    assert_eq!(run[0].1.total(), a.total().zip(b.total()).map(|(x, y)| x + y));
+    // And they sit inside what the signed record vouches for.
+    let last = entries.iter().position(|e| matches!(e.kind, LogKind::RunReceipt { .. })).unwrap() as u64 + 1;
+    let s = crate::desktop::runlog::signed("r1", &entries, &crate::desktop::runlog::anchors("r1", &progress_text(&rec)));
+    assert!(s.verified() && s.signed_to >= last, "the run receipt (seq {last}) is inside the signed prefix {s:?}");
+}
+
+#[test]
+fn a_check_ticket_still_running_at_the_stop_is_waited_for_before_the_token_receipts() {
+    use crate::control::token_receipt::WorkerTokens as T;
+    let (r, _rec, log) = logged_with(Limits::default());
+    r.p.plan_tasks(plan1()).unwrap();
+    let t1 = r.dispatch("t1");
+    r.w.end(&t1, Outcome::Done);
+    // A verifier ticket is not a planned task: only `run_tickets` lists it. It is still running when the user stops the
+    // run, and its attempt thread stores its usage a moment later (the kill does not wait for that).
+    let (spec, seat) = r.w.spec(&t1);
+    let check = "r1.verify.r1".to_string();
+    {
+        let mut b = crate::lock(&r.w.tickets);
+        let mut t = b[&t1].0.clone();
+        t.id = check.clone();
+        t.state = State::Running;
+        t.tokens = None;
+        b.insert(check.clone(), (t, spec, seat));
+    }
+    let used = T { fresh: Some(7), cache_write: None, cache_read: Some(3), output: Some(2) };
+    let w = r.w.clone();
+    let c = check.clone();
+    let late = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        w.report_tokens(&c, used);
+        w.end(&c, Outcome::Stopped);
+    });
+    r.p.stop();
+    r.p.flush_record();
+    late.join().unwrap();
+    let entries = log.since(0, 500).0;
+    let got: Vec<(String, T)> = entries.iter().filter_map(|e| match &e.kind {
+        LogKind::WorkerReceipt { ticket, tokens, .. } => Some((ticket.clone(), *tokens)),
+        _ => None,
+    }).collect();
+    assert_eq!(got, vec![(check, used)], "the check's usage is in the log, not left out of the run total");
+    assert!(entries.iter().any(|e| matches!(&e.kind, LogKind::RunReceipt { workers: 1, tokens } if *tokens == used)));
+}
+
+#[test]
+fn a_run_no_worker_reported_tokens_for_logs_no_token_receipt() {
+    let (r, _rec, log) = logged_with(Limits::default());
+    r.p.plan_tasks(plan1()).unwrap();
+    r.w.end(&r.dispatch("t1"), Outcome::Done);
+    r.p.stop();
+    r.p.flush_record();
+    assert!(!log.since(0, 500).0.iter().any(|e| matches!(e.kind, LogKind::WorkerReceipt { .. } | LogKind::RunReceipt { .. })));
 }
 
 #[test]

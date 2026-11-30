@@ -3033,6 +3033,10 @@ fn node_json(n: &Node, diff_of: &dyn Fn(&str) -> Option<Value>) -> Value {
     if let Some(c) = &n.controls {
         v["controls"] = c.clone();
     }
+    // A core worker's token use, as its CLI reported it; left out while it has reported none.
+    if let Some(t) = &n.tokens {
+        v["tokens"] = t.clone();
+    }
     v
 }
 

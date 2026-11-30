@@ -8,6 +8,7 @@ import { useCurrentProject } from "../../projects/current";
 import type { CrewNodeDto } from "../../ipc";
 import { CONTROL, INVISIBLE } from "../../projectContract";
 import { DiffCount, ProviderLine } from "../ProviderLine";
+import { parseTokens, tokensText, totalOf } from "../../tokens";
 import { parseWorkerDiff, parseWorkerProvider } from "../../workerProvider";
 
 /** One control as the core's harness profile allows it: off with the core's reason, or on. */
@@ -41,6 +42,8 @@ export function CoreWorkerPane({ node, status, shape: shapeOverride, banner }: {
   const wp = parseWorkerProvider(node.provider);
   const wd = parseWorkerDiff(node.diff);
   const controls = parseCoreControls(node.controls);
+  const tk = parseTokens(node.tokens);
+  const tkTotal = tk && totalOf(tk);
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -85,6 +88,8 @@ export function CoreWorkerPane({ node, status, shape: shapeOverride, banner }: {
           <StatusDot status={shape} label={status} />
           {wp && <ProviderLine p={wp} live />}
           {wd && <DiffCount d={wd} />}
+          {/* A worker that has reported nothing yet shows nothing here; the run's table says "Not reported" per category. */}
+          {tk && <Text as="span" variant="body-sm" muted numeric>{tkTotal === null ? S.tokens.paneNone : S.tokens.pane(tokensText(tkTotal))}</Text>}
         </div>
         {banner}
         <div className="v-crew__changes">

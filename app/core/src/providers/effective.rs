@@ -418,6 +418,20 @@ pub fn codex_last_message(events: &str, codex_home: &Path) -> Option<String> {
     None
 }
 
+/// A Codex worker's token use, from its own session file (never the `--json` stream, which anything the session runs can
+/// print on). The last `MAX_READ` bytes are read; the cumulative figure of the last `token_count` event is the answer.
+/// `None`: no thread id, no file, or no counted turn.
+pub fn codex_usage(events: &str, codex_home: &Path) -> Option<crate::control::token_receipt::WorkerTokens> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = codex_thread_id(events).and_then(|t| rollout_file(codex_home, &t))?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(MAX_READ))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_READ).read_to_end(&mut bytes).ok()?;
+    // A line cut by the window's start doesn't parse and is skipped by the reader.
+    crate::control::token_receipt::WorkerTokens::from_codex_rollout(&String::from_utf8_lossy(&bytes))
+}
+
 /// What a Claude worker ran on, from the `system`/`init` event of its stream. Claude has no effort setting here, so the
 /// effective effort is `None`. The stream does not say how the CLI was signed in (plan or API key), so billing stays
 /// unknown.

@@ -210,7 +210,10 @@ impl App {
         };
         let (data, id) = (self.data.clone(), run.to_string());
         let store: super::runproto::PlanStore = Arc::new(move |plan| super::recover::record_plan(&data, &id, plan));
-        let proto = RunProtocol::new(cfg, Arc::new(CoreWorkers { rt, gw }), gate, Arc::new(SystemClock::default())).with_record(record).with_plan_store(store);
+        // The run's hash-chained log, anchored into the record; attached before the protocol is shared. An open failure
+        // refuses the launch, so no run goes without the log its receipts are written to.
+        let log = self.run_log(run).map_err(|e| fail("io", e))?;
+        let proto = RunProtocol::new(cfg, Arc::new(CoreWorkers { rt, gw }), gate, Arc::new(SystemClock::default())).with_record(record).with_log(log, None).with_plan_store(store);
         // The first launch writes the run's token and rotates this placeholder, which no client holds.
         self.run_leads.register(run, proto.clone(), crate::control::sha256::digest(crate::control::nonce::random_hex(32).map_err(|e| fail("io", e))?.as_bytes()));
         let env = self.lead_env(project, &repo)?;
