@@ -634,7 +634,6 @@ impl App {
         Ok(crate::control::sha256::hex_digest(&bytes))
     }
 
-    #[allow(dead_code)] // 6d reads it at resume
     /// The guarded seats of a run: `Ok(None)` only when the record does not exist (a v1 run). Any other failure (a refused
     /// link, a permissions error, truncated or malformed JSON) is an error, so a caller can fail closed.
     #[allow(dead_code)] // 6d reads it at resume
