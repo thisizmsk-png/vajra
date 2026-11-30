@@ -287,8 +287,8 @@ fn extra(d: &Dir, prefix: &str, engine: &Engine) -> bool {
 }
 
 /// Hold the install lock (C8): an exclusive `flock` on `~/.claude/.vajra-install/lock`, so two app instances never
-/// install at once. Returns the open lock file; dropping it releases.
-fn lock(place: &Place) -> Result<std::fs::File, &'static str> {
+/// install at once. Returns the held lock; dropping it releases.
+fn lock(place: &Place) -> Result<Held, &'static str> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let name = std::ffi::CString::new("lock").expect("no NUL");
     // SAFETY: a valid dir fd and name; O_NOFOLLOW so a planted link isn't followed.
@@ -305,7 +305,19 @@ fn lock(place: &Place) -> Result<std::fs::File, &'static str> {
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err("setup_running");
     }
-    Ok(f)
+    Ok(Held(f))
+}
+
+/// The held install lock. A child another thread forks meanwhile shares the lock's open file description until it
+/// execs, so closing our fd alone would leave the lock held for that child's window: dropping unlocks first.
+struct Held(std::fs::File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: a valid fd; LOCK_UN releases the lock on the open file description, whoever else shares it.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
 }
 
 /// Whether an engine install holds the install lock right now (C8: check 6 refuses with `engine_installing`). Read
@@ -324,8 +336,15 @@ pub fn installing(home: &Path) -> bool {
     if !f.metadata().is_ok_and(|m| m.file_type().is_file()) {
         return true;
     }
-    // SAFETY: a valid fd; a shared lock taken here is released when `f` is closed at the end of this function.
-    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) != 0 }
+    // SAFETY: a valid fd. The shared lock taken here is released explicitly: a child forked meanwhile would otherwise
+    // keep it until it execs, and an install would be refused with `setup_running` for that window.
+    unsafe {
+        if libc::flock(f.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) != 0 {
+            return true;
+        }
+        libc::flock(f.as_raw_fd(), libc::LOCK_UN);
+    }
+    false
 }
 
 /// Whether an engine install was interrupted: its journal is still in the app's data folder (a crash between the swap

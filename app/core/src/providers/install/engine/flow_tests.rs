@@ -271,6 +271,36 @@ fn a_second_install_while_one_holds_the_lock_is_refused() {
     assert_eq!(w.run(&p).report.outcome, Outcome::Installed);
 }
 
+/// A child another thread forks while the lock is held shares the lock's open file description until it execs (the
+/// close-on-exec flag acts only at exec). Dropping the lock must release it anyway: otherwise check 6 reads
+/// `engine_installing` and the next install is refused with `setup_running` for as long as that child waits to exec.
+#[test]
+fn dropping_the_lock_releases_it_while_a_forked_child_still_has_its_fd() {
+    let w = World::new("lock-fork", GOOD, "0.6.2");
+    let place = Place::open(&w.home, &w.data, place::uid()).unwrap();
+    let held = lock(&place).unwrap();
+    // SAFETY: the child only sleeps and exits (both async-signal-safe), as a child between fork and exec would.
+    let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        unsafe {
+            libc::sleep(30);
+            libc::_exit(0);
+        }
+    }
+    assert!(pid > 0, "fork");
+    assert!(installing(&w.home), "held");
+    drop(held);
+    let free = !installing(&w.home);
+    let again = lock(&place).map(drop).is_ok();
+    // SAFETY: the child forked above.
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+        libc::waitpid(pid, std::ptr::null_mut(), 0);
+    }
+    assert!(free, "a dropped lock is not seen as an install running");
+    assert!(again, "and the next install can take it");
+}
+
 #[test]
 fn an_unsafe_key_or_state_folder_is_refused_before_the_installer_runs() {
     // A planted temp key (a link the installer would write the key through).
