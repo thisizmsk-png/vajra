@@ -29,6 +29,7 @@ const History = onOpen(() => import("./history/History").then((m) => ({ default:
 const Inbox = onOpen(() => import("./inbox/Inbox").then((m) => ({ default: m.Inbox })));
 const WorkerView = onOpen(() => import("./worker/WorkerView").then((m) => ({ default: m.WorkerView })));
 const Settings = onOpen(() => import("./settings/Settings").then((m) => ({ default: m.Settings })));
+const Files = onOpen(() => import("./files/Files").then((m) => ({ default: m.Files })));
 
 export const REGISTRY: Record<Screen, ComponentType> = {
   orch: DirectorGeneral,
@@ -39,5 +40,6 @@ export const REGISTRY: Record<Screen, ComponentType> = {
   crew: Crew,
   history: History,
   inbox: Inbox,
+  files: Files,
   settings: Settings,
 };

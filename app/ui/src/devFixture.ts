@@ -8,6 +8,7 @@ import type { CrewNodeDto, ProofLabel, RunProof, Transport } from "./ipc";
 import { terminalFixture } from "./terminal/fixtureShell";
 import { setupReplies } from "./setupFixture";
 import { welcomeFixture } from "./welcomeFixture";
+import { filesFixture } from "./filesFixture";
 import { S } from "../strings";
 
 const RUN = "20261106-2140";
@@ -369,6 +370,11 @@ export function installFixture(mode = "") {
       if (welcome) {
         const w = welcome(cmd, args);
         if (w !== undefined) return w;
+      }
+      // `?fixture=files`: harbor-api is a registered project with a folder for the Files panel (see filesFixture.ts).
+      if (mode === "files") {
+        const f = filesFixture(cmd, args);
+        if (f !== undefined) return f;
       }
       if (cmd === "preferences_read") return preferenceView(args?.projectId as string | null);
       if (cmd === "act_preferences_update") {

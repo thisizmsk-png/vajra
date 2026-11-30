@@ -67,6 +67,8 @@ let transport: Transport = tauri;
 export const setTransport = (t?: Transport) => void (transport = t ?? tauri);
 
 const call = <T>(cmd: string, args?: Record<string, unknown>) => transport.call(cmd, args) as Promise<T>;
+/** For a feature's own command module (files/api.ts): the same transport, so `setTransport(fake)` covers it. */
+export const callCore = call;
 
 function termStream(cmd: string, args: Record<string, unknown>, onMsg: (m: TermMsg) => void): Promise<TermInfo> {
   if (!transport.channel) return Promise.reject({ error: "no_terminal_transport", detail: "this backend cannot stream" });

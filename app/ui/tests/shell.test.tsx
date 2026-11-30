@@ -586,3 +586,73 @@ describe("The usage chip comes from the project state (#120 review)", () => {
   });
 });
 
+describe("Files: the side panel (⌘E), Open file (⌘P) and the Files view", () => {
+  const T = "p_01JC3H0000000000000000000A";
+  const registered = { project_list: { projects: [{ schema: "vajra.project/1", id: T, name: "Harbor API", root: "/src/api", root_key: {}, created: "2026-11-01T09:00:00Z", archived: null, rev: 2 }], skipped: 0, truncated: false } };
+  const files = {
+    ...registered,
+    files_roots: { project_id: T, name: "Harbor API", root: "/src/api", worktrees: [] },
+    files_list: { path: "", entries: [{ name: "README.md", path: "README.md", kind: "file", link: false, size: 9, ignored: false }], truncated: false, skipped: 0 },
+    files_changed: { base: "abc", files: [], truncated: false },
+    files_index: { paths: ["README.md", "src/main.ts"], truncated: false },
+    files_read: (a?: Record<string, unknown>) => ({ path: a?.path, size: 9, kind: "text", text: "hello\n" }),
+  };
+  beforeEach(async () => { (await import("../src/files/open")).resetFiles(); (await import("../src/files/open")).setFilesPanel(false); });
+
+  it("⌘E opens the side panel next to the view and closes it again; the palette offers it with its key", async () => {
+    boot(`#/p/${T}/board`, files);
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "project_list")).toBe(true));
+    await act(async () => {});
+    expect(screen.queryByRole("tree", { name: S.files.tree })).toBeNull();
+    key("e");
+    const tree = await screen.findByRole("tree", { name: S.files.tree });
+    expect(tree.closest("aside")?.getAttribute("aria-label")).toBe(S.files.panel);
+    key("e");
+    await waitFor(() => expect(screen.queryByRole("tree", { name: S.files.tree })).toBeNull());
+    key("k");
+    const dialog = await screen.findByRole("dialog", { name: S.palette.title });
+    const option = within(dialog).getByRole("option", { name: new RegExp(S.frame.showFiles) });
+    expect(option.getAttribute("aria-keyshortcuts")).toBe("Meta+E");
+  });
+
+  it("the side panel takes the inspector's place while open; ⌘I swaps them back", async () => {
+    boot(`#/p/${T}/board`, files);
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "project_list")).toBe(true));
+    await act(async () => {});
+    const insp = () => screen.queryByRole("button", { name: S.frame.inspector });
+    expect(insp()?.getAttribute("aria-pressed")).toBe("true");
+    key("e");
+    await screen.findByRole("tree", { name: S.files.tree });
+    expect(insp()?.getAttribute("aria-pressed")).toBe("false");
+    key("i");
+    await waitFor(() => expect(screen.queryByRole("tree", { name: S.files.tree })).toBeNull());
+    expect(insp()?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("⌘P opens Open file; Enter opens the match in the panel", async () => {
+    boot(`#/p/${T}/orch`, files);
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "project_list")).toBe(true));
+    await act(async () => {});
+    key("p");
+    const search = await screen.findByRole("combobox", { name: S.files.openFileSearch });
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "files_index" && c.args?.projectId === T)).toBe(true));
+    fireEvent.change(search, { target: { value: "main" } });
+    await screen.findByRole("option", { name: /main\.ts/ });
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "files_read" && c.args?.path === "src/main.ts")).toBe(true));
+    expect(await screen.findByRole("button", { name: "main.ts", current: true })).toBeTruthy();
+  });
+
+  it("the Files view tab shows the full panel; a project the core has not registered gets no ⌘P and an explanation", async () => {
+    boot(`#/p/${T}/files`, files);
+    expect(await screen.findByRole("link", { name: S.views.files, current: "page" })).toBeTruthy();
+    expect(await screen.findByRole("tree", { name: S.files.tree })).toBeTruthy();
+    cleanup();
+    boot(`#/p/${API}/files`, {});
+    expect(await screen.findByText(S.files.notRegistered)).toBeTruthy();
+    key("p");
+    expect(screen.queryByRole("combobox", { name: S.files.openFileSearch })).toBeNull();
+    expect(ipc.calls.some((c) => c.cmd.startsWith("files_"))).toBe(false);
+  });
+});
+

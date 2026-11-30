@@ -38,6 +38,7 @@ export function ViewTabs({ route, project, review, workers, waiting = "", onClos
     { id: "board", label: S.views.board, href: toHash("board", {}, project) },
     { id: "review", label: S.views.review, href: toHash("review", review, project) },
     { id: "inbox", label: waiting ? `${S.views.inbox} ${waiting}` : S.views.inbox, href: toHash("inbox", {}, project) },
+    { id: "files", label: S.views.files, href: toHash("files", {}, project) },
   ];
   return (
     <div className="v-mh" data-tauri-drag-region>

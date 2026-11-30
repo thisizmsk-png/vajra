@@ -24,6 +24,8 @@ import { Inspector } from "./shell/Inspector";
 import { StatusBar } from "./shell/StatusBar";
 import { TerminalDock } from "./terminal/TerminalDock";
 import { lastProject, rememberProject, useCompact, useInspector } from "./shell/layout";
+import { FilesSide, QuickOpenHost } from "./files/host";
+import { resetFiles, setFilesPanel, setQuickOpen, toggleFilesPanel, useFiles } from "./files/open";
 import { S } from "../strings";
 import { PreferencesProvider, preferenceScope, usePreferences } from "./preferences";
 import { DEFAULT_PREFERENCES, matchesShortcut, shortcutKeys } from "./preferenceContract";
@@ -35,7 +37,7 @@ const OVERLAY = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 /** Views that have something to say in the inspector. Review has its own panes; Settings and the legacy views have none. */
 const INSPECTED: ReadonlySet<Screen> = new Set(["orch", "launch", "board", "worker"]);
 /** Views that make sense in another project; anything tied to one campaign or worker becomes the Director-General. */
-const PORTABLE: ReadonlySet<Screen> = new Set(["orch", "launch", "board", "history", "settings"]);
+const PORTABLE: ReadonlySet<Screen> = new Set(["orch", "launch", "board", "history", "files", "settings"]);
 const MAX_WORKER_TABS = 4;
 
 /** Shell B: project tabs in the title bar, the project column, the main area with its view tabs, the inspector, the status bar. */
@@ -70,6 +72,10 @@ function Frame() {
     : P.projects[0]?.id ?? null;
   const project = P.projects.find((p) => p.id === pid) ?? null;
   useEffect(() => { if (pid) rememberProject(pid); }, [pid]);
+  // Open files belong to one project's folder: another project starts with none.
+  const filesPid = useRef(pid);
+  useEffect(() => { if (filesPid.current !== pid) { filesPid.current = pid; resetFiles(); } }, [pid]);
+  const files = useFiles();
   const projectState = useProjectState(project?.registered ? project.id : null);
   const projected = projectState.proposals;
 
@@ -155,7 +161,17 @@ function Frame() {
   // title bar keeps its line and retry.
   const homeShown = !project && (route.screen === "orch" || route.screen === "launch") && P.state === "error" && P.down;
   const inspectable = !!project && INSPECTED.has(route.screen) && !welcoming;
-  const showInspector = inspectable && inspector;
+  // The Files side panel goes next to any project view but Files itself and Settings. While it is open it takes the
+  // inspector's place, so the view stays the largest region; ⌘I swaps them back. The stored inspector choice is kept.
+  const filesSidable = !!project && route.screen !== "files" && route.screen !== "settings" && !welcoming;
+  const filesSide = filesSidable && files.panel;
+  const canOpenFile = !!project?.registered && !welcoming;
+  const inspectorOn = inspector && !filesSide;
+  const showInspector = inspectable && inspectorOn;
+  const toggleInspector = () => {
+    if (filesSide && !inspectorOn) { setFilesPanel(false); setInspector(true); }
+    else setInspector((x) => !x);
+  };
   const reviewParams: Record<string, string> = current.focus ? { slug: current.focus } : {};
 
   // The window shortcuts read this render's projects and state through a ref, and the listener is attached once on
@@ -170,7 +186,9 @@ function Frame() {
       const p = P.projects[n - 1];
       if (p) { e.preventDefault(); goProject(p.id); }
     } else if (!e.shiftKey && k === "b" && columnToggle) { e.preventDefault(); setCompact((c) => !c); }
-    else if (!e.shiftKey && k === "i" && inspectable) { e.preventDefault(); setInspector((x) => !x); }
+    else if (!e.shiftKey && k === "i" && inspectable) { e.preventDefault(); toggleInspector(); }
+    else if (!e.shiftKey && k === "e" && filesSidable) { e.preventDefault(); toggleFilesPanel(); }
+    else if (!e.shiftKey && k === "p" && canOpenFile) { e.preventDefault(); setQuickOpen(true); }
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => onKeyRef.current(e);
@@ -184,7 +202,10 @@ function Frame() {
     ...(project ? (["orch", "board", "history"] as const).filter((v) => v !== route.screen).map((v) => ({ id: `v-${v}`, label: S.frame.show(S.views[v]), group: "go" as const, run: () => go(v, {}, pid) })) : []),
     ...(project && current.focus && route.screen !== "review" ? [{ id: "v-review", label: S.frame.show(S.views.review), group: "go" as const, run: () => go("review", reviewParams, pid) }] : []),
     ...(columnToggle ? [{ id: "column", label: compact ? S.frame.showColumn : S.frame.hideColumn, keys: ["⌘", "B"], run: () => setCompact((c) => !c) }] : []),
-    ...(inspectable ? [{ id: "inspector", label: inspector ? S.frame.hideInspector : S.frame.showInspector, keys: ["⌘", "I"], run: () => setInspector((x) => !x) }] : []),
+    ...(inspectable ? [{ id: "inspector", label: inspectorOn ? S.frame.hideInspector : S.frame.showInspector, keys: ["⌘", "I"], run: toggleInspector }] : []),
+    ...(canOpenFile ? [{ id: "open-file", label: S.files.openFile, keys: ["⌘", "P"], run: () => setQuickOpen(true) }] : []),
+    ...(filesSidable ? [{ id: "files", label: files.panel ? S.frame.hideFiles : S.frame.showFiles, keys: ["⌘", "E"], run: toggleFilesPanel }] : []),
+    ...(project && route.screen !== "files" ? [{ id: "v-files", label: S.frame.show(S.views.files), group: "go" as const, run: () => go("files", {}, pid) }] : []),
     ...(route.screen === "settings" ? [] : [{ id: "settings", label: S.frame.openSettings, keys: ["⌘", ","], run: () => openSettings() }]),
     { id: "add", label: S.frame.addProject, run: addProject },
   ];
@@ -230,7 +251,7 @@ function Frame() {
           <div className="v-center">
             {project && route.screen !== "settings" && !welcoming && (
               <ViewTabs route={route} project={pid} review={reviewParams} workers={workerTabs} waiting={inboxBadge(P.inbox, P.inboxCount, P.inboxCampaignCount)} onClose={closeTab}
-                inspector={inspectable ? inspector : null} onInspector={() => setInspector((x) => !x)} />
+                inspector={inspectable ? inspectorOn : null} onInspector={toggleInspector} />
             )}
             <div className="v-work">
               <main className="v-shell__main" id="v-main" tabIndex={-1} ref={main}>
@@ -240,8 +261,10 @@ function Frame() {
                     : <Screen key={route.screen === "orch" ? pid ?? "new" : undefined} />}
                 </ErrorBoundary>
               </main>
+              {filesSide && <FilesSide project={project} />}
               {showInspector && project && <Inspector project={project} focus={focusCampaign} crew={crew} worker={workerRow} />}
             </div>
+            <QuickOpenHost project={canOpenFile ? project : null} />
             {/* The terminal dock (FG-05/FG-16/FG-24). It shows nothing until a terminal is opened (⌃`, or "open here"); the
                 Unsorted bucket has no folder, so no default place. */}
             <div className="v-dock" data-slot="terminal">
