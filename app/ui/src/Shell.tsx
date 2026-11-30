@@ -136,20 +136,25 @@ function Frame() {
 
   const goProject = (id: string) => go(PORTABLE.has(route.screen) ? route.screen : "orch", route.screen === "settings" ? route.params : {}, id);
   const openSettings = (params: Record<string, string> = {}) => go("settings", params, pid);
-  // First launch: the welcome checklist stands in for the empty launcher until the first run starts. It is decided once,
-  // when the project list first answers, so adding the first project inside it does not end it. Settings and the
-  // launcher ("Add project") still open normally on top.
+  // First launch: setup is unfinished until the first run starts. It is decided once, when the project list first
+  // answers, so adding the first project inside it does not end it. Settings and the launcher ("Add project") still open
+  // normally on top.
   const [welcome, setWelcome] = useState<boolean | null>(null);
   useEffect(() => { if (welcome === null && P.state === "ok") setWelcome(P.projects.length === 0); }, [welcome, P.state, P.projects.length]);
   // The first render after the list answers already knows; waiting for the effect would flash the launcher first.
-  const welcoming = (welcome ?? (P.state === "ok" && P.projects.length === 0)) && (route.screen === "orch" || route.screen === "launch") && !route.params.new;
+  const firstRun = welcome ?? (P.state === "ok" && P.projects.length === 0);
+  // The welcome checklist takes the whole screen only while there is no project to talk about. Once a project is open,
+  // the Director-General's chat is the project's top view and the checklist is a step it links to (the setup view),
+  // never a replacement for it: the tab, the column's card and Settings' way back all land on the chat.
+  const welcoming = firstRun && !route.params.new && (route.screen === "launch" || (route.screen === "orch" && !project));
+  const view = useMemo(() => ({ ...current, setup: firstRun && !!project?.registered }), [current, firstRun, project]);
   // A first launch has no remembered project: until the list answers, show neither screen rather than flash the launcher.
   const deciding = welcome === null && P.state === "loading" && !remembered && (route.screen === "orch" || route.screen === "launch") && !route.params.new;
   // Settings has its own section list, so the project column steps aside there; the stored fold choice is untouched.
   // The fold button, ⌘B and the palette entry all need the column to be a choice here, so they share this one condition:
   // on Settings none of them is offered, and none can flip the stored choice behind the screen.
   const columnToggle = !!project && route.screen !== "settings";
-  const showColumn = columnToggle && !compact && !welcoming;
+  const showColumn = columnToggle && !compact;
   // Home says "the core isn't answering" once, with a retry that rereads the project list too, only when its reads got
   // no answer. A project list the core answered with an error is another failure: Home says nothing about it, so the
   // title bar keeps its line and retry.
@@ -203,7 +208,7 @@ function Frame() {
       <PreferenceKeys openSettings={openSettings} />
     <PingHost>
     <PaletteHost commands={commands}>
-      <CurrentProject.Provider value={current}>
+      <CurrentProject.Provider value={view}>
         <div className={["v-app", OVERLAY && "v-app--overlay", showColumn ? "" : "v-app--nocol"].filter(Boolean).join(" ")}>
           <a className="v-skip" href="#v-main" onClick={(e) => { e.preventDefault(); skip(); }}>{S.shell.skip}</a>
           <header className="v-tb" data-tauri-drag-region>
@@ -228,7 +233,7 @@ function Frame() {
               onSession={(s) => go("review", { slug: s }, pid)} />
           )}
           <div className="v-center">
-            {project && route.screen !== "settings" && !welcoming && (
+            {project && route.screen !== "settings" && (
               <ViewTabs route={route} project={pid} review={reviewParams} workers={workerTabs} waiting={inboxBadge(P.inbox, P.inboxCount, P.inboxCampaignCount)} onClose={closeTab}
                 inspector={inspectable ? inspector : null} onInspector={() => setInspector((x) => !x)} />
             )}

@@ -10,6 +10,7 @@ import type { Preflight } from "../ipc";
 import { usePreferences } from "../preferences";
 import { parseProviderList } from "../providerContract";
 import type { ProviderInfo } from "../providerContract";
+import { useSavedFolder } from "../projects/current";
 import { useRoute } from "../router";
 import { toInput } from "../screens/home/validate";
 import { useSetup } from "../screens/settings/SetupPanel";
@@ -34,7 +35,11 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
   const [, go] = useRoute();
   const prefs = usePreferences();
   const [repos, setRepos] = useState<Repos>({ at: "loading" });
-  const [picked, setPicked] = useState<Picked>(null);
+  // The folder is the project you are in, as the core saved it (the same read every screen makes). `justAdded` only
+  // bridges the moment between a pick and the project list answering with it; it is never the source after that.
+  const saved = useSavedFolder();
+  const [justAdded, setJustAdded] = useState<Picked>(null);
+  const picked: Picked = justAdded && justAdded.id !== saved?.id ? justAdded : saved;
   const [pre, setPre] = useState<Preflight | null>(null);
   const setup = useSetup(true);
   const [provs, setProvs] = useState<{ list: ProviderInfo[] | null; failed: boolean; done: boolean }>({ list: null, failed: false, done: false });
@@ -134,13 +139,16 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
       }
       setNotGit(false);
       const r = await api.projectAdd(path);
-      setPicked({ id: r.project.id, name: r.project.name, root: r.project.root ?? path });
+      setJustAdded({ id: r.project.id, name: r.project.name, root: r.project.root ?? path });
       let bad = 0;
       for (const o of others) {
         try { await api.projectAdd(o.root); } catch { bad++; }
       }
       if (bad > 0) setAddErr(S.frame.welcome.partial(others.length - bad + 1, bad));
       onAdded();
+      // Move into the project just added, on the setup view: the shell now holds it (tab, column, Director-General), the
+      // checklist stays on screen, and coming back to it later reads the same saved folder.
+      go("launch", {}, r.project.id);
     } catch (e) {
       setAddErr(`${C.fail.add} ${reason(e)}`.trim());
     } finally {

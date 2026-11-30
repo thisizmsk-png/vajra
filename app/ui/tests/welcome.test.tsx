@@ -318,6 +318,91 @@ describe("welcome: behaviour that has no drawing", () => {
   });
 });
 
+// F4 and F5 of the factory walkthrough: a fresh user adds a folder with "Use this path", then moves around the app.
+describe("first run: the saved folder and the Director-General's chat", () => {
+  const DG_STATUS = { available: true, busy: false, name: "Director-General", state: "idle", reason: "waiting for a question", project_id: P, generation: 1, stream: "orchestrator-p-g1" };
+  const EMPTY_WINDOW = { lines: [], head_seq: 0, first_seq: 0, at_start: true, at_end: true, gap: false };
+  const dgReplies = { lead_status: DG_STATUS, stream_window: EMPTY_WINDOW, ask_lead: { ask_id: "k1" }, kb_search: { hits: [], code: 0 } };
+  const usePath = async () => {
+    boot({ discover: { found: [], truncated: false }, extra: dgReplies });
+    await screen.findByText(W.folder.noneBody);
+    fireEvent.change(screen.getByLabelText(W.folder.pathLabel), { target: { value: project.root } });
+    fireEvent.click(screen.getByRole("button", { name: W.folder.usePath }));
+    // The row turns Ready and the project tab appears.
+    await waitFor(() => expect(within(rowHead(W.folder.title)).getByText(W.folder.pickedSummary(project.name, project.root))).toBeTruthy());
+    await screen.findByRole("link", { name: new RegExp(project.name) });
+  };
+  const backFromSettings = async () => {
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(S.views.settings) }));
+    await waitFor(() => expect(document.title).toContain(S.views.settings));
+    fireEvent.click(await screen.findByRole("link", { name: S.settings.backTo(project.name) }));
+    // Back lands on the project's top view: the Director-General's chat.
+    await waitFor(() => expect(window.location.hash).toBe(`#/p/${P}/orch`));
+    await screen.findByRole("heading", { level: 1, name: S.views.orch });
+  };
+  const openSetup = async () => {
+    fireEvent.click(await screen.findByRole("link", { name: S.dg.setup.open }));
+    await screen.findByRole("heading", { name: W.title });
+  };
+
+  it("F4: add a project, go to Settings and back: the folder is still set and Start does not ask for it again", async () => {
+    await usePath();
+    await backFromSettings();
+    await openSetup();
+    const row = rowHead(W.folder.title);
+    expect(within(row).getByText(W.folder.pickedSummary(project.name, project.root))).toBeTruthy();
+    expect(within(row).queryByText(W.folder.none)).toBeNull();
+    expect(screen.getByText(W.progress(1))).toBeTruthy();
+  });
+
+  it("F4: clicking the project tab keeps the folder too", async () => {
+    await usePath();
+    fireEvent.click(screen.getByRole("link", { name: new RegExp(project.name) }));
+    await screen.findByRole("heading", { name: W.title });
+    expect(within(rowHead(W.folder.title)).getByText(W.folder.pickedSummary(project.name, project.root))).toBeTruthy();
+    expect(within(rowHead(W.folder.title)).queryByText(W.folder.none)).toBeNull();
+  });
+
+  it("F4: History's Repository folder field shows the saved folder", async () => {
+    await usePath();
+    await backFromSettings();
+    act(() => { window.location.hash = `#/p/${P}/history`; window.dispatchEvent(new HashChangeEvent("hashchange")); });
+    const field = await screen.findByLabelText(S.history.repo) as HTMLInputElement;
+    expect(field.value).toBe(project.root);
+  });
+
+  it("F5: the Director-General tab opens its chat with a working message box, before any run", async () => {
+    await usePath();
+    fireEvent.click(screen.getByRole("link", { name: S.views.orch }));
+    expect(await screen.findByRole("heading", { level: 1, name: S.views.orch })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: W.title })).toBeNull();
+    // Setup is a step beside the chat, not a screen in its place.
+    expect(screen.getByRole("region", { name: S.dg.setup.title })).toBeTruthy();
+    const box = await screen.findByRole("textbox", { name: S.dg.ask });
+    await waitFor(() => expect(box.hasAttribute("disabled")).toBe(false));
+    fireEvent.change(box, { target: { value: "What is in this repository?" } });
+    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(f.calls.find((c) => c.cmd === "ask_lead")?.args).toEqual({ projectId: P, text: "What is in this repository?" }));
+    // The Director-General never starts a run itself.
+    expect(f.calls.some((c) => c.cmd === "act_start_run")).toBe(false);
+  });
+
+  it("F5: the Director-General card in the column opens the same chat", async () => {
+    await usePath();
+    await backFromSettings();
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp(S.column.waiting) }));
+    expect(await screen.findByRole("heading", { level: 1, name: S.views.orch })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: W.title })).toBeNull();
+    expect(await screen.findByRole("textbox", { name: S.dg.ask })).toBeTruthy();
+  });
+
+  it("F5: with no project yet, the first-run checklist is the screen (setup really is missing)", async () => {
+    boot();
+    expect(await screen.findByRole("heading", { name: W.title })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: S.dg.ask })).toBeNull();
+  });
+});
+
 describe("welcome: the row is reusable and keyboard-first", () => {
   const rows = (open = 0) => (
     <CheckList label="Checks">
