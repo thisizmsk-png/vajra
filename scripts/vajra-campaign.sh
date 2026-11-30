@@ -596,21 +596,32 @@ cmd_verify_digest() {
 # object store (a key committed through a hard link lives on in a blob with its own identity, so the core's inode check
 # cannot see it, and the app may never read the key itself: NFR-SEC-2). stdin is the candidate content, at most
 # HOLDS_KEY_CAP bytes. Exit 0 = it does not hold the key, 3 = it holds the key (case-insensitive, anywhere in it),
-# 2 = no arguments allowed or too large. Nothing is printed either way. The key never reaches an argv: grep reads the
-# pattern from a pipe fed by a builtin. No key file means nothing can hold it, and no key is created.
+# 2 = no arguments allowed or too large, 1 = the check could not run (a key file that exists but cannot be read).
+# Nothing is printed either way. The key never reaches an argv: grep reads the pattern from a pipe fed by a builtin.
+# No key file at all means nothing can hold it, and no key is created.
 HOLDS_KEY_CAP=1048576
 cmd_holds_key() {
   [ $# -eq 0 ] || { echo "holds-key takes no arguments" >&2; exit 2; }
   local tmp size rc
-  tmp="$(umask 077; mktemp "${TMPDIR:-/tmp}/vajra-holds.XXXXXX")" || die "cannot create a temp file"
+  # Only a key file that is truly absent is a "no". One that is there but is not a readable regular file, cannot be
+  # read, or is empty is a failure (exit 1), which the core reads as "could not check": it fails closed.
+  if [ ! -e "$KEY_FILE" ] && [ ! -L "$KEY_FILE" ]; then
+    size="$(head -c $((HOLDS_KEY_CAP + 1)) | wc -c | tr -d ' ')"
+    [ "$size" -le "$HOLDS_KEY_CAP" ] || { echo "holds-key: input over $HOLDS_KEY_CAP bytes" >&2; exit 2; }
+    exit 0
+  fi
+  { [ -f "$KEY_FILE" ] && [ -r "$KEY_FILE" ]; } || die "holds-key: cannot read the key"
+  KEY="$(tr -d ' \r\n' < "$KEY_FILE")" || die "holds-key: cannot read the key"
+  [ -n "$KEY" ] || die "holds-key: the key is empty"
+  # The candidate bytes may be the key itself, so their copy lives in the key's own folder (denied to agents), never
+  # in the shared temp folder. A run killed at the timeout cannot clean up, so copies over a minute old are swept first.
+  find "$VAJRA_DIR" -maxdepth 1 -type f -name '.holds-key.*' -mmin +1 -exec rm -f {} + 2>/dev/null
+  tmp="$(umask 077; mktemp "$VAJRA_DIR/.holds-key.XXXXXX")" || die "cannot create a temp file"
   HK_TMP="$tmp"
   trap 'rm -f "${HK_TMP:-}"' EXIT
   head -c $((HOLDS_KEY_CAP + 1)) > "$tmp"
   size="$(wc -c < "$tmp" | tr -d ' ')"
   [ "$size" -le "$HOLDS_KEY_CAP" ] || { echo "holds-key: input over $HOLDS_KEY_CAP bytes" >&2; exit 2; }
-  [ -s "$KEY_FILE" ] || exit 0
-  KEY="$(tr -d ' \r\n' < "$KEY_FILE")"
-  [ -n "$KEY" ] || exit 0
   # As it is, and with all whitespace taken out (a key broken over lines or spaced out still counts).
   LC_ALL=C grep -a -q -i -F -f <(printf '%s\n' "$KEY") "$tmp"; rc=$?
   if [ "$rc" -eq 1 ]; then

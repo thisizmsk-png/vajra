@@ -368,6 +368,53 @@ fn with_the_engine_check_a_base_that_holds_the_key_is_never_sent() {
 }
 
 #[test]
+fn with_the_engine_a_key_that_cannot_be_read_keeps_the_base_hidden() {
+    // bhishma M1: a key file that is there but unreadable, or a folder in its place, is "could not check", never "no".
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new();
+    if !with_engine(&fx) {
+        return;
+    }
+    let key = fx.dir.join("home/.claude/vajra").join(crate::vajra::allowlist::DENIED_NAME);
+    fs::write(fx.repo().join("src/lib.rs"), "pub fn z() {}\n").unwrap();
+    fs::write(&key, "ab12cd34ef56ab12cd34ef56ab12cd34\n").unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o000)).unwrap();
+    let d = fx.app.files_diff(&fx.pid, None, "src/lib.rs").unwrap();
+    assert_eq!((d["base_hidden"].as_bool(), &d["base_text"], d["notice"].as_str()), (Some(true), &Value::Null, Some(UNCHECKED)), "{d}");
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::remove_file(&key).unwrap();
+    fs::create_dir_all(key.join("x")).unwrap();
+    let g = fx.app.files_diff(&fx.pid, None, "src/lib.rs").unwrap();
+    assert_eq!((g["base_hidden"].as_bool(), &g["base_text"], g["notice"].as_str()), (Some(true), &Value::Null, Some(UNCHECKED)), "{g}");
+    assert!(!g.to_string().contains("pub fn a"), "{g}");
+}
+
+#[test]
+fn with_the_engine_no_copy_of_the_content_is_left_in_the_shared_temp_folder() {
+    // bhishma L1: the bridge clears the environment, so a copy would land in the system temp folder; it goes to the
+    // key's own folder instead, and is gone once the check answers.
+    let fx = Fx::new();
+    if !with_engine(&fx) {
+        return;
+    }
+    let state = fx.dir.join("home/.claude/vajra");
+    fs::write(state.join(crate::vajra::allowlist::DENIED_NAME), "ab12cd34ef56ab12cd34ef56ab12cd34\n").unwrap();
+    fs::write(fx.repo().join("src/lib.rs"), "pub fn holds_key_marker_7f3e() {}\n").unwrap();
+    git(&fx.repo(), &["commit", "-qam", "m"]);
+    fs::write(fx.repo().join("src/lib.rs"), "pub fn z() {}\n").unwrap();
+    let before: Vec<_> = holds_copies(&std::env::temp_dir());
+    assert_eq!(fx.app.files_diff(&fx.pid, None, "src/lib.rs").unwrap()["base_hidden"], false);
+    assert_eq!(holds_copies(&std::env::temp_dir()), before, "no new copy in the shared temp folder");
+    assert!(holds_copies(&state).is_empty(), "no copy left in the key's folder");
+}
+
+fn holds_copies(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("vajra-holds.") || n.starts_with(".holds-key.")).collect()).unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[test]
 fn any_answer_but_a_clean_no_keeps_the_base_hidden() {
     let fx = Fx::new();
     fs::write(fx.repo().join("src/lib.rs"), "pub fn z() {}\n").unwrap();

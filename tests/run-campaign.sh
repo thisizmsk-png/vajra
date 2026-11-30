@@ -344,9 +344,26 @@ head -c 1048576 /dev/zero | C holds-key >/dev/null 2>&1; check "holds-key: exact
 HKH="$WORK/hk-home"; mkdir -p "$HKH"
 printf 'x' | HOME="$HKH" C holds-key >/dev/null 2>&1; check "holds-key: no key file is exit 0" $?
 [ ! -e "$HKH/.claude/vajra/.hmac-key" ]; check "holds-key: never creates a key" $?
+head -c 1048577 /dev/zero | HOME="$HKH" C holds-key >/dev/null 2>&1; [ $? -eq 2 ]; check "holds-key: over 1 MiB is exit 2 with no key file too" $?
+# bhishma M1: a key file that is there but cannot be read is a failure (exit 1), never a clean "no".
+HKK="$WORK/hk-keys"; mkdir -p "$HKK/.claude/vajra"
+cp "$HOME/.claude/vajra/.hmac-key" "$HKK/.claude/vajra/.hmac-key"; chmod 000 "$HKK/.claude/vajra/.hmac-key"
+printf 'x' | HOME="$HKK" C holds-key >/dev/null 2>&1; [ $? -eq 1 ]; check "holds-key: an unreadable key file is exit 1" $?
+rm -f "$HKK/.claude/vajra/.hmac-key"; mkdir -p "$HKK/.claude/vajra/.hmac-key/x"
+printf 'x' | HOME="$HKK" C holds-key >/dev/null 2>&1; [ $? -eq 1 ]; check "holds-key: a key path that is a folder is exit 1" $?
+rm -rf "$HKK/.claude/vajra/.hmac-key"; : > "$HKK/.claude/vajra/.hmac-key"
+printf 'x' | HOME="$HKK" C holds-key >/dev/null 2>&1; [ $? -eq 1 ]; check "holds-key: an empty key file is exit 1" $?
+rm -f "$HKK/.claude/vajra/.hmac-key"; ln -s "$WORK/nowhere" "$HKK/.claude/vajra/.hmac-key"
+printf 'x' | HOME="$HKK" C holds-key >/dev/null 2>&1; [ $? -eq 1 ]; check "holds-key: a key path that is a dangling link is exit 1" $?
+# bhishma L1: the candidate bytes never go to the shared temp folder, and no copy is left in the key's folder.
 HKT="$WORK/hk-tmp"; mkdir -p "$HKT"
 printf '%s' "$KEY" | TMPDIR="$HKT" C holds-key >/dev/null 2>&1
-[ -z "$(ls -A "$HKT")" ]; check "holds-key: no temp file left" $?
+[ -z "$(ls -A "$HKT")" ]; check "holds-key: nothing is written to the temp folder" $?
+[ -z "$(ls -A "$HOME/.claude/vajra" | grep '^\.holds-key\.')" ]; check "holds-key: no copy left in the key's folder" $?
+# A copy left by a run killed at the timeout is swept once it is over a minute old.
+: > "$HOME/.claude/vajra/.holds-key.stale1"; touch -t 202001010000 "$HOME/.claude/vajra/.holds-key.stale1"
+printf 'x' | C holds-key >/dev/null 2>&1
+[ ! -e "$HOME/.claude/vajra/.holds-key.stale1" ]; check "holds-key: an old copy from a killed run is swept" $?
 
 # --- the active pointer is per repo: two concurrent runs in different repos never see each other's campaign ---
 if command -v git >/dev/null 2>&1; then
