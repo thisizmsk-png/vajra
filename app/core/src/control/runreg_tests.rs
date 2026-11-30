@@ -848,11 +848,14 @@ fn the_apps_own_client_still_reaches_the_service() {
 const CLIENT: &str = r#"
 import json, os, socket, sys
 sock, out, tool, how = sys.argv[1:5]
+binding = json.loads(sys.argv[5]) if len(sys.argv) > 5 else {}
 def ask():
     c = socket.socket(socket.AF_UNIX)
     c.connect(sock)
     f = c.makefile("rw")
-    f.write(json.dumps({"tool": tool, "args": {"worker": "w-1", "message": "stop"}}) + "\n"); f.flush()
+    req = {"tool": tool, "args": {"worker": "w-1", "message": "stop"}} if tool != "list_workers" else {"tool": tool, "args": {}}
+    req.update(binding)
+    f.write(json.dumps(req) + "\n"); f.flush()
     open(out + ".tmp", "w").write(f.readline())
     os.rename(out + ".tmp", out)
 if how == "child":
@@ -865,12 +868,19 @@ else:
 "#;
 
 fn ask_from_app_child(sock: &Path, out: &Path, tool: &str, how: &str, root: Option<&RunRegistry>) -> Value {
+    ask_bound(sock, out, tool, how, root.map(|r| (r, None)), &json!({}))
+}
+
+/// `ask_from_app_child` with the root recorded for `run` (a classic run's harness) and `binding` added to the request.
+fn ask_bound(sock: &Path, out: &Path, tool: &str, how: &str, root: Option<(&RunRegistry, Option<&str>)>, binding: &Value) -> Value {
     let mut c = Command::new("/usr/bin/python3");
-    c.args(["-I", "-c", CLIENT]).arg(sock).arg(out).args([tool, how]);
+    c.args(["-I", "-c", CLIENT]).arg(sock).arg(out).args([tool, how]).arg(binding.to_string());
     // As the app does: a Service root is recorded right after its spawn, before it can call. A worker never is.
     let mut kid = Kid(c.spawn().unwrap());
-    if let Some(reg) = root {
-        assert!(reg.allow_service(kid.0.id()));
+    match root {
+        Some((reg, None)) => assert!(reg.allow_service(kid.0.id())),
+        Some((reg, Some(run))) => assert!(reg.allow_service_for_run(kid.0.id(), run)),
+        None => {}
     }
     let until = Instant::now() + Duration::from_secs(10);
     while !out.exists() && Instant::now() < until {
@@ -923,6 +933,35 @@ fn a_lead_calling_between_its_spawn_and_start_lead_is_never_served() {
     assert!(reg.in_lead_tree(p(first)) && reg.in_lead_tree(p(second)));
     reg.remove(RUN);
     assert!(reg.in_lead_tree(p(second)), "a removed run's starting lead stays fenced");
+}
+
+/// bhishma on #300, L5: a classic run's harness tree is served for its own run only. An unbound call is bound to it
+/// (served with two sessions live, where an unbound call is otherwise refused); a call naming another run, or a
+/// project, is refused. A Director-General's root is unbound and keeps its request's binding.
+#[test]
+fn a_classic_runs_tree_reaches_only_its_own_session_whatever_run_it_names() {
+    let t = Tmp::new("bound");
+    let reg = Arc::new(RunRegistry::default());
+    let (sock, svc) = serving(&t, reg.clone());
+    let (run_a, run_b) = ("20261112-0931", "20261112-0932");
+    {
+        let mut s = crate::lock(&svc);
+        s.start_session("62278db8-d6e8-48f7-b03e-14d8a8c989f2", run_a).unwrap();
+        s.start_session("8c1f4e2a-3b5d-4c6e-9f70-0a1b2c3d4e5f", run_b).unwrap();
+    }
+    let mut n = 0;
+    let mut ask = |root: Option<&str>, binding: Value| {
+        n += 1;
+        ask_bound(&sock, &t.0.join(format!("a{n}")), "list_workers", "child", Some((&reg, root)), &binding)
+    };
+    assert!(ask(Some(run_a), json!({})).get("ok").is_some(), "an unbound call is served for its own run");
+    assert!(ask(Some(run_a), json!({"run": run_a})).get("ok").is_some());
+    assert_eq!(ask(Some(run_a), json!({"run": run_b}))["error"], "run_not_current", "another run's session");
+    let p = json!({"project": "k_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "generation": 1});
+    assert_eq!(ask(Some(run_a), p)["error"], "run_not_current", "a project's sessions");
+    // An unbound root (the Director-General's) is unchanged: its request's binding decides.
+    assert!(ask(None, json!({"run": run_b})).get("ok").is_some());
+    assert!(!reg.allow_service_for_run(std::process::id(), run_a) && !reg.allow_service_for_run(1, "not a run"));
 }
 
 #[test]

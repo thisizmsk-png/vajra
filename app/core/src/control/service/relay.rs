@@ -25,6 +25,8 @@ pub(super) struct OwnerTurn {
     pub(super) ask_id: String,
     /// Run ids this turn already relayed to.
     pub(super) relayed: Vec<String>,
+    /// Worker keys this turn already messaged or redirected (bhishma on #300, L4).
+    pub(super) steered: Vec<String>,
 }
 
 /// One relay as the owner's card shows it.
@@ -45,7 +47,7 @@ pub(super) struct RelayView {
 impl Service {
     /// The app submitted the owner's chat message to `project`'s Director-General as ask `ask_id`: the turn may relay.
     pub fn begin_owner_turn(&mut self, project: &str, ask_id: &str) {
-        self.owner_turns.insert(project.to_string(), OwnerTurn { ask_id: ask_id.to_string(), relayed: Vec::new() });
+        self.owner_turns.insert(project.to_string(), OwnerTurn { ask_id: ask_id.to_string(), relayed: Vec::new(), steered: Vec::new() });
     }
 
     /// That turn ended (answered, failed or cancelled). Only the turn that began is ended: a later turn's token stays.
@@ -53,6 +55,23 @@ impl Service {
         if self.owner_turns.get(project).is_some_and(|t| t.ask_id == ask_id) {
             self.owner_turns.remove(project);
         }
+    }
+
+    /// bhishma on #300, L4: the Director-General messages or redirects a worker only inside an owner turn, once per
+    /// worker per turn, like a relay. Text it read in a Run lead or worker tail could otherwise talk it into steering a
+    /// worker on its own. A run's own Lead (not project-bound) is not gated here. `send` is the message or redirect.
+    pub(super) fn owner_turn_steer(&mut self, worker: &str, send: impl FnOnce(&mut Self) -> Result<Value>) -> Result<Value> {
+        let Some((project, _)) = self.bound_project.clone() else { return send(self) };
+        match self.owner_turns.get(&project) {
+            None => return Err(ControlError::RelayRefused(NO_OWNER_TURN)),
+            Some(t) if t.steered.iter().any(|w| w == worker) => return Err(ControlError::RelayRefused(ONE_PER_WORKER)),
+            Some(_) => {}
+        }
+        let out = send(self)?;
+        if let Some(t) = self.owner_turns.get_mut(&project) {
+            t.steered.push(worker.to_string());
+        }
+        Ok(out)
     }
 
     /// `message_run_lead`: the bound Director-General passes `text` to `run_id`'s Run lead. Queued when an owner turn
@@ -287,7 +306,9 @@ pub(super) const PLAN_WAITING: &str = "a plan of this run waits for the owner's 
 pub(super) const NO_LIVE_WORKERS: &str = "the run has no live task worker yet; a message can go once its Run lead has started its workers";
 pub(super) const ONE_PENDING: &str = "a message to this Run lead is still waiting to be delivered";
 pub(super) const ONE_PER_TURN: &str = "this owner message already sent one message to this Run lead";
-pub(super) const HELD: &str = "no owner message covers this; the owner sees it and confirms or cancels it";
+pub(super) const NO_OWNER_TURN: &str = "no owner message covers this; the Director-General messages a worker only while answering the owner";
+pub(super) const ONE_PER_WORKER: &str = "this owner message already sent one message to this worker";
+pub(super) const HELD: &str ="no owner message covers this; the owner sees it and confirms or cancels it";
 
 // ------------------------------------------------------------ the resume helpers (M1, mitigation b)
 

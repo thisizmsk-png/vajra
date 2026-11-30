@@ -321,3 +321,27 @@ fn a_held_relay_from_before_a_restart_is_refused() {
     drop(s2);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// bhishma on #300, L4: the Director-General's message_worker and redirect_worker follow the relay's owner-turn rule.
+/// Outside an owner turn nothing is queued; inside one, each worker takes at most one; a run's own Lead is not gated.
+#[test]
+fn a_director_general_steers_a_worker_only_in_an_owner_turn_once_per_worker() {
+    let (mut s, dir) = setup();
+    let w = "62270000aaaa0000a";
+    let call = |s: &mut Service, tool: &str| s.call_tool_for_project(PA, 1, tool, &json!({"worker": w, "text": "x"}));
+    call(&mut s, "message_worker").unwrap();
+    assert_eq!(refused(call(&mut s, "redirect_worker")), relay::ONE_PER_WORKER);
+    assert_eq!(refused(call(&mut s, "message_worker")), relay::ONE_PER_WORKER);
+    // A failed call does not spend the worker's turn: only a sent one counts.
+    s.begin_owner_turn(PA, "01JD0000000000000000000002");
+    assert!(matches!(s.call_tool_for_project(PA, 1, "message_worker", &json!({"worker": w, "text": ""})), Err(ControlError::InvalidArgs(_))));
+    call(&mut s, "redirect_worker").unwrap();
+    s.end_owner_turn(PA, "01JD0000000000000000000002");
+    for tool in ["message_worker", "redirect_worker"] {
+        assert_eq!(refused(call(&mut s, tool)), relay::NO_OWNER_TURN, "{tool}");
+    }
+    assert_eq!(queue(&dir, A).len(), 2);
+    // A run's own Lead (bound to its run, not a project) steers as before.
+    s.call_tool_for_run(Some(RUN_A), "message_worker", &json!({"worker": w, "text": "y"})).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}

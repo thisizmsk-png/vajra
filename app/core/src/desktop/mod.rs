@@ -1085,9 +1085,15 @@ impl App {
         if workflow && self.record_run_workers(run_id, workers).is_err() {
             return Err(fail("io", "could not record the run's worker count"));
         }
+        // The nonce this session had before a resume rotates it: after an app restart only the session's nonce file
+        // still knows it, and the Run lead's transcript carries it (bhishma on #300, L2). Kept in the run's redactor.
+        let mut before: Option<String> = None;
         let nonce = {
             let mut svc = lock(&self.control);
             ctl(svc.start_session(session_id, run_id))?;
+            if rotate {
+                before = svc.nonce(session_id).map(str::to_string);
+            }
             // The run's project's Director-General sees and steers it (ADR-15 2.3).
             if let Err(e) = svc.set_project(session_id, &project.id) {
                 svc.end_session(session_id);
@@ -1104,6 +1110,7 @@ impl App {
         };
         let stream = format!("run-{session_id}");
         let mut nonces = lock(&self.runs).get(&stream).map(|r| r.nonces.clone()).unwrap_or_default();
+        nonces.add(before.as_deref());
         nonces.add(Some(&nonce));
         let mut framed = false;
         let spawned = argv(&nonce).and_then(|mut argv| {
@@ -1135,9 +1142,10 @@ impl App {
             return Err(e);
         }
         lock(&self.control).set_steerable(session_id, framed);
-        // A classic run's harness drives its campaign through its `--mcp` server, a Service client: a recorded root.
+        // A classic run's harness drives its campaign through its `--mcp` server, a Service client: a recorded root,
+        // bound to this run (bhishma on #300, L5), so nothing in its tree reaches another run's session.
         if let Ok(pid) = self.sup.pid(&stream) {
-            self.run_leads.allow_service(pid);
+            self.run_leads.allow_service_for_run(pid, run_id);
         }
         lock(&self.run_workers).insert(stream.clone(), workers);
         lock(&self.runs).insert(
@@ -1784,7 +1792,9 @@ impl App {
         }
         let path = self.claude.join("projects").join(project_slug(&run.cwd)).join(format!("{}.jsonl", run.session_id));
         let mut red = run.nonces.clone();
-        red.add(lock(&self.control).nonce(&run.session_id));
+        // Every live control nonce and the retired ones (bhishma on #300, L2): a nonce a resume rotated out after an
+        // app restart is known to nothing else, and the Run lead's transcript still holds it.
+        red.absorb(&lock(&self.control).redactor());
         let mut map = lock(&self.lead_transcripts);
         let tr = map.entry(run.session_id.clone()).or_insert_with(|| Transcript::new(Tailer::new(allow, path), Redactor::default()));
         tr.absorb(&red);

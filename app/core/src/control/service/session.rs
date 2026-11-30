@@ -56,7 +56,17 @@ impl Service {
         relay::sweep_session_entries(&dir, session_id)?;
         relay::clear_core_marker(&dir.root)?;
         let s = self.sessions.get_mut(session_id).ok_or(ControlError::ControlDisabled)?;
+        let old = std::mem::take(&mut s.nonce);
         s.nonce = nonce::rotate(&s.dir.root)?;
+        // bhishma on #300, L2: the rotated-out nonce is still in the Run lead's transcript (its slash command and every
+        // workflow input before the resume). After an app restart nothing else remembers it, so it joins the bounded
+        // retired set every redactor read carries.
+        if !old.is_empty() {
+            self.retired_nonces.push_back(old);
+            while self.retired_nonces.len() > RETIRED_NONCES {
+                self.retired_nonces.pop_front();
+            }
+        }
         self.log("control_nonce_rotated", &[]);
         Ok(self.nonce(session_id).unwrap_or_default())
     }

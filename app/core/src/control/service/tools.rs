@@ -129,8 +129,13 @@ impl Service {
                 };
                 self.inspect_run_lead(lead, run, lines)
             }
-            "message_worker" => self.message_worker(lead, s("worker", true)?.unwrap_or(""), s("text", true)?.unwrap_or("")),
-            "redirect_worker" => self.redirect_worker(lead, s("worker", true)?.unwrap_or(""), s("text", true)?.unwrap_or("")),
+            "message_worker" | "redirect_worker" => {
+                let (worker, text) = (s("worker", true)?.unwrap_or(""), s("text", true)?.unwrap_or(""));
+                let redirect = tool == "redirect_worker";
+                self.owner_turn_steer(worker, |svc| {
+                    if redirect { svc.redirect_worker(lead, worker, text) } else { svc.message_worker(lead, worker, text) }
+                })
+            }
             "message_run_lead" => self.message_run_lead(lead, s("run_id", true)?.unwrap_or(""), s("text", true)?.unwrap_or("")),
             "propose_run" => {
                 let rounds = match args.get("rounds") {

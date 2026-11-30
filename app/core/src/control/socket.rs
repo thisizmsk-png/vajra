@@ -236,7 +236,8 @@ fn handle(mut conn: UnixStream, svc: &Mutex<Service>, runs: &RunRegistry, allowe
         }
         // The Service route needs the very process that connected, still alive, proved to be the app's own client.
         let peer_live = peer.is_some_and(|p| crate::procid::same_process(p.pid, p.stamp));
-        let service_ok = peer_live && runs.service_allowed(peer);
+        let scope = if peer_live { runs.service_scope(peer) } else { None };
+        let service_ok = scope.is_some();
         let out = match serde_json::from_slice::<Value>(&req) {
             Ok(v) if !within_cap(&v, req.len()) => json!({"error": "request_too_large"}),
             // A run lead's call: never into the Service lock, and one per connection.
@@ -249,11 +250,14 @@ fn handle(mut conn: UnixStream, svc: &Mutex<Service>, runs: &RunRegistry, allowe
                 Some(tool) => {
                     let args = v.get("args").cloned().unwrap_or(Value::Null);
                     let mut s = crate::lock(svc);
-                    let out = match Binding::from_request(&v) {
+                    let out = match Binding::from_request(&v).map(|b| b.within(scope.as_ref())) {
                         Err(field) => Err(super::service::ControlError::InvalidArgs(field.into())),
-                        Ok(Binding::None) => s.call_tool_for_run(None, tool, &args),
-                        Ok(Binding::Run(r)) => s.call_tool_for_run(Some(&r), tool, &args),
-                        Ok(Binding::Project(p, g)) => s.call_tool_for_project(&p, g, tool, &args),
+                        Ok(None) => Err(super::service::ControlError::RunNotCurrent),
+                        Ok(Some(b)) => match b {
+                            Binding::None => s.call_tool_for_run(None, tool, &args),
+                            Binding::Run(r) => s.call_tool_for_run(Some(&r), tool, &args),
+                            Binding::Project(p, g) => s.call_tool_for_project(&p, g, tool, &args),
+                        },
                     };
                     match out {
                         Ok(r) => json!({"ok": r}),
@@ -316,6 +320,19 @@ impl Binding {
                 Ok(Self::Project(p.into(), g))
             }
             _ => Err("binding"),
+        }
+    }
+
+    /// The binding a peer of `scope` is served with (bhishma on #300, L5), or `None` when it may not have it. A classic
+    /// run's tree gets its own run: an unbound request is bound to it, the same run passes, and any other run or a
+    /// project is refused. Its run id comes from the app's record of the harness, never from the request.
+    fn within(self, scope: Option<&super::runreg::ServiceScope>) -> Option<Self> {
+        use super::runreg::ServiceScope;
+        match (scope, self) {
+            (Some(ServiceScope::Run(mine)), Self::None) => Some(Self::Run(mine.clone())),
+            (Some(ServiceScope::Run(mine)), Self::Run(r)) => (&r == mine).then_some(Self::Run(r)),
+            (Some(ServiceScope::Run(_)), Self::Project(..)) => None,
+            (_, b) => Some(b),
         }
     }
 }
