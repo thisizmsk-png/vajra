@@ -7,7 +7,7 @@ import { setTransport } from "../src/ipc";
 import type { InboxItem } from "../src/ipc";
 import { CurrentProject } from "../src/projects/current";
 import type { Current } from "../src/projects/current";
-import { DirectorGeneral } from "../src/screens/orch/DirectorGeneral";
+import { DirectorGeneral, RELAY_POLL_MS } from "../src/screens/orch/DirectorGeneral";
 import { turns } from "../src/screens/orch/transcript";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
@@ -595,6 +595,42 @@ describe("messages to Run leads (the Director-General passes on what you asked)"
     expect(within(card).getByText(S.dg.relay.state.delivered)).toBeTruthy();
     expect(within(card).queryByRole("button")).toBeNull();
     expect(f.calls.find((c) => c.cmd === "relays")?.args).toEqual({ projectId: registered.id, runId: null });
+  });
+
+  // #308 review: a relay settles in the core after the chat turn ended, when nothing in the chat changes. The cards keep
+  // reading while one is queued or held, and stop once none is.
+  it("Given a queued one after the turn ended, When the Run lead takes it, Then the card says delivered without a new chat line", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let state = "queued";
+      const { f } = mount({ lead_status: pStatus, relays: () => ({ relays: [relay({ state })] }) }, at());
+      const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+      expect(within(card).getByText(S.dg.relay.state.queued)).toBeTruthy();
+      state = "delivered";
+      await act(async () => { await vi.advanceTimersByTimeAsync(RELAY_POLL_MS + 100); });
+      await waitFor(() => expect(within(card).getByText(S.dg.relay.state.delivered)).toBeTruthy());
+      const reads = f.calls.filter((c) => c.cmd === "relays").length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(RELAY_POLL_MS * 3); });
+      expect(f.calls.filter((c) => c.cmd === "relays").length).toBe(reads);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Given a held one after the turn ended, When its time runs out, Then Send it goes and the card says not sent", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let held = true;
+      mount({ lead_status: pStatus, relays: () => ({ relays: [relay(held ? { state: "awaiting_human_confirm", owner_turn: null } : { state: "refused", owner_turn: null, reason: "expired" })] }) }, at());
+      const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+      expect(within(card).getByRole("button", { name: S.dg.relay.send })).toBeTruthy();
+      held = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(RELAY_POLL_MS + 100); });
+      await waitFor(() => expect(within(card).getByText(S.dg.relay.state.refused)).toBeTruthy());
+      expect(within(card).queryByRole("button", { name: S.dg.relay.send })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("Given one it expired, Then it says not delivered, never sent", async () => {

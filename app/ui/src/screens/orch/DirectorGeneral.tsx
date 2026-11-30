@@ -33,6 +33,8 @@ const END_SLACK_PX = 24;
 
 const WINDOW_ROWS = 400;
 const BUSY_POLL_MS = 2000;
+/** How often the relay cards are read again while one is queued or held. */
+export const RELAY_POLL_MS = 3000;
 const EVENT_MIN_GAP_MS = 500;
 
 const sentence = (s: string) => (s ? s.slice(0, 1).toUpperCase() + s.slice(1) : s);
@@ -414,6 +416,14 @@ function Relays({ target, tick }: { target: Target; tick: number }) {
     dg.relays({ projectId, runId: null }).then((r) => { if (live) setItems(r); }, () => { /* the chat itself shows reachability */ });
     return () => { live = false; };
   }, [projectId, tick, again]);
+  // A queued or held relay settles in the core on its own (delivered, expired, refused), often after the chat turn has
+  // ended and nothing above changes: keep reading while one is open, busy or not (steering PR review).
+  const open = items.some((r) => r.state === "queued" || r.state === "awaiting_human_confirm");
+  useEffect(() => {
+    if (!open) return;
+    const t = setInterval(() => setAgain((n) => n + 1), RELAY_POLL_MS);
+    return () => clearInterval(t);
+  }, [open]);
   if (items.length === 0) return null;
   return (
     <section className="v-props" aria-label={S.dg.relay.list}>
