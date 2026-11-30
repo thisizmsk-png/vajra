@@ -1437,3 +1437,60 @@ fn director_general_mcp_calls_are_bound_to_project_and_generation() {
         assert!(line.contains("invalid_args"), "{req}: {line}");
     }
 }
+
+// ---------------------------------------------------------------- the Director-General steers a Run lead
+
+/// The Run lead's own (main-session) tool call: no agent id, like the real Run lead.
+fn lead_call(event: &str, tool: &str, input: Value) -> Value {
+    json!({
+        "session_id": SID, "hook_event_name": event, "tool_name": tool, "agent_id": "", "agent_type": "",
+        "cwd": "/", "tool_input": input, "tool_response": {"stdout": "ok"}
+    })
+}
+
+/// bhishma steer verdict M1 and vajra-1's mitigation (b), end to end through the real hook. The Director-General
+/// relays to a live Run lead: the hook delivers it, labelled as relayed, and marks the session a core worker. The run is
+/// then resumed (rotation). The resumed Run lead's first call is its Execute workflow start, which carries the new
+/// nonce: it must not be blocked as a nonce echo. Without clearing the marker in the rotation, it would be (shown
+/// first, so the test proves what the fix does).
+#[test]
+fn a_steered_then_resumed_run_lead_can_start_its_workflow_again() {
+    const PROJ: &str = "k_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let h = Home::new();
+    let hook = real_hook(&h.home.join("hooks"));
+    let mut s = h.service();
+    s.start_session(SID, RUN).unwrap();
+    s.set_project(SID, PROJ).unwrap();
+    s.set_generation(PROJ, 1).unwrap();
+    s.set_steerable(SID, true);
+    s.set_workers(SID, vec![worker(AID, "bhima", "t1", &h.wt("one"))]);
+    s.begin_owner_turn(PROJ, "01JD0000000000000000000000");
+    let out = s.call_tool_for_project(PROJ, 1, "message_run_lead", &json!({"run_id": RUN, "text": "do the docs first"})).unwrap();
+    assert_eq!(out["state"], "queued");
+
+    // The Run lead's next tool call: the hook delivers the relay, from the Director-General, and marks the session.
+    let r = run_hook(&hook, &h.home, &lead_call("PostToolUse", "Read", json!({"file_path": "/x"})));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stdout.contains("do the docs first") && r.stdout.contains("lead-via-desktop"), "{}", r.stdout);
+    let marker = h.session_dir().join("core-worker");
+    assert!(marker.exists(), "the hook marked the Run lead a core worker");
+    s.tick();
+    let id = out["action_id"].as_str().unwrap();
+    assert_eq!(h.ledger().into_iter().rev().find(|r| r["action_id"] == id).unwrap()["state"], "delivered");
+
+    // Without the M1 fix: rotate only, marker left. The workflow start with the new nonce is blocked.
+    let rotated = nonce::rotate(&h.session_dir()).unwrap();
+    let start = |n: &str| lead_call("PreToolUse", "Workflow", json!({"name": "vajra-deliver", "args": {"steer_nonce": n}}));
+    let blocked = run_hook(&hook, &h.home, &start(&rotated));
+    assert_eq!(blocked.code, 2, "a marked session's workflow start is taken for a nonce echo: {}", blocked.stderr);
+
+    // With it: resume_session retires, sweeps, clears the marker, then rotates. The start goes through.
+    let fresh = s.resume_session(SID).unwrap().to_string();
+    assert!(!marker.exists());
+    let ok = run_hook(&hook, &h.home, &start(&fresh));
+    assert_eq!(ok.code, 0, "the resumed Run lead's workflow start is not blocked: {}", ok.stderr);
+    // And no stale entry re-marks it on its next call.
+    let next = run_hook(&hook, &h.home, &lead_call("PostToolUse", "Workflow", json!({"steer_nonce": fresh})));
+    assert_eq!(next.code, 0);
+    assert!(!marker.exists(), "nothing left in the queue re-marked the resumed Run lead");
+}

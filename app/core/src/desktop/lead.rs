@@ -1394,6 +1394,9 @@ impl App {
             let _ = ledger(AskState::Failed, None, Some(e.code()), None);
             return Err(e);
         }
+        // bhishma steer verdict M3: this turn began from the owner's chat message (every Director-General ask does), so
+        // it may relay to a Run lead, once per run. The token exists before the first tool call and ends with the turn.
+        lock(&self.control).begin_owner_turn(&orch.id, ask_id);
         let child = match lead_run::spawn(&argv, &orch.root, &env, framed, handle) {
             Ok(c) => {
                 // Its `--mcp` server is a Service client: the harness becomes a recorded root before it can make a tool
@@ -1402,6 +1405,7 @@ impl App {
                 c
             }
             Err(e) => {
+                lock(&self.control).end_owner_turn(&orch.id, ask_id);
                 let _ = ledger(AskState::Failed, None, Some(e.code()), None);
                 return Err(e);
             }
@@ -1422,6 +1426,8 @@ impl App {
         let sid_text = lead_sid.clone();
         let sid_text_end = lead_sid.clone();
         let ledger_init = ledger.clone();
+        let control = self.control.clone();
+        let turn_ask = ask_id.to_string();
         std::thread::spawn(move || {
             let on_init: Box<dyn FnMut(&InitInfo) + Send> = Box::new(move |_| {
                 // The turn passed the tool and mode check: the ask is delivered. A new conversation's session is
@@ -1435,6 +1441,8 @@ impl App {
             });
             let mut sink = StreamSink { bus: bus.clone(), stream: stream.clone(), red, on_init };
             let end = lead_run::drive(child, &handle, limits, &mut sink);
+            // The owner's turn is over however it ended: a relay after this needs the owner's confirmation (M3).
+            lock(&control).end_owner_turn(&project, &turn_ask);
             match &end {
                 Ok(Done { is_error: false, tokens, .. }) => {
                     let receipt = tokens.map(|t| t.to_json());

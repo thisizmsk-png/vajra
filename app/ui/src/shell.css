@@ -274,6 +274,10 @@
 .v-crew__summary .v-subagents { margin-top: var(--space-md); }
 /* The Run lead's own thread, read only, under its workers. */
 .v-crew__lead-thread { display: flex; flex-direction: column; gap: var(--space-sm); margin-top: var(--space-md); min-height: 240px; }
+.v-crew__lead-msgs { display: flex; flex-direction: column; gap: var(--space-sm); margin-top: var(--space-md); }
+.v-crew__relays { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-sm); }
+.v-crew__relay { padding: 10px 12px; border-radius: var(--radius-md); background: var(--c-surface); }
+.v-crew__relay-text { margin: 0 0 2px; color: var(--c-text); font: 400 var(--text-md)/20px var(--font-ui); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* The worker's chat: the thread over its message box. A step folds; its row is the summary, so it is a keyboard stop. */
 .v-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: var(--space-sm); }
 .v-chat .v-dgv__composer { padding: 0; }

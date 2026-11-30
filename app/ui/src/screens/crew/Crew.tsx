@@ -22,6 +22,7 @@ import { LIVENESS_MS, headsGrew, initialPick, isWorkerId, isWorking, stalledSinc
 import { parseWhen } from "../when";
 import { chatItems, lastLine } from "./chat";
 import { LiveFeed } from "./LiveFeed";
+import { RunLeadMessages } from "./RunLeadMessages";
 import { DirectorGeneral, SubAgentList } from "../orch/DirectorGeneral";
 import type { SubAgent } from "../orch/DirectorGeneral";
 
@@ -362,6 +363,7 @@ export function Crew() {
             ? <LiveFeed stream={root.lead_stream} live={f.live} finished={!f.live} taskFrom={S.crew.runAsk} />
             : <Text variant="body-sm" muted>{S.crew.noLeadThread}</Text>}
         </section>
+        {target && <RunLeadMessages runId={target.runId} tick={root} />}
       </section>
     );
   };

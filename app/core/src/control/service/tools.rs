@@ -83,6 +83,8 @@ impl Service {
             "inspect_worker" => &["worker", "lines"],
             "inspect_run_lead" => &["run_id", "lines"],
             "message_worker" | "redirect_worker" => &["worker", "text"],
+            // Served only to a project's Director-General: a run's own Lead (call_tool_for_run) has no Run lead above it.
+            "message_run_lead" if self.bound_project.is_some() => &["run_id", "text"],
             "stop_worker" => &["worker", "reason"],
             "propose_run" if self.seats_for_bound() => &["ask", "base", "rounds", "lead", "workers", "max_in_flight"],
             "propose_run" => &["ask", "base", "rounds"],
@@ -129,6 +131,7 @@ impl Service {
             }
             "message_worker" => self.message_worker(lead, s("worker", true)?.unwrap_or(""), s("text", true)?.unwrap_or("")),
             "redirect_worker" => self.redirect_worker(lead, s("worker", true)?.unwrap_or(""), s("text", true)?.unwrap_or("")),
+            "message_run_lead" => self.message_run_lead(lead, s("run_id", true)?.unwrap_or(""), s("text", true)?.unwrap_or("")),
             "propose_run" => {
                 let rounds = match args.get("rounds") {
                     None => None,

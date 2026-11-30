@@ -358,6 +358,30 @@ fn approve_refused_during_take_over() {
     app.sup.kill(&format!("run-{SID}")).unwrap();
 }
 
+/// bhishma steer verdict M2: a Run lead that was sent a Director-General message carries the hook's core-worker marker.
+/// A live approval would start its Execute workflow with the same nonce, and the hook would block that start as a nonce
+/// echo. So it is refused before anything is recorded or typed, and the plan stays to approve after a resume (which
+/// clears the marker, M1). Without the marker, the live approval goes through as before.
+#[test]
+fn a_live_approval_is_refused_for_a_run_lead_the_director_general_messaged() {
+    let t = Tmp::new();
+    let app = t.app();
+    let sha = ready(&t, &app);
+    let typed = t.live(&app);
+    lock(&app.control).start_session(SID, RUN).unwrap();
+    let marker = t.0.join("data/control").join(SID).join("core-worker");
+    fs::write(&marker, format!("{SID}\n")).unwrap();
+    let r = app.approve_plan(PLAN, &sha).unwrap_err();
+    assert_eq!(code_of(&r), "run_lead_steered", "{r}");
+    assert!(t.ledger().is_empty() && fs::read_to_string(&typed).unwrap_or_default().is_empty(), "nothing recorded, nothing typed");
+    assert!(item_ids(&app).iter().any(|i| i == PLAN), "the plan is still the owner's to approve");
+    // A resume clears the marker inside the rotation; then the same approval is not refused for this reason.
+    lock(&app.control).resume_session(SID).unwrap();
+    assert!(!marker.exists());
+    assert!(app.approve_plan(PLAN, &sha).is_ok());
+    app.sup.kill(&format!("run-{SID}")).unwrap();
+}
+
 #[test]
 fn approve_turn_is_fixed_bytes() {
     assert_eq!(ApprovedPlanTurn::new(RUN, 3, "pull_request").unwrap().text(), "Execute approved plan 20261106-0911.3 (pull_request)");
@@ -404,7 +428,10 @@ fn a_planted_plan_with_another_action_shows_in_the_turn_the_session_gets() {
 #[test]
 fn approve_ended_session_argv() {
     let turn = ApprovedPlanTurn::new(RUN, 2, "deploy").unwrap();
-    assert_eq!(argv::build_approve_resume_argv(SID, &turn).unwrap(), ["claude", "--resume", SID, "Execute approved plan 20261106-0911.2 (deploy)"]);
+    assert_eq!(
+        argv::build_approve_resume_argv(SID, &turn).unwrap(),
+        ["claude", "--resume", SID, "--append-system-prompt", argv::RUN_LEAD_FRAMING, "Execute approved plan 20261106-0911.2 (deploy)"]
+    );
     assert!(argv::build_approve_resume_argv("--last", &turn).is_err());
 }
 
@@ -434,7 +461,8 @@ fn approve_and_reject_are_not_reachable_from_the_lead() {
         assert!(!crate::sessions::argv::LEAD_TOOLS.contains(tool), "{tool}");
     }
     let names: Vec<String> = crate::control::mcp::tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-    assert_eq!(names.len(), 7);
+    // message_run_lead passes the owner's words to a Run lead; it is not a way to start, stop or decide anything.
+    assert_eq!(names.len(), 8);
     assert!(names.iter().all(|n| !n.starts_with("start") && !n.contains("dismiss")), "{names:?}");
     assert!(names.iter().all(|n| !n.contains("approve") && !n.contains("reject")), "{names:?}");
 }

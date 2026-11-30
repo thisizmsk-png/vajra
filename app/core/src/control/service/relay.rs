@@ -1,0 +1,335 @@
+//! The Director-General relays the owner's words to a run's Run lead (`message_run_lead`). The owner decided on 17 Nov
+//! that the Director-General is the lead of leads: it reads every Run lead and passes the owner's instructions down to
+//! one. It never starts or stops a run. bhishma's steer verdict sets the conditions this file meets:
+//!
+//! - M2 and vajra-1's mitigation (a): a relay lands only while the run is live, steerable, has at least one live task
+//!   worker, and no plan waits for the owner. The Run lead has then already started its Execute workflow, so the hook
+//!   marking it a core worker cannot block that start as a nonce echo.
+//! - M3: a relay is queued only inside a Director-General turn that began from the owner's chat message, at most one
+//!   per run per such turn. Any other call is held for the owner to confirm, and nothing is queued until they do.
+//! - M4: every relay is a ledger line with its owner turn and the text's sha256, and a card the owner can see.
+//! - M5: at most one undelivered relay per run; 4000 characters; run through the nonce redactor.
+//! - M6: only the Director-General's own project's live runs (the scope `call_tool_for_project` sets), only a Run lead
+//!   the app launched on the Claude route. A relay still queued when the session ends or is resumed is retired.
+//!
+//! M1 and vajra-1's mitigation (b) live in `Service::resume_session`, with the helpers at the end of this file.
+
+use super::*;
+
+/// Most relays the owner's cards list (newest kept).
+pub(super) const MAX_RELAYS: usize = 200;
+
+/// A Director-General turn that began from the owner's chat message, while it runs.
+#[derive(Clone, Debug)]
+pub(super) struct OwnerTurn {
+    pub(super) ask_id: String,
+    /// Run ids this turn already relayed to.
+    pub(super) relayed: Vec<String>,
+}
+
+/// One relay as the owner's card shows it.
+#[derive(Clone, Debug)]
+pub(super) struct RelayView {
+    pub(super) action_id: String,
+    pub(super) project: String,
+    pub(super) run_id: String,
+    pub(super) session_id: String,
+    pub(super) text: String,
+    /// The owner turn it was sent in, or `None` for one held for the owner.
+    pub(super) owner_turn: Option<String>,
+    pub(super) state: State,
+    pub(super) reason: Option<String>,
+    pub(super) created: SystemTime,
+}
+
+impl Service {
+    /// The app submitted the owner's chat message to `project`'s Director-General as ask `ask_id`: the turn may relay.
+    pub fn begin_owner_turn(&mut self, project: &str, ask_id: &str) {
+        self.owner_turns.insert(project.to_string(), OwnerTurn { ask_id: ask_id.to_string(), relayed: Vec::new() });
+    }
+
+    /// That turn ended (answered, failed or cancelled). Only the turn that began is ended: a later turn's token stays.
+    pub fn end_owner_turn(&mut self, project: &str, ask_id: &str) {
+        if self.owner_turns.get(project).is_some_and(|t| t.ask_id == ask_id) {
+            self.owner_turns.remove(project);
+        }
+    }
+
+    /// `message_run_lead`: the bound Director-General passes `text` to `run_id`'s Run lead. Queued when an owner turn
+    /// covers it, held for the owner otherwise. Every refusal says why in fixed words and writes nothing.
+    pub fn message_run_lead(&mut self, actor: Actor, run_id: &str, text: &str) -> Result<Value> {
+        if actor != Actor::Lead {
+            return Err(ControlError::NotPermitted);
+        }
+        let Some((project, _)) = self.bound_project.clone() else { return Err(ControlError::NotPermitted) };
+        let text = self.text_arg(text, MAX_TEXT, "text", false)?;
+        let sid = self.relay_target(run_id)?;
+        self.relay_gates(&sid, run_id)?;
+        let now = SystemTime::now();
+        let turn = self.owner_turns.get(&project).cloned();
+        let mut a = self.relay_action(&sid, run_id, now)?;
+        match turn {
+            Some(t) if !t.relayed.iter().any(|r| r == run_id) => {
+                let out = self.publish_relay(&mut a, &project, &text, Some(&t.ask_id), now)?;
+                if let Some(t) = self.owner_turns.get_mut(&project) {
+                    t.relayed.push(run_id.to_string());
+                }
+                Ok(out)
+            }
+            Some(_) => Err(ControlError::RelayRefused(ONE_PER_TURN)),
+            None => {
+                // M3: outside an owner turn nothing is queued. The owner reads the exact text on a card and confirms or
+                // cancels it; until then (and after the TTL) it reaches no one.
+                a.state = State::AwaitingHumanConfirm;
+                self.relay_meta(&a, &project, &text, None, now);
+                self.record(&a, State::AwaitingHumanConfirm, relay_extra(&project, &text, None), now)?;
+                self.pending.insert(a.id.clone(), a.clone());
+                Ok(json!({"action_id": a.id, "state": State::AwaitingHumanConfirm.as_str(), "detail": HELD}))
+            }
+        }
+    }
+
+    /// The owner confirmed a held relay. The gates are checked again now: the run may have moved on since.
+    pub fn confirm_relay(&mut self, actor: Actor, action_id: &str) -> Result<Value> {
+        if actor != Actor::Human {
+            return Err(ControlError::NotPermitted);
+        }
+        let mut a = self.awaiting_relay(action_id)?;
+        let view = self.relays.iter().rev().find(|r| r.action_id == action_id).cloned().ok_or(ControlError::ActionNotFound)?;
+        let now = SystemTime::now();
+        if let Err(e) = self.relay_gates(&a.session_id, &a.run_id) {
+            let why = match &e {
+                ControlError::RelayRefused(w) => *w,
+                _ => "the run can no longer take a message",
+            };
+            if self.record(&a, State::Refused, json!({"reason": why}), now).is_ok() {
+                self.pending.remove(action_id);
+            }
+            return Err(e);
+        }
+        self.pending.remove(action_id);
+        // Recorded as the owner's own approval of the Director-General's words: the delivered entry still says it was
+        // relayed by the Director-General (source lead-via-desktop), so the Run lead never reads it as the owner's.
+        self.publish_relay(&mut a, &view.project, &view.text, Some("owner_confirmed"), now)
+    }
+
+    /// The owner cancelled a held relay: refused, nothing queued.
+    pub fn cancel_relay(&mut self, actor: Actor, action_id: &str) -> Result<Value> {
+        if actor != Actor::Human {
+            return Err(ControlError::NotPermitted);
+        }
+        let a = self.awaiting_relay(action_id)?;
+        self.record(&a, State::Refused, json!({"reason": "cancelled_by_human"}), SystemTime::now())?;
+        self.pending.remove(action_id);
+        Ok(json!({"action_id": action_id, "state": State::Refused.as_str()}))
+    }
+
+    /// The relays of `project` this app life saw, newest last: what its Director-General's chat shows as cards (M4).
+    pub fn relays(&self, project: &str) -> Value {
+        self.relays_where(|r| r.project == project)
+    }
+
+    /// The relays to one run's Run lead, newest last: what that run's Run lead pane lists (M4, the run's own record).
+    pub fn run_relays(&self, run_id: &str) -> Value {
+        self.relays_where(|r| r.run_id == run_id)
+    }
+
+    fn relays_where(&self, keep: impl Fn(&RelayView) -> bool) -> Value {
+        let list: Vec<Value> = self
+            .relays
+            .iter()
+            .filter(|r| keep(r))
+            .map(|r| {
+                json!({
+                    "action_id": r.action_id, "run_id": r.run_id, "session_id": r.session_id, "text": r.text,
+                    "owner_turn": r.owner_turn, "state": r.state.as_str(), "reason": r.reason,
+                    "created": time::iso_secs(r.created),
+                })
+            })
+            .collect();
+        json!({"relays": list})
+    }
+
+    /// A relay held from a previous app life has no card to confirm it from, and its owner turn is gone: refuse it.
+    pub(super) fn settle_relays_after_restart(&mut self, now: SystemTime) {
+        let held: Vec<Action> = self.pending.values().filter(|a| a.kind == Kind::Relay && a.state == State::AwaitingHumanConfirm).cloned().collect();
+        for a in held {
+            if self.record(&a, State::Refused, json!({"reason": "app_restarted"}), now).is_ok() {
+                self.pending.remove(&a.id);
+            }
+        }
+    }
+
+    /// `record` saw a relay change state: keep its card current.
+    pub(super) fn relay_seen(&mut self, a: &Action, state: State, reason: Option<String>) {
+        if let Some(r) = self.relays.iter_mut().rev().find(|r| r.action_id == a.id) {
+            r.state = state;
+            if reason.is_some() {
+                r.reason = reason;
+            }
+        }
+    }
+
+    /// The project was archived (M6): its relays still queued expire and its held ones are refused, so none reaches a
+    /// Run lead after the owner put the project away.
+    pub fn retire_project_relays(&mut self, project: &str) {
+        let now = SystemTime::now();
+        let sids: Vec<String> = self.sessions.values().filter(|s| s.project.as_deref() == Some(project)).map(|s| s.id.clone()).collect();
+        let mine: Vec<Action> = self.pending.values().filter(|a| a.kind == Kind::Relay && sids.contains(&a.session_id)).cloned().collect();
+        for a in mine {
+            if a.state == State::Queued {
+                self.expire(&a.id, now, "project_archived");
+            } else if self.record(&a, State::Refused, json!({"reason": "project_archived"}), now).is_ok() {
+                self.pending.remove(&a.id);
+            }
+        }
+        self.owner_turns.remove(project);
+    }
+
+    // ------------------------------------------------------------ gates
+
+    /// The one live, in-scope session running `run_id`. Not one this caller may see is refused like no run (M6).
+    fn relay_target(&self, run_id: &str) -> Result<String> {
+        if !crate::ids::valid_run_id(run_id) {
+            return Err(ControlError::InvalidArgs("run_id".into()));
+        }
+        let hits: Vec<&Session> = self.in_scope().filter(|s| s.run_id == run_id).collect();
+        let [s] = hits.as_slice() else { return Err(ControlError::RunNotCurrent) };
+        Ok(s.id.clone())
+    }
+
+    /// M2, M5, M6 and vajra-1's mitigation (a), checked when the relay is made and again when a held one is confirmed.
+    fn relay_gates(&self, sid: &str, run_id: &str) -> Result<()> {
+        let s = self.sessions.get(sid).filter(|s| s.run_id == run_id).ok_or(ControlError::RunNotCurrent)?;
+        if !s.steerable {
+            return Err(ControlError::RelayRefused(NOT_STEERABLE));
+        }
+        if s.plan_waiting {
+            return Err(ControlError::RelayRefused(PLAN_WAITING));
+        }
+        if !s.workers.iter().any(|w| is_task_label(&w.worker.label) && !w.finished()) {
+            return Err(ControlError::RelayRefused(NO_LIVE_WORKERS));
+        }
+        if self.pending.values().any(|a| a.kind == Kind::Relay && a.session_id == sid && a.state == State::Queued) {
+            return Err(ControlError::RelayRefused(ONE_PENDING));
+        }
+        Ok(())
+    }
+
+    fn awaiting_relay(&self, action_id: &str) -> Result<Action> {
+        match self.pending.get(action_id) {
+            Some(a) if a.kind == Kind::Relay && a.state == State::AwaitingHumanConfirm && self.sessions.contains_key(&a.session_id) => Ok(a.clone()),
+            _ => Err(ControlError::ActionNotFound),
+        }
+    }
+
+    // ------------------------------------------------------------ publication
+
+    fn relay_action(&self, sid: &str, run_id: &str, now: SystemTime) -> Result<Action> {
+        let mut a = self.new_action(Kind::Relay, Actor::Lead, None, now)?;
+        (a.session_id, a.run_id, a.worker) = (sid.to_string(), run_id.to_string(), RUN_LEAD_KEY.to_string());
+        Ok(a)
+    }
+
+    /// Record then publish, as for a worker message: a session-keyed queue entry the hook delivers to the Run lead on
+    /// its next tool call, labelled as relayed by the Director-General.
+    fn publish_relay(&mut self, a: &mut Action, project: &str, text: &str, turn: Option<&str>, now: SystemTime) -> Result<Value> {
+        let sid = a.session_id.clone();
+        let entry = json!({
+            "v": 1, "action_id": a.id, "kind": Kind::Message.as_str(),
+            "created": time::iso_secs(now), "expires": time::iso_secs(now + self.ttl),
+            "source": Actor::Lead.source(), "match": {"session": sid}, "text": text,
+        });
+        let dir = self.session(&sid)?.dir.dir("queue");
+        self.seq += 1;
+        let name = format!("{:06}-{}.json", self.seq, a.id);
+        a.state = State::Queued;
+        if !self.relays.iter().any(|r| r.action_id == a.id) {
+            self.relay_meta(a, project, text, turn, now);
+        } else if let Some(r) = self.relays.iter_mut().rev().find(|r| r.action_id == a.id) {
+            r.owner_turn = turn.map(str::to_string);
+        }
+        self.record(a, State::Queued, relay_extra(project, text, turn), now)?;
+        if let Err(e) = fsx::write_atomic(&dir, &name, entry.to_string().as_bytes()) {
+            let _ = self.record(a, State::NotDelivered, json!({"reason": "publish_failed"}), now);
+            return Err(e.into());
+        }
+        self.pending.insert(a.id.clone(), a.clone());
+        self.log("control_queued", &[("seq", self.seq)]);
+        Ok(json!({"action_id": a.id, "state": State::Queued.as_str()}))
+    }
+
+    fn relay_meta(&mut self, a: &Action, project: &str, text: &str, turn: Option<&str>, now: SystemTime) {
+        self.relays.push_back(RelayView {
+            action_id: a.id.clone(),
+            project: project.to_string(),
+            run_id: a.run_id.clone(),
+            session_id: a.session_id.clone(),
+            text: text.to_string(),
+            owner_turn: turn.map(str::to_string),
+            state: a.state,
+            reason: None,
+            created: now,
+        });
+        while self.relays.len() > MAX_RELAYS {
+            self.relays.pop_front();
+        }
+    }
+}
+
+/// The ledger fields a relay adds (M4): its project, owner turn, text and the text's sha256.
+fn relay_extra(project: &str, text: &str, turn: Option<&str>) -> Value {
+    json!({"project": project, "owner_turn": turn, "text": text, "text_sha256": sha256::hex_digest(text.as_bytes())})
+}
+
+pub(super) const NOT_STEERABLE: &str = "this run's Run lead cannot take a message: the app did not start it on the Claude route";
+pub(super) const PLAN_WAITING: &str = "a plan of this run waits for the owner's approval; a message can go once it is decided";
+pub(super) const NO_LIVE_WORKERS: &str = "the run has no live task worker yet; a message can go once its Run lead has started its workers";
+pub(super) const ONE_PENDING: &str = "a message to this Run lead is still waiting to be delivered";
+pub(super) const ONE_PER_TURN: &str = "this owner message already sent one message to this Run lead";
+pub(super) const HELD: &str = "no owner message covers this; the owner sees it and confirms or cancels it";
+
+// ------------------------------------------------------------ the resume helpers (M1, mitigation b)
+
+/// Move every queue entry that names `session_id` as its match to expired/. `retire_pending` already did this for the
+/// entries the ledger knows; this covers one it does not (left by a crash between publish and record, or from an
+/// older app). The rename races the hook's claim exactly as `expire` does: whichever wins, the entry is not left
+/// queued. Only a regular file is read, never through a link.
+pub(super) fn sweep_session_entries(dir: &SessionDir, session_id: &str) -> io::Result<()> {
+    let queue = dir.dir("queue");
+    let d = match fsx::DirHandle::open(&queue) {
+        Ok(d) => d,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for n in d.names()? {
+        if n.starts_with('.') || !n.ends_with(".json") {
+            continue;
+        }
+        let p = queue.join(&n);
+        let Ok(b) = fsx::read_nofollow_capped(&p, 65_536) else { continue };
+        let names_session = serde_json::from_slice::<Value>(&b).ok().and_then(|v| v.get("match").and_then(|m| m.get("session")).and_then(Value::as_str).map(str::to_string));
+        if names_session.as_deref() == Some(session_id) {
+            match fs::rename(&p, dir.dir("expired").join(&n)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {} // the hook claimed it first
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Remove the hook's core-worker marker from a session dir. Absent is fine; anything else that will not go refuses.
+pub(super) fn clear_core_marker(root: &Path) -> io::Result<()> {
+    match fs::remove_file(root.join(CORE_MARKER)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether the hook marked this session a core worker (any marker file, trusted or not: the safe answer for M2).
+pub(super) fn core_marker_present(root: &Path) -> bool {
+    fs::symlink_metadata(root.join(CORE_MARKER)).is_ok()
+}

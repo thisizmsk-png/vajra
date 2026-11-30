@@ -13,7 +13,7 @@ import { Badge, Button, Icon, StatusDot } from "../../../components/ui/base";
 import { S } from "../../../strings";
 import type { StatusKey } from "../../../strings";
 import { errorText } from "../../ipc";
-import type { InboxItem, LeadStatus } from "../../ipc";
+import type { InboxItem, LeadStatus, Relay } from "../../ipc";
 import { useCurrentProject } from "../../projects/current";
 import { useCommands } from "../../palette";
 import { toHash } from "../../router";
@@ -301,6 +301,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
             {showEcho && <TurnView role="you" text={echo!} />}
             {busy && <p className="v-dgv__thinking" role="status"><i aria-hidden="true" />{S.dg.thinking}</p>}
           </div>
+          {!embedded && <Relays target={callTarget} tick={lines.length + (busy ? 1 : 0)} />}
           <Proposals items={proposals} target={target} />
           <div aria-hidden="true" />
         </div>
@@ -383,6 +384,63 @@ const TurnView = memo(function TurnView({ role, text, agents }: { role: "you" | 
     </article>
   );
 });
+
+/**
+ * The Director-General's messages to run leads (bhishma steer verdict M4): the run, the exact text and where it is.
+ * A held one (M3: no message of yours asked for it) waits for you to send or drop it; nothing reaches the Run lead
+ * before that. Read again whenever the conversation moves, so a card follows its message to delivered or expired.
+ */
+function Relays({ target, tick }: { target: Target; tick: number }) {
+  const [items, setItems] = useState<Relay[]>([]);
+  const [again, setAgain] = useState(0);
+  const projectId = target.projectId;
+  useEffect(() => {
+    let live = true;
+    dg.relays({ projectId, runId: null }).then((r) => { if (live) setItems(r); }, () => { /* the chat itself shows reachability */ });
+    return () => { live = false; };
+  }, [projectId, tick, again]);
+  if (items.length === 0) return null;
+  return (
+    <section className="v-props" aria-label={S.dg.relay.list}>
+      {items.map((r) => <RelayCard key={r.action_id} item={r} onSettled={() => setAgain((n) => n + 1)} />)}
+    </section>
+  );
+}
+
+function RelayCard({ item, onSettled }: { item: Relay; onSettled: () => void }) {
+  const [out, setOut] = useState<Outcome | null>(null);
+  const held = item.state === "awaiting_human_confirm";
+  const pending = out?.kind === "pending";
+  const act = async (what: "send" | "drop") => {
+    if (pending) return;
+    setOut({ kind: "pending", text: S.dg.receipt.pending });
+    const r = what === "send" ? await dg.confirmRelay(item.action_id) : await dg.cancelRelay(item.action_id);
+    setOut(r);
+    onSettled();
+  };
+  return (
+    <article className={held ? "v-prop" : "v-prop v-prop--quiet"} aria-label={S.dg.relay.card(item.run_id)}>
+      <header className="v-prop__head">
+        <h2 className="v-prop__t">{S.dg.relay.runLead(item.run_id)}</h2>
+        {held && <Badge status="warning">{S.board.needsYou}</Badge>}
+      </header>
+      <p className="v-prop__label">{S.dg.relay.text}</p>
+      <p className="v-prop__ask">{item.text}</p>
+      <dl className="v-prop__kv">
+        <dt>{S.dg.relay.to}</dt><dd>{S.dg.relay.runLead(item.run_id)}</dd>
+        <dt>{S.dg.relay.status}</dt><dd>{S.dg.relay.state[item.state] ?? item.state}</dd>
+      </dl>
+      {held && <p className="v-props__lede">{S.dg.relay.heldHint}</p>}
+      {(held || out) && (
+        <footer className="v-prop__foot">
+          <p role="status" className={out ? `v-prop__out v-prop__out--${out.kind}` : "v-prop__out"}>{out?.text ?? ""}</p>
+          {held && <Button size="sm" variant="ghost" disabled={pending} onClick={() => void act("drop")}>{S.dg.relay.drop}</Button>}
+          {held && <Button size="sm" variant="primary" disabled={pending} onClick={() => void act("send")}>{S.dg.relay.send}</Button>}
+        </footer>
+      )}
+    </article>
+  );
+}
 
 function Proposals({ items, target }: { items: InboxItem[]; target: Target }) {
   if (items.length === 0) return null;

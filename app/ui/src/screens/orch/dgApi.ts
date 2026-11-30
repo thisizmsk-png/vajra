@@ -17,7 +17,7 @@ import { useEffect, useRef } from "react";
 import { S } from "../../../strings";
 import { api, errorText, isIpcError } from "../../ipc";
 import { onChangedPaced } from "../../projects/poll";
-import type { AskStarted, InboxItem, LeadStatus, NewConversation } from "../../ipc";
+import type { AskStarted, InboxItem, LeadStatus, NewConversation, Relay } from "../../ipc";
 import { normRoot } from "../../projects/adapter";
 import type { ProposalOverride } from "../../accountsContract";
 
@@ -95,6 +95,16 @@ export const dg = {
   dismissProposal: async (t: Target, env: Envelope, item: InboxItem): Promise<Outcome> => {
     const r = await run(() => api.dismissProposal(item.id));
     return r.ok ? { kind: "done", text: S.dg.receipt.dismissed } : r.outcome;
+  },
+  /** The project's Director-General messages to Run leads (a read). None for a folder that is not a project. */
+  relays: async (t: Target): Promise<Relay[]> => (t.projectId ? (await api.relays(t.projectId)).relays ?? [] : []),
+  confirmRelay: async (id: string): Promise<Outcome> => {
+    const r = await run(() => api.confirmRelay(id));
+    return r.ok ? { kind: "done", text: S.dg.relay.sent } : r.outcome;
+  },
+  cancelRelay: async (id: string): Promise<Outcome> => {
+    const r = await run(() => api.cancelRelay(id));
+    return r.ok ? { kind: "done", text: S.dg.relay.dropped } : r.outcome;
   },
 };
 

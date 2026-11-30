@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 
-use super::{App, Res, fail, invalid, runindex};
+use super::{App, Res, fail, invalid, lock, runindex};
 use crate::projects::migrate::{self, Launch, MigrateError};
 use crate::projects::contract::{self, ContractError, Project};
 use crate::projects::identity::IdentityError;
@@ -113,7 +113,10 @@ impl App {
     }
 
     pub fn project_archive(&self, id: &str, expect_rev: Option<u64>) -> Res {
-        self.projects.archive(id, expect_rev).map(|p| json!({"project": project_json(&p)})).map_err(refusal)
+        let p = self.projects.archive(id, expect_rev).map_err(refusal)?;
+        // bhishma steer verdict M6: no Director-General message reaches a Run lead after its project is put away.
+        lock(&self.control).retire_project_relays(id);
+        Ok(json!({"project": project_json(&p)}))
     }
 
     /// Git repositories already on this Mac that are not projects yet (`found`: root, name, worktrees), looked for in the

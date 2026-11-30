@@ -19,20 +19,68 @@ impl Service {
         };
         dir.sweep_temp();
         self.seq = self.seq.max(dir.max_seq());
-        let s = Session { id: session_id.into(), run_id: run_id.into(), dir, nonce: n, workers: Vec::new(), lead_lines: Vec::new(), project: None };
+        let s = Session {
+            id: session_id.into(),
+            run_id: run_id.into(),
+            dir,
+            nonce: n,
+            workers: Vec::new(),
+            lead_lines: Vec::new(),
+            project: None,
+            steerable: false,
+            plan_waiting: false,
+        };
         self.sessions.insert(session_id.into(), s);
         self.log("control_session_start", &[]);
         Ok(self.nonce(session_id).unwrap_or_default())
     }
 
     /// The run session was resumed (`claude --resume`): rotate its nonce. Only this session's pending actions retire.
+    ///
+    /// Every resume path comes here, under the control lock and before the spawn (the resume_run command and the
+    /// plan-approval resume both go through `launch_kind` with rotation). The order is bhishma's steer verdict M1:
+    /// 1. retire the session's pending actions (queued Run-lead relays expire, held ones are refused);
+    /// 2. move any entry still in its queue that names the session to expired (one the ledger no longer knows, left
+    ///    by a crash, must not re-mark the resumed Run lead on its first tool call);
+    /// 3. remove the hook's core-worker marker, so the resumed Run lead's workflow start is not taken for a nonce echo
+    ///    (vajra-1 mitigation b): it was marked by a relay to its previous self;
+    /// 4. rotate the nonce.
+    ///
+    /// A failure at 2 or 3 refuses the resume (the launch does not spawn), so a resume never runs with a marker left.
     pub fn resume_session(&mut self, session_id: &str) -> Result<&str> {
         self.session(session_id)?;
         self.retire_pending(session_id);
         let s = self.sessions.get_mut(session_id).ok_or(ControlError::ControlDisabled)?;
+        s.plan_waiting = false;
+        let dir = s.dir.clone();
+        relay::sweep_session_entries(&dir, session_id)?;
+        relay::clear_core_marker(&dir.root)?;
+        let s = self.sessions.get_mut(session_id).ok_or(ControlError::ControlDisabled)?;
         s.nonce = nonce::rotate(&s.dir.root)?;
         self.log("control_nonce_rotated", &[]);
         Ok(self.nonce(session_id).unwrap_or_default())
+    }
+
+    /// The app launched this session's Run lead on the Claude route with the relay framing in its system prompt
+    /// (bhishma steer verdict M6, M7). Only such a Run lead can receive a Director-General relay.
+    pub fn set_steerable(&mut self, session_id: &str, on: bool) {
+        if let Some(s) = self.sessions.get_mut(session_id) {
+            s.steerable = on;
+        }
+    }
+
+    /// Whether a plan of this session's run waits for the owner (M2). The app sets it from its plan inbox on every
+    /// worker refresh, and before a live approval.
+    pub fn set_plan_waiting(&mut self, session_id: &str, waiting: bool) {
+        if let Some(s) = self.sessions.get_mut(session_id) {
+            s.plan_waiting = waiting;
+        }
+    }
+
+    /// Whether this session's Run lead was ever sent a relay: the hook's core-worker marker is on it (M2). A live plan
+    /// approval then must not reach it through a fixed turn, which starts the Execute workflow with the same nonce.
+    pub fn run_lead_marked(&self, session_id: &str) -> bool {
+        self.sessions.get(session_id).is_some_and(|s| relay::core_marker_present(&s.dir.root))
     }
 
     /// The run session belongs to `project` (ADR-15 2.3): that project's Director-General sees and steers it.

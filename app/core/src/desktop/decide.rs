@@ -90,6 +90,16 @@ impl App {
         if live && self.sup.take_over(&stream).unwrap_or(false) {
             return Err(fail("take_over_on", SessionError::TakeOverActive));
         }
+        // bhishma steer verdict M2: a Run lead that was sent a Director-General message carries the hook's core-worker
+        // marker, so a fixed turn would start its Execute workflow with the same nonce and the hook would block that
+        // start as a nonce echo. Refused before any decision line: the plan stays undecided. Once the run ends, the
+        // approval resumes it, and that resume clears the marker and rotates the nonce (M1).
+        if live && lock(&self.control).run_lead_marked(&e.session_id) {
+            return Err(fail(
+                "run_lead_steered",
+                "this run's Run lead was sent a Director-General message, so the plan cannot reach it while it runs. Stop the run, then approve the plan to resume it.",
+            ));
+        }
         // Written before anything is delivered: a crash after this line leaves the plan decided, never run twice.
         let action = self.decision_line(Decision::Approve, None, id, &e, Some(plan_sha256), DecisionState::Requested, None)?;
         let sent = if live {

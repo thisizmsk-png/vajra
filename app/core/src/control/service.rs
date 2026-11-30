@@ -18,6 +18,7 @@
 mod actions; // list, inspect, message, redirect, stop, confirm, cancel, resume
 mod asks; // the Lead-ask and plan-decision records
 mod proposals; // ADR-15 2.4: run proposals from a Director-General, started or dismissed by a human
+mod relay; // the Director-General's relay of the owner's words to a run's Run lead (bhishma steer verdict M1 to M6)
 mod seats; // proposal seats: the lead and worker picks of a proposal, their hash and their launch checks
 mod session; // start, resume and end a session; the nonce, redactor and worker list
 mod tools; // the Lead's tool surface (socket calls and their dispatch)
@@ -67,6 +68,11 @@ struct Session {
     lead_lines: Vec<String>,
     /// The project the run belongs to (ADR-15 2.3), set by the app at launch. Its Director-General sees this session.
     project: Option<String>,
+    /// The app launched this session's Run lead on the Claude route, with the relay framing (bhishma steer verdict M6,
+    /// M7): only then can `message_run_lead` reach it. Codex and core-route leads have no such channel.
+    steerable: bool,
+    /// A plan of this run waits for the owner's approval, as the app last saw it (M2): no relay lands meanwhile.
+    plan_waiting: bool,
 }
 
 /// See `Service::set_project_gate`.
@@ -116,6 +122,12 @@ pub struct Service {
     seq: u64,
     /// The id of the newest ledger record `record` wrote: how `call_tool` names the action in its audit line.
     last_recorded: Option<String>,
+    /// Each project's Director-General turn that began from an owner's chat message, while it runs (bhishma steer
+    /// verdict M3): its ask id, and the runs it already relayed to in that turn (one relay per run per owner turn).
+    owner_turns: HashMap<String, relay::OwnerTurn>,
+    /// Every Run-lead relay this app life saw, newest last, at most `relay::MAX_RELAYS`: what the owner's relay cards
+    /// show (M4). A held relay's text is here too, for the owner to read before confirming it.
+    relays: std::collections::VecDeque<relay::RelayView>,
     pub ttl: Duration,
 }
 
@@ -158,11 +170,14 @@ impl Service {
             last_stop: HashMap::new(),
             seq: 0,
             last_recorded: None,
+            owner_turns: HashMap::new(),
+            relays: Default::default(),
             ttl: DEFAULT_TTL,
         };
         svc.rebuild(&records);
         if settle {
             svc.settle_core_after_restart(SystemTime::now());
+            svc.settle_relays_after_restart(SystemTime::now());
         }
         Ok(svc)
     }
@@ -487,6 +502,7 @@ impl Service {
         if let Some(m) = &a.stop_match {
             r.insert("match".into(), m.clone());
         }
+        let why = extra.get("reason").and_then(Value::as_str).map(str::to_string);
         if let Value::Object(x) = extra {
             r.extend(x);
         }
@@ -494,6 +510,9 @@ impl Service {
         self.last_recorded = Some(a.id.clone());
         if a.kind == Kind::Stop {
             self.last_stop.insert(a.worker.clone(), (a.id.clone(), state));
+        }
+        if a.kind == Kind::Relay {
+            self.relay_seen(a, state, why);
         }
         self.log("control_ledger", &[]);
         Ok(())
@@ -516,3 +535,7 @@ mod tests;
 #[cfg(test)]
 #[path = "service_sessions_tests.rs"]
 mod sessions_tests;
+
+#[cfg(test)]
+#[path = "service_relay_tests.rs"]
+mod relay_tests;

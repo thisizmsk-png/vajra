@@ -817,7 +817,7 @@ fn the_claude_launch_argv_carries_the_run_id_the_core_picked() {
     let sid = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
     let argv = argv::build_run_argv_at(&input, &"a".repeat(32), minute, sid).unwrap();
     assert_eq!(argv[..3], ["claude", "--session-id", sid]);
-    let json: Value = serde_json::from_str(argv[3].strip_prefix("/vajra-deliver ").unwrap()).unwrap();
+    let json: Value = serde_json::from_str(argv.last().unwrap().strip_prefix("/vajra-deliver ").unwrap()).unwrap();
     assert_eq!(json["run_id"], run_id.as_str(), "the argv's run id is the picked one, not the clock's");
     assert_eq!(format!("deliver-{}", json["run_id"].as_str().unwrap()), campaign, "and names the same campaign");
     assert!(json.get("campaign").is_none(), "a fresh run lets the workflow name it deliver-<run_id>");

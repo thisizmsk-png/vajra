@@ -1105,7 +1105,12 @@ impl App {
         let stream = format!("run-{session_id}");
         let mut nonces = lock(&self.runs).get(&stream).map(|r| r.nonces.clone()).unwrap_or_default();
         nonces.add(Some(&nonce));
+        let mut framed = false;
         let spawned = argv(&nonce).and_then(|mut argv| {
+            // A Run lead can take a Director-General relay only when it was told how to read one (bhishma steer verdict
+            // M6, M7): a Claude launch whose argv carries the fixed framing. Read from the argv itself, so the flag can
+            // never say "framed" for a launch that was not.
+            framed = engine == Engine::Claude && argv.windows(2).any(|w| w[0] == "--append-system-prompt" && w[1] == argv::RUN_LEAD_FRAMING);
             // #186 L1: a Claude launch (a classic run, its resume, an approve-resume) runs the file chosen here. The bare
             // word is resolved once, on the dirs the supervisor's PATH is made of, pinned, and passed as an absolute
             // argv[0]; the supervisor checks the pin again right before the exec. Identity only, no version gate.
@@ -1129,6 +1134,7 @@ impl App {
             lock(&self.control).end_session(session_id);
             return Err(e);
         }
+        lock(&self.control).set_steerable(session_id, framed);
         // A classic run's harness drives its campaign through its `--mcp` server, a Service client: a recorded root.
         if let Ok(pid) = self.sup.pid(&stream) {
             self.run_leads.allow_service(pid);
@@ -1750,6 +1756,18 @@ impl App {
                 .collect()
         };
         self.publish_workers(&run.session_id, &run.run_id, &workers, &ctx);
+        // bhishma steer verdict M2: no Director-General relay lands while a plan of this run waits for the owner. Read
+        // the same guarded way the plan inbox reads it. The live-approval refusal in `approve_plan` is the backstop.
+        let entry = runindex::Entry {
+            campaign: run.campaign.clone(),
+            session_id: run.session_id.clone(),
+            run_id: run.run_id.clone(),
+            cwd: run.cwd.clone(),
+            lead_session_id: None,
+            provider: None,
+        };
+        let waiting = self.waiting(&entry).is_some_and(|w| !w.plans.is_empty());
+        lock(&self.control).set_plan_waiting(&run.session_id, waiting);
         if self.pump_run_lead(run).is_ok() {
             let recent = self.bus.recent(&run_lead_stream(&run.session_id), INSPECT_BYTES);
             lock(&self.control).set_run_lead(&run.session_id, recent.iter().map(|l| l.text.to_string()).collect());
@@ -2478,6 +2496,27 @@ impl App {
 
     pub fn confirm_stop(&self, action_id: &str) -> Res {
         ctl(lock(&self.control).confirm_stop(Actor::Human, action_id))
+    }
+
+    /// The owner sends a Director-General message to a Run lead that no owner chat message covered (bhishma steer
+    /// verdict M3). The run is checked again first.
+    pub fn confirm_relay(&self, action_id: &str) -> Res {
+        ctl(lock(&self.control).confirm_relay(Actor::Human, action_id))
+    }
+
+    /// The owner drops such a message: nothing reaches the Run lead.
+    pub fn cancel_relay(&self, action_id: &str) -> Res {
+        ctl(lock(&self.control).cancel_relay(Actor::Human, action_id))
+    }
+
+    /// The Director-General's messages to Run leads, with their state (M4): by project for its chat's cards, or by run
+    /// for that run's Run lead pane. Exactly one of the two.
+    pub fn relays(&self, project_id: Option<&str>, run_id: Option<&str>) -> Res {
+        match (project_id, run_id) {
+            (Some(p), None) if crate::ids::valid_project_ref(p) => Ok(lock(&self.control).relays(p)),
+            (None, Some(r)) if crate::ids::valid_run_id(r) => Ok(lock(&self.control).run_relays(r)),
+            _ => Err(invalid("project_id", "give a project id or a run id")),
+        }
     }
 
     pub fn cancel_stop(&self, action_id: &str) -> Res {

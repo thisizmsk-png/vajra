@@ -279,9 +279,9 @@ describe("the Lead's chat", () => {
 });
 
 describe("the Run lead's own thread", () => {
-  const openRunLead = (crew: CrewNodeDto & { lead_stream?: string }) => {
+  const openRunLead = (crew: CrewNodeDto & { lead_stream?: string }, relays: unknown[] = []) => {
     const f = fakeIpc({
-      ...liveRun(), crew, task: { task: {} },
+      ...liveRun(), crew, task: { task: {} }, relays: { relays },
       lead_status: { available: true, busy: false, name: "Lead", stream: "lead-r1", generation: 1 },
       stream_window: (a?: Record<string, unknown>) => (a?.stream === "rl-s1" ? win(["[user] Add rate limiting", "Dispatching t2 to the Backend worker."]) : win(["Working."])),
     });
@@ -311,5 +311,24 @@ describe("the Run lead's own thread", () => {
     const thread = await screen.findByRole("region", { name: S.crew.leadThread });
     expect(within(thread).getByText(S.crew.noLeadThread)).toBeTruthy();
     expect(f.calls.some((c) => String(c.args?.stream ?? "").startsWith("rl-"))).toBe(false);
+  });
+
+  // bhishma steer verdict M4: the run's own record shows the Director-General's messages to its Run lead.
+  it("lists the Director-General's messages to this Run lead with where each is, read only", async () => {
+    const msg = { action_id: "a_r1", run_id: "r1", session_id: "s1", text: "Do the docs task first.", owner_turn: "k1", state: "not_delivered", reason: "expired", created: "" };
+    const f = openRunLead({ ...tree, lead_stream: "rl-s1" }, [msg]);
+    await pickRunLead();
+    const list = await screen.findByRole("region", { name: S.crew.dgMessages });
+    expect(within(list).getByText("Do the docs task first.")).toBeTruthy();
+    expect(within(list).getByText(S.dg.relay.state.not_delivered)).toBeTruthy();
+    expect(within(list).queryByRole("button")).toBeNull();
+    expect(f.calls.find((c) => c.cmd === "relays")?.args).toEqual({ projectId: null, runId: "r1" });
+  });
+
+  it("shows no messages section when the Director-General sent none", async () => {
+    openRunLead({ ...tree, lead_stream: "rl-s1" });
+    await pickRunLead();
+    await screen.findByRole("region", { name: S.crew.leadThread });
+    expect(screen.queryByRole("region", { name: S.crew.dgMessages })).toBeNull();
   });
 });
