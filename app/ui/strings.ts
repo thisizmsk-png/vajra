@@ -53,6 +53,7 @@ export const S = {
     runTotal: (total: string, workers: number) => `This run used ${total} across ${workers === 1 ? "1 worker" : `${workers} workers`}.`,
     // The provider's own figures, read from each worker's CLI. Said once, so a "Not reported" is understood.
     source: "Figures are what each worker's CLI reported. A category a provider doesn't report shows as Not reported, not 0. They are part of the run's hash-chained log.",
+    mismatch: "The rows below don't add up to the total the run logged. The log may be damaged; check the chain.",
     table: "Tokens used by each worker",
     worker: "Worker", input: "Input", output: "Output", cacheRead: "Cache read", cacheWrite: "Cache write", total: "Total",
     paneLabel: "Tokens",

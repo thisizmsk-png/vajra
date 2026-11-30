@@ -54,3 +54,12 @@ export function workerUses(entries: readonly { kind: string; body?: unknown }[])
   }
   return out;
 }
+
+/** The run's total as the core logged it (the last `run_receipt` entry), or null when none is logged yet. */
+export function runTotal(entries: readonly { kind: string; body?: unknown }[]): Tokens | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e.kind === "run_receipt" && isObj(e.body)) return parseTokens(e.body.tokens);
+  }
+  return null;
+}

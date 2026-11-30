@@ -6,7 +6,7 @@ import { isIpcError, runLogVerify } from "../../ipc";
 import type { RunLogEntry, RunLogStanding, RunLogVerify } from "../../ipc";
 import { emptyRunLog, followRunLog } from "../../runLog";
 import type { RunLogStats, RunLogView } from "../../runLog";
-import { addTokens, figure, parseTokens, tokensText, totalOf, workerUses } from "../../tokens";
+import { addTokens, figure, parseTokens, runTotal, tokensText, totalOf, workerUses } from "../../tokens";
 import type { Tokens } from "../../tokens";
 import { Table } from "../../../components/ui/desktop";
 import "./runLog.css";
@@ -19,10 +19,16 @@ const T = S.tokens;
 export function RunTokens({ entries }: { entries: readonly RunLogEntry[] }) {
   const uses = workerUses(entries);
   if (!uses.length) return null;
-  const total = addTokens(uses.map((u) => u.tokens));
+  const rows = addTokens(uses.map((u) => u.tokens));
+  // The total is the one the core logged (the run_receipt entry, inside the signed record); the rows are only checked
+  // against it. With no run_receipt yet (the run is live), the rows' sum is shown.
+  const logged = runTotal(entries);
+  const total = logged ?? rows;
+  const differs = logged !== null && totalOf(logged) !== totalOf(rows);
   return (
     <Section title={T.title}>
       <Text variant="body-sm">{T.runTotal(tokensText(totalOf(total)), uses.length)}</Text>
+      {differs && <div role="alert"><Text variant="body-sm">{T.mismatch}</Text></div>}
       <Table
         caption={T.table}
         rows={uses}

@@ -57,6 +57,13 @@ describe("RunTokens", () => {
     ]);
   });
 
+  it("shows the total the core logged, and says so when the rows don't add up to it", () => {
+    const forged = [log[0], log[1], entry(3, "run_receipt", { workers: 2, tokens: { fresh: 1, cache_write: null, cache_read: null, output: 1 } })];
+    render(<RunTokens entries={forged} />);
+    expect(screen.getByText("This run used 2 tokens across 2 workers.")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe(S.tokens.mismatch);
+  });
+
   it("shows nothing before any worker has reported", () => {
     const { container } = render(<RunTokens entries={[entry(1, "run_started", { resumed_from: null })]} />);
     expect(container.textContent).toBe("");

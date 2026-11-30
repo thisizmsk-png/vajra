@@ -1252,7 +1252,12 @@ impl WorkerRuntime {
         let receipt = Some(l.receipt(seat, &events, &sid));
         // What the CLI itself reported for this attempt, added to the ticket's (a retry is another attempt of the same
         // worker). Read from the stream already held: no call is made and nothing is added to a turn.
-        if let Some(t) = crate::control::token_receipt::WorkerTokens::from_events(&events, l.engine == Engine::Codex) {
+        // Claude: only the stream's single terminal event. Codex: its own session file, not the stream (forgeable).
+        let used = match l.engine {
+            Engine::Claude => crate::control::token_receipt::WorkerTokens::from_claude_stream(&events),
+            Engine::Codex => effective::codex_usage(&events, &l.codex_home),
+        };
+        if let Some(t) = used {
             if let Some(e) = crate::lock(&self.0.book).tickets.get_mut(id) {
                 e.view.tokens.get_or_insert_with(Default::default).add(&t);
             }
