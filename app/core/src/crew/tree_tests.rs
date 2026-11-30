@@ -6,6 +6,7 @@ fn core(ticket: &str, task: &str, round: u32, status: Status, check: bool) -> Co
         ticket: ticket.into(), task: task.into(), round, check, status, overlays: Vec::new(),
         provider: Some(ProviderTag::new("codex", "model-a", "plan", None)),
         controls: json!({"message": {"enabled": false}}), diff: Some(json!({"added": 3})),
+        tokens: Some(json!({"fresh": 1, "cache_write": null, "cache_read": 2, "output": 3})),
     }
 }
 

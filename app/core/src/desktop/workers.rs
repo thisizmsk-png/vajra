@@ -224,6 +224,9 @@ pub struct TicketView {
     pub removed: u64,
     pub leftovers: Vec<String>,
     pub receipt: Option<Value>,
+    /// What the worker's CLI reported it spent, by category; a category it did not report is `None`. `None` while no
+    /// attempt has reported any usage.
+    pub tokens: Option<crate::control::token_receipt::WorkerTokens>,
     pub mismatch: Option<Value>,
     /// What the worker ran on, from its receipt, for every surface that draws it.
     pub provider: Option<effective::ProviderTag>,
@@ -623,7 +626,7 @@ impl WorkerRuntime {
             id: id.clone(), run: s.run.clone(), task: s.task.clone(), round: s.round, kind, slot: seat.slot.clone(), account: seat.account.clone(),
             state: State::Queued, queue_position: None, wait: None, attempt: 0, elapsed_s: 0, dispatch_head: None, worktree: None, deps: Vec::new(),
             outcome: None, reason: None, detail: None, harness_session: None, steer_off: None, key_guard: None, commit: None, task_ref: None, files: Vec::new(), added: 0, removed: 0, leftovers: Vec::new(),
-            receipt: None, mismatch: None, provider: None, summary: None, retention: None, started: None,
+            receipt: None, tokens: None, mismatch: None, provider: None, summary: None, retention: None, started: None,
         };
         let seq = b.seq;
         // Recorded on acceptance, under the book lock, before it can wait or start (#178 codex P2): a ticket held behind
@@ -1247,6 +1250,13 @@ impl WorkerRuntime {
         }
         let events = self.attempt_events(&sid, l, &mut opening);
         let receipt = Some(l.receipt(seat, &events, &sid));
+        // What the CLI itself reported for this attempt, added to the ticket's (a retry is another attempt of the same
+        // worker). Read from the stream already held: no call is made and nothing is added to a turn.
+        if let Some(t) = crate::control::token_receipt::WorkerTokens::from_events(&events, l.engine == Engine::Codex) {
+            if let Some(e) = crate::lock(&self.0.book).tickets.get_mut(id) {
+                e.view.tokens.get_or_insert_with(Default::default).add(&t);
+            }
+        }
         if let Some(r) = self.killed(id) {
             let (o, why) = kill_outcome(r);
             return Attempt::End(o, why.into(), receipt);
@@ -1494,6 +1504,7 @@ struct StoredTicket {
     removed: u64,
     leftovers: Vec<String>,
     receipt: Option<Value>,
+    tokens: Option<crate::control::token_receipt::WorkerTokens>,
     mismatch: Option<Value>,
     provider: Option<effective::ProviderTag>,
     summary: Option<Value>,
@@ -1519,7 +1530,7 @@ impl StoredTicket {
             dispatch_head: self.dispatch_head, worktree: self.worktree, deps: self.deps, outcome: self.outcome, reason: self.reason,
             // The key guard is the live process's own read-back evidence, never replayed from a file: unknown here.
             detail: self.detail, harness_session: self.harness_session, steer_off: None, key_guard: None, commit: self.commit, task_ref: self.task_ref,
-            files: self.files, added: self.added, removed: self.removed, leftovers: self.leftovers, receipt: self.receipt,
+            files: self.files, added: self.added, removed: self.removed, leftovers: self.leftovers, receipt: self.receipt, tokens: self.tokens,
             mismatch: self.mismatch, provider: self.provider, summary: self.summary, retention: self.retention, started: None,
         })
     }
@@ -1703,6 +1714,7 @@ impl TicketView {
             provider: self.provider.clone(),
             controls,
             diff,
+            tokens: self.tokens.as_ref().and_then(|t| serde_json::to_value(t).ok()),
         }
     }
 }

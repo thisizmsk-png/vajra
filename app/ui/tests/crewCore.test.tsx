@@ -30,7 +30,7 @@ const node = (id: string, kind: string, title: string, status: string, children:
   ({ id, kind, title, engine_id: null, status, overlays: [], children, ...extra });
 const tree = node("lead", "lead", "Lead", "in_progress", [
   node("run:r1", "run", "Run r1", "in_progress", [
-    node("task:t1", "task", "Backend · t1", "in_progress", [node("core:r1.t1.r1", "round", "round 1", "in_progress", [], { controls: on, diff })]),
+    node("task:t1", "task", "Backend · t1", "in_progress", [node("core:r1.t1.r1", "round", "round 1", "in_progress", [], { controls: on, diff, tokens: { fresh: 1200, cache_write: null, cache_read: 10000, output: 1200 } })]),
     node("verification:r1", "verification", "Verification r1", "unknown", [node("core:r1.verify.r1", "worker", "Verify", "in_progress", [], { controls: off })]),
   ]),
 ]);
@@ -53,6 +53,15 @@ describe("A core worker in the crew view (ADR-16 16.7, #151)", () => {
     expect(within(files).getAllByRole("listitem").map((l) => l.textContent)).toEqual(["src/a.rs", "src/b.rs"]);
     expect(screen.getByText(S.crew.core.moreFiles(1))).toBeTruthy();
     expect(screen.queryByText(S.crew.kind)).toBeNull();
+  });
+
+  it("shows the worker's own token figure in its header, and nothing for a worker that reported none", async () => {
+    await open("round 1");
+    expect(await screen.findByText(S.tokens.pane("12.4k tokens"))).toBeTruthy();
+    cleanup();
+    await open("Verify");
+    await screen.findByRole("button", { name: S.crew.core.message });
+    expect(screen.queryByText(/tokens/)).toBeNull();
   });
 
   it("Message and Redirect send through the full core: reference", async () => {

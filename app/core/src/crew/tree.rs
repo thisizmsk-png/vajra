@@ -85,12 +85,14 @@ pub struct Node {
     pub controls: Option<Value>,
     /// A core worker's change count against its `dispatch_head`.
     pub diff: Option<Value>,
+    /// A core worker's token use as its CLI reported it (`WorkerTokens`; a field not reported is null).
+    pub tokens: Option<Value>,
     pub children: Vec<Node>,
 }
 
 impl Node {
     fn group(id: String, kind: NodeKind, title: String) -> Self {
-        Self { id, kind, title, engine_id: None, status: Status::Unknown, overlays: Vec::new(), provider: None, controls: None, diff: None, children: Vec::new() }
+        Self { id, kind, title, engine_id: None, status: Status::Unknown, overlays: Vec::new(), provider: None, controls: None, diff: None, tokens: None, children: Vec::new() }
     }
 }
 
@@ -130,6 +132,7 @@ pub struct CoreWorker {
     pub provider: Option<ProviderTag>,
     pub controls: Value,
     pub diff: Option<Value>,
+    pub tokens: Option<Value>,
 }
 
 impl CoreWorker {
@@ -144,6 +147,7 @@ impl CoreWorker {
             provider: self.provider.clone(),
             controls: Some(self.controls.clone()),
             diff: self.diff.clone(),
+            tokens: self.tokens.clone(),
             children: Vec::new(),
         }
     }
@@ -243,6 +247,7 @@ fn worker_node(w: &Worker, title: String, kind: NodeKind, signals: &Signals) -> 
         provider: w.provider.clone(),
         controls: None,
         diff: None,
+        tokens: None,
         children: Vec::new(),
     }
 }

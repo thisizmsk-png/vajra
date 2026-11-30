@@ -130,13 +130,15 @@ pub struct Tick {
     pub worktree: Option<PathBuf>,
     /// The files its commit changed (a task's close on the evidence names them, 6i).
     pub files: Vec<String>,
+    /// What its CLI reported it spent; `None` while it has reported nothing.
+    pub tokens: Option<super::runlog::WorkerTokens>,
 }
 
 impl From<TicketView> for Tick {
     fn from(v: TicketView) -> Self {
         Tick {
             id: v.id, state: v.state, outcome: v.outcome, reason: v.reason, commit: v.commit, attempt: v.attempt, elapsed_s: v.elapsed_s,
-            queue_position: v.queue_position, replayed: false, worktree: v.worktree, files: v.files,
+            queue_position: v.queue_position, replayed: false, worktree: v.worktree, files: v.files, tokens: v.tokens,
         }
     }
 }
@@ -163,6 +165,11 @@ pub trait Workers: Send + Sync {
     /// The run's `max_in_flight`: at most `n` of its writers run at once and the rest wait queued (#153 codex P2).
     /// Check tickets are exempt.
     fn limit_writers(&self, run: &str, n: u32);
+    /// Every ticket of the run, writers and checks, with what each reported spending (`replayed` marks an earlier app
+    /// life's). A runtime that cannot say answers none.
+    fn run_tickets(&self, _run: &str) -> Vec<Tick> {
+        Vec::new()
+    }
 }
 
 /// A round's integration branch.
@@ -205,6 +212,9 @@ impl Workers for CoreWorkers {
     }
     fn limit_writers(&self, run: &str, n: u32) {
         self.rt.limit_writers(run, n);
+    }
+    fn run_tickets(&self, run: &str) -> Vec<Tick> {
+        self.rt.list(run).into_iter().map(|v| self.tick(v)).collect()
     }
     fn integrate(&self, at: &Integration<'_>, commits: &[String]) -> Result<Integrated, GitwError> {
         let it = self.gw.integration_tree(at.repo, at.project, at.run, at.round, at.base)?;
@@ -898,6 +908,7 @@ impl RunProtocol {
             }
             let _ = self.0.workers.await_any(&open, left.min(Duration::from_secs(1)));
         }
+        self.log_token_receipts();
         // The last anchor covers every ticket's end and every receipt, and reaches the record's queue before its end.
         if let Some(l) = &self.0.log {
             l.anchor();
@@ -905,6 +916,24 @@ impl RunProtocol {
         }
         if let Some(r) = &self.0.record {
             r.end();
+        }
+    }
+
+    /// One `WorkerReceipt` per ticket that reported token use (in dispatch order), then one `RunReceipt` that is their
+    /// field-by-field sum, so the per-worker figures add up to the run's by construction. Logged before the run's last
+    /// anchor, so the existing signed record covers them; no other signer is involved. An earlier app life's tickets
+    /// were logged by that life's run and are not counted twice. A run in which no worker reported anything logs nothing.
+    fn log_token_receipts(&self) {
+        let run = &self.0.cfg.run;
+        let mut seen = Vec::new();
+        for t in self.0.workers.run_tickets(run).into_iter().filter(|t| !t.replayed) {
+            let Some(tokens) = t.tokens.filter(|x| !x.is_empty()) else { continue };
+            let task = t.id.strip_prefix(&format!("{run}.")).and_then(|r| r.rsplit_once(".r")).map_or(t.id.clone(), |(task, _)| task.to_string());
+            self.log(LogKind::WorkerReceipt { task, ticket: t.id, tokens });
+            seen.push(tokens);
+        }
+        if !seen.is_empty() {
+            self.log(LogKind::RunReceipt { workers: seen.len() as u32, tokens: super::runlog::run_total(&seen) });
         }
     }
 

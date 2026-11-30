@@ -59,9 +59,105 @@ impl TokenReceipt {
     }
 }
 
+/// One agent session's token use, by category. Unlike `TokenReceipt`, a field the provider did not report is `None`
+/// ("not reported"), never 0: a Codex session reports no cache writes, and saying 0 would claim it measured them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorkerTokens {
+    /// Input tokens that were not served from the cache.
+    pub fresh: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub output: Option<u64>,
+}
+
+fn plus(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (None, None) => None,
+        (x, y) => Some(x.unwrap_or(0).saturating_add(y.unwrap_or(0))),
+    }
+}
+
+impl WorkerTokens {
+    pub fn is_empty(&self) -> bool {
+        *self == WorkerTokens::default()
+    }
+
+    /// Add another session's figures, field by field. A field neither side reported stays not reported.
+    pub fn add(&mut self, o: &WorkerTokens) {
+        self.fresh = plus(self.fresh, o.fresh);
+        self.cache_write = plus(self.cache_write, o.cache_write);
+        self.cache_read = plus(self.cache_read, o.cache_read);
+        self.output = plus(self.output, o.output);
+    }
+
+    /// The sum of what was reported; `None` when nothing was.
+    pub fn total(&self) -> Option<u64> {
+        [self.fresh, self.cache_write, self.cache_read, self.output].into_iter().fold(None, plus)
+    }
+
+    /// Read a CLI's own usage fields from its event stream: Claude's `result` event, or Codex's `turn.completed` events
+    /// (each one a turn; they add up). Nothing is estimated and no call is made. `None` when the stream has no usage.
+    pub fn from_events(events: &str, codex: bool) -> Option<WorkerTokens> {
+        let mut sum: Option<WorkerTokens> = None;
+        for ev in events.lines().filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()) {
+            let (kind, usage) = (ev.get("type").and_then(Value::as_str), ev.get("usage"));
+            let Some(obj) = usage.and_then(Value::as_object) else { continue };
+            let n = |k: &str| obj.get(k).and_then(Value::as_u64);
+            let one = match (codex, kind) {
+                (false, Some("result")) => {
+                    WorkerTokens { fresh: n("input_tokens"), cache_write: n("cache_creation_input_tokens"), cache_read: n("cache_read_input_tokens"), output: n("output_tokens") }
+                }
+                // Codex's input count includes what was read from the cache; fresh is the rest. It reports no cache writes.
+                (true, Some("turn.completed")) => {
+                    let cached = n("cached_input_tokens");
+                    WorkerTokens { fresh: n("input_tokens").map(|i| i.saturating_sub(cached.unwrap_or(0))), cache_write: None, cache_read: cached, output: n("output_tokens") }
+                }
+                _ => continue,
+            };
+            sum.get_or_insert_with(WorkerTokens::default).add(&one);
+        }
+        sum
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_result_usage_is_read_by_category() {
+        let ev = r#"{"type":"system","subtype":"init"}
+{"type":"result","subtype":"success","usage":{"input_tokens":12,"cache_creation_input_tokens":300,"cache_read_input_tokens":4000,"output_tokens":55}}"#;
+        let t = WorkerTokens::from_events(ev, false).unwrap();
+        assert_eq!(t, WorkerTokens { fresh: Some(12), cache_write: Some(300), cache_read: Some(4000), output: Some(55) });
+        assert_eq!(t.total(), Some(4367));
+    }
+
+    #[test]
+    fn codex_turns_add_up_and_cache_writes_are_not_reported() {
+        let ev = r#"{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":600,"output_tokens":50}}
+{"type":"turn.completed","usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":10}}"#;
+        let t = WorkerTokens::from_events(ev, true).unwrap();
+        assert_eq!(t, WorkerTokens { fresh: Some(600), cache_write: None, cache_read: Some(600), output: Some(60) });
+        // A Claude-shaped event is not read as Codex's, and the reverse.
+        assert!(WorkerTokens::from_events(ev, false).is_none());
+    }
+
+    #[test]
+    fn a_missing_field_is_not_reported_never_zero() {
+        let t = WorkerTokens::from_events(r#"{"type":"result","usage":{"output_tokens":7}}"#, false).unwrap();
+        assert_eq!(t, WorkerTokens { output: Some(7), ..Default::default() });
+        assert_eq!(t.fresh, None);
+        assert!(WorkerTokens::from_events(r#"{"type":"result"}"#, false).is_none());
+        assert_eq!(WorkerTokens::default().total(), None);
+    }
+
+    #[test]
+    fn adding_keeps_an_unreported_field_unreported_and_never_overflows() {
+        let mut a = WorkerTokens { fresh: Some(u64::MAX), output: Some(1), ..Default::default() };
+        a.add(&WorkerTokens { fresh: Some(5), cache_read: Some(2), ..Default::default() });
+        assert_eq!(a, WorkerTokens { fresh: Some(u64::MAX), cache_write: None, cache_read: Some(2), output: Some(1) });
+    }
 
     #[test]
     fn reads_the_providers_usage_fields_by_category() {
