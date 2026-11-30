@@ -33,8 +33,13 @@ const PLAIN: [&[&str]; 3] = [&["--version"], &["login", "status"], &["login"]];
 /// Other programs that start the program named in a later word. The app starts none of these; under one, a Codex word
 /// in any later position is taken as a Codex start (fail closed), since their option grammars aren't modelled here.
 /// `sandbox-exec`, `env` and the shells are parsed exactly (`check_words`), so a Codex word that is only an argument
-/// (an evidence slug, a folder name) is not a start.
-const WRAPPERS: [&str; 8] = ["nohup", "nice", "time", "caffeinate", "arch", "xcrun", "timeout", "exec"];
+/// (an evidence slug, a folder name) is not a start. This list is best effort: a launcher missing from it can still
+/// hide a Codex start from the gate, and the per-launch read-back stays the proof of what a session could read.
+/// `open` is left out on purpose: the file-link opener passes it a path, and a folder named codex is not a start.
+const WRAPPERS: [&str; 20] = [
+    "nohup", "nice", "time", "caffeinate", "arch", "xcrun", "timeout", "exec", "script", "stdbuf", "xargs", "npx",
+    "bunx", "pnpx", "sudo", "doas", "setsid", "unbuffer", "flock", "taskpolicy",
+];
 const SHELLS: [&str; 7] = ["sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh"];
 /// `sandbox-exec`'s options that take a value.
 const SANDBOX_EXEC_VALUED: [&str; 4] = ["-f", "-n", "-p", "-D"];

@@ -187,6 +187,8 @@ fn only_the_word_in_program_position_is_the_program() {
         s(&["/bin/sh", "-c", "ls \"$1\"", "sh", "/x/codex"]),
         s(&["/bin/sh", "-c", "echo hi", "codex", "codex"]),
         s(&["/bin/bash", "/x/script.sh", "codex"]),
+        // The file-link opener: a path into a folder named codex is not a start.
+        s(&["/usr/bin/open", "/Users/me/src/codex"]),
     ];
     for argv in accepted {
         assert_eq!(check(&argv), Ok(()), "{argv:?}");
@@ -199,6 +201,12 @@ fn only_the_word_in_program_position_is_the_program() {
         s(&["/usr/bin/sandbox-exec", "-p", "x", "--", "/usr/bin/env", "A=1", "/bin/sh", "-c", "exec \"$@\"", "sh", "codex", "--", "x"]),
         s(&["/bin/bash", "-lc", "printf x; exec \"$@\"", "bash", "/opt/bin/codex", "exec", "--", "x"]),
         s(&["/usr/bin/nohup", "/opt/bin/codex", "--", "x"]),
+        // Opus review (optional): other launchers that start a later word.
+        s(&["/usr/bin/script", "-q", "/dev/null", "codex", "--", "x"]),
+        s(&["stdbuf", "-o0", "codex", "--", "x"]),
+        s(&["/usr/bin/xargs", "codex", "exec"]),
+        s(&["npx", "codex", "--", "x"]),
+        s(&["/usr/bin/sudo", "-u", "me", "/opt/bin/codex"]),
     ];
     for argv in refused {
         assert!(check(&argv).is_err(), "{argv:?}");
