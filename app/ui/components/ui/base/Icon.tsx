@@ -22,6 +22,8 @@ export const ICONS = {
   close: <path d="m4.5 4.5 7 7m0-7-7 7" />,
   terminal: <><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.5" /><path d="m4.5 6.3 2 1.7-2 1.7M8 10h3.5" /></>,
   file: <><path d="M4 1.8h5l3 3v9.4H4Z" /><path d="M9 1.8v3h3" /></>,
+  /** A folder in the Files tree. */
+  folder: <path d="M1.8 4.2a1.2 1.2 0 0 1 1.2-1.2h3l1.5 1.7H13a1.2 1.2 0 0 1 1.2 1.2v6.9a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2Z" />,
   branch: <><circle cx="4.5" cy="3.8" r="1.5" /><circle cx="4.5" cy="12.2" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5.3v5.4M11.5 7c0 2.5-3 2.6-6.4 4.1" /></>,
   plus: <path d="M8 3v10M3 8h10" />,
   phone: <><rect x="4.2" y="1.8" width="7.6" height="12.4" rx="1.6" /><path d="M7 11.8h2" /></>,

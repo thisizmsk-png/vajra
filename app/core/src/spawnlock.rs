@@ -14,6 +14,9 @@
 //! clippy's `disallowed-methods` (app/core/clippy.toml) refuses a bare `Command::spawn`, `output`, `status`, a PTY
 //! `spawn_command`, `openpty` or `libc::pipe` outside this module, so a new spawn site can't skip the lock silently.
 //! Test code is allowed to: test helpers aren't the app.
+//!
+//! Because every start comes through here, so does every Codex start: `spawn` and `spawn_pty` refuse one that isn't
+//! under a Vajra permission profile (`adapter::codex_gate`, bhishma #174 L2).
 
 use std::io;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -32,9 +35,12 @@ pub fn exclusive() -> RwLockWriteGuard<'static, ()> {
     LOCK.write().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `cmd.spawn()` under the shared lock.
+/// `cmd.spawn()` under the shared lock. A Codex start outside a Vajra permission profile is refused first
+/// (`adapter::codex_gate`, bhishma #174 L2): nothing is started.
 #[allow(clippy::disallowed_methods)]
 pub fn spawn(cmd: &mut Command) -> io::Result<Child> {
+    let argv: Vec<&std::ffi::OsStr> = std::iter::once(cmd.get_program()).chain(cmd.get_args()).collect();
+    crate::adapter::codex_gate::check(&argv).map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
     let _g = shared();
     cmd.spawn()
 }
@@ -83,9 +89,10 @@ pub fn openpty(size: portable_pty::PtySize) -> Result<portable_pty::PtyPair, Str
     portable_pty::native_pty_system().openpty(size).map_err(|e| e.to_string())
 }
 
-/// `slave.spawn_command(cmd)` under the shared lock.
+/// `slave.spawn_command(cmd)` under the shared lock, after the same Codex gate as `spawn`.
 #[allow(clippy::disallowed_methods)]
 pub fn spawn_pty(slave: &dyn portable_pty::SlavePty, cmd: portable_pty::CommandBuilder) -> Result<Box<dyn portable_pty::Child + Send + Sync>, String> {
+    crate::adapter::codex_gate::check(cmd.get_argv()).map_err(|e| e.to_string())?;
     let _g = shared();
     slave.spawn_command(cmd).map_err(|e| e.to_string())
 }

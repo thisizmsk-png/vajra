@@ -9,8 +9,18 @@ struct Tmp(PathBuf);
 
 impl Tmp {
     fn new() -> Self {
-        let d = std::env::temp_dir()
-            .join(format!("vajra-main-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        Self::under(&std::env::temp_dir())
+    }
+    /// A home outside the system temp dir, for a plain Codex Lead: its profile may write the temp dir, and the gate
+    /// refuses a write on a folder that holds the Vajra state folder (bhishma #303 M1). A real home is never inside it.
+    fn outside_temp() -> Self {
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let tmp = Path::new("/tmp");
+        let base = if real(tmp).starts_with(real(&std::env::temp_dir())) { Path::new(env!("CARGO_MANIFEST_DIR")).join("target") } else { tmp.to_path_buf() };
+        Self::under(&base)
+    }
+    fn under(base: &Path) -> Self {
+        let d = base.join(format!("vajra-main-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(d.join("home/.claude/vajra/campaigns")).unwrap();
         // FG-02c: a run starts only in a project's folder; `repo` is this test's project.
@@ -6318,7 +6328,7 @@ fn lead_entries(c: &LeadCheck) -> String {
 /// `danger-full-access`, no file-system policy) is ended, and says why on its stream.
 #[test]
 fn a_codex_lead_a_sandbox_flag_beat_is_ended_fail_closed() {
-    let t = Tmp::new();
+    let t = Tmp::outside_temp();
     let (app, stream, c) = codex_lead(&t);
     let sub = app.bus.subscribe();
     app.check_codex_leads();
@@ -6340,7 +6350,7 @@ fn a_codex_lead_a_sandbox_flag_beat_is_ended_fail_closed() {
 /// on and is not looked at again. An earlier session of the user's own, made before the launch, is never a candidate.
 #[test]
 fn a_codex_lead_whose_profile_shows_runs_on() {
-    let t = Tmp::new();
+    let t = Tmp::outside_temp();
     let (app, stream, c) = codex_lead(&t);
     lead_rollout(&t, &c, "ours", r#"{"type":"workspace-write","network_access":false,"exclude_tmpdir_env_var":true,"exclude_slash_tmp":true}"#, &lead_entries(&c));
     // #241 re-check L2: Applied, then `LEAD_RECHECKS` more passes before the check is dropped.
@@ -6350,6 +6360,25 @@ fn a_codex_lead_whose_profile_shows_runs_on() {
     }
     assert!(!lock(&app.lead_checks).contains_key(&stream), "decided after its re-checks");
     app.sup.kill(&stream).unwrap();
+}
+
+/// bhishma #174 L2: the read-back is what proves the deny. A first turn that shows the profile otherwise in force, but
+/// with no deny entry at all for the Vajra state folder (the one holding the signing key), ends the Lead. (A `read`
+/// entry for it is `a_codex_lead_with_a_readable_vajra_dir_is_ended`.)
+#[test]
+fn a_codex_lead_whose_deny_is_missing_is_ended() {
+    let t = Tmp::outside_temp();
+    let (app, stream, c) = codex_lead(&t);
+    // The Vajra state folder, first in the deny list (`vajra_deny_dirs`).
+    let state = &c.want.deny[0];
+    assert!(state.ends_with(".claude/vajra"), "{state:?}");
+    let denied = format!(r#"{{"path":{{"type":"path","path":"{}"}},"access":"deny"}},"#, state.display());
+    let entries = lead_entries(&c);
+    assert!(entries.contains(&denied), "{entries}");
+    lead_rollout(&t, &c, "open", LEAD_SANDBOX, &entries.replace(&denied, ""));
+    app.check_codex_leads();
+    assert!(lead_ended(&app, &stream), "the Lead is ended");
+    assert!(!lock(&app.lead_checks).contains_key(&stream));
 }
 
 /// Wait up to 20 s for the Lead on `stream` to end; true if it did.
@@ -6367,7 +6396,7 @@ const LEAD_SANDBOX: &str = r#"{"type":"workspace-write","network_access":false,"
 /// (a forged marked file can't buy the real unmarked one time once it lands).
 #[test]
 fn a_codex_lead_an_unmarked_turn_after_applied_ends_it() {
-    let t = Tmp::new();
+    let t = Tmp::outside_temp();
     let (app, stream, c) = codex_lead(&t);
     lead_rollout(&t, &c, "ours", LEAD_SANDBOX, &lead_entries(&c));
     app.check_codex_leads();
@@ -6380,7 +6409,7 @@ fn a_codex_lead_an_unmarked_turn_after_applied_ends_it() {
 /// #241 re-check L2: after Applied, the marked file vanishing ends the Lead.
 #[test]
 fn a_codex_lead_whose_marked_file_vanishes_after_applied_is_ended() {
-    let t = Tmp::new();
+    let t = Tmp::outside_temp();
     let (app, stream, c) = codex_lead(&t);
     lead_rollout(&t, &c, "ours", LEAD_SANDBOX, &lead_entries(&c));
     app.check_codex_leads();
@@ -6394,7 +6423,7 @@ fn a_codex_lead_whose_marked_file_vanishes_after_applied_is_ended() {
 /// file among the newest: seventeen files of other folders (skipped kinds) plus the Lead's own.
 #[test]
 fn a_codex_lead_whose_window_overflows_the_file_cap_is_ended() {
-    let t = Tmp::new();
+    let t = Tmp::outside_temp();
     let (app, stream, c) = codex_lead(&t);
     let day = t.home().join(".codex/sessions/2026/11/13");
     fs::create_dir_all(&day).unwrap();
@@ -6410,7 +6439,7 @@ fn a_codex_lead_whose_window_overflows_the_file_cap_is_ended() {
 /// ended with the reason, instead of running unchecked for the full `LEAD_PROOF_WAIT`.
 #[test]
 fn a_codex_lead_whose_sessions_land_elsewhere_is_ended_after_a_minute() {
-    let t = Tmp::new();
+    let t = Tmp::outside_temp();
     let (app, stream, _c) = codex_lead(&t);
     let _ = fs::remove_dir_all(t.home().join(".codex/sessions"));
     app.check_codex_leads();
@@ -6427,7 +6456,7 @@ fn a_codex_lead_whose_sessions_land_elsewhere_is_ended_after_a_minute() {
 /// The marker shows but a Vajra dir is readable: ended with the check's reason.
 #[test]
 fn a_codex_lead_with_a_readable_vajra_dir_is_ended() {
-    let t = Tmp::new();
+    let t = Tmp::outside_temp();
     let (app, stream, c) = codex_lead(&t);
     let open = lead_entries(&c).replacen(r#""access":"deny""#, r#""access":"read""#, 1);
     lead_rollout(&t, &c, "open", r#"{"type":"workspace-write","network_access":false,"exclude_tmpdir_env_var":true,"exclude_slash_tmp":true}"#, &open);

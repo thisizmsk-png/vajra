@@ -404,7 +404,19 @@ fn sessions_gateway_launch_env_is_allowlist_plus_codex_home_and_stdin_is_null() 
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let home = dir.join("home-for-codex");
-    let mut argv = crate::sessions::argv::build_gateway_argv("do it", "deepseek/deepseek-v4-flash", Some("low")).unwrap();
+    // The gateway worker's real argv (`codex_worker_argv`): the raw base argv has no profile and the Codex gate refuses it.
+    use crate::adapter::profiles::{codex_worker_argv, RoleKind, WorkerLaunch};
+    // Folders outside the worktree (the gate refuses a write on one that holds a denied folder), registered as the app's.
+    let (gw_home, gw_data) = (std::path::Path::new("/nonexistent-vajra-gw/home"), std::path::Path::new("/nonexistent-vajra-gw/data"));
+    let deny = crate::adapter::profiles::vajra_deny_dirs(gw_home, gw_data);
+    crate::adapter::codex_gate::require_denied(gw_home, gw_data);
+    // A ticket temp apart from the worktree, as in a real launch (one folder twice is a duplicate TOML key, refused).
+    let ticket_tmp = dir.join("ticket-tmp");
+    let wl = WorkerLaunch {
+        kind: RoleKind::Worker, prompt: "do it", model: Some("deepseek/deepseek-v4-flash"), effort: Some("low"), network: false,
+        ticket_tmp: &ticket_tmp, worktree: &dir, deny: &deny, profile: "vajra-0123456789abcdef",
+    };
+    let mut argv = codex_worker_argv(&wl).unwrap();
     assert_eq!(argv[4], "codex");
     argv[4] = fake.display().to_string();
     let mut s = spec(&["true"], &dir);
