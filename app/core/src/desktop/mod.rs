@@ -399,6 +399,8 @@ impl App {
         // A test build never reaches the real Keychain: its default `security` path does not exist.
         let security = Path::new(if cfg!(test) { "/nonexistent/vajra-test/security" } else { crate::providers::keychain::SECURITY });
         paths::ensure_private_dir(data)?;
+        // bhishma #303 M1: the folders every Codex profile must deny, set before anything can start one.
+        crate::adapter::codex_gate::require_denied(crate::adapter::profiles::vajra_deny_dirs(home, data));
         // Before anything else (6d2d): the leads and workers an earlier life's crash left running are killed, each re-proved
         // by its recorded pid and start stamp, and their tickets and runs are written ended. Shells wait for the human.
         let owned = Arc::new(crate::owned::Ledger::new(crate::owned::ledger_path(data)));

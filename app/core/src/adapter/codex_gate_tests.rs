@@ -27,6 +27,8 @@ fn worker(prompt: &'static str, deny: &'static [PathBuf], model: Option<&'static
 /// Every argv the app builds for a Codex session today: the plain Lead, the run Lead on both routes, and a worker on
 /// both routes.
 fn builder_argvs() -> Vec<(&'static str, Vec<String>)> {
+    // As `App::open` does: the folders every profile must deny (the test state folder and app data folder).
+    require_denied(deny());
     let deny: &'static [PathBuf] = Box::leak(deny().into_boxed_slice());
     let mut out = vec![
         ("plain lead", profiles::codex_run_lead_argv(Path::new("/opt/bin/codex"), "do the thing well", PROFILE, deny, Path::new("/p"), Path::new("/tmp")).unwrap()),
@@ -131,6 +133,50 @@ fn a_profile_argv_widened_or_replaced_is_refused() {
     let open: Vec<String> = good.iter().map(|w| w.replace("=\"none\"", "=\"read\"")).collect();
     assert!(check(&open).is_err(), "{open:?}");
     assert_eq!(check(&with(&["-c", "model_reasoning_effort=\"high\""])), Ok(()), "a harmless key passes");
+}
+
+/// bhishma #303 M1: the file-system table must deny the Vajra state folder and the app data folder, and open neither
+/// them nor a folder that holds them. A table that only has some `none` entry anywhere is not enough.
+#[test]
+fn a_table_that_leaves_the_vajra_folders_open_is_refused() {
+    let (_, good) = builder_argvs().remove(1);
+    let fs_key = format!("permissions.{PROFILE}.filesystem=");
+    let fs_at = good.iter().position(|w| w.starts_with(&fs_key)).unwrap();
+    let with_table = |t: &str| {
+        let mut a = good.clone();
+        a[fs_at] = format!("{fs_key}{t}");
+        a
+    };
+    let (state, data) = (DENY[0], DENY[1]);
+    let refused = [
+        ("whole-disk write plus a throwaway deny", r#"{"/"="write","/tmp/throwaway"="none"}"#.to_string()),
+        ("whole-disk write with both Vajra folders denied", format!(r#"{{"/"="write","{state}"="none","{data}"="none"}}"#)),
+        ("an unrelated deny only", r#"{"/"="read","/tmp/throwaway"="none"}"#.to_string()),
+        ("no state-folder deny", format!(r#"{{"/"="read","{data}"="none"}}"#)),
+        ("no app-data deny", format!(r#"{{"/"="read","{state}"="none"}}"#)),
+        ("the state folder read", format!(r#"{{"/"="read","{state}"="read","{data}"="none"}}"#)),
+        ("write on the home that holds the state folder", format!(r#"{{"/"="read","{state}"="none","{data}"="none","/h"="write"}}"#)),
+        ("read on a parent", format!(r#"{{"/"="read","{state}"="none","{data}"="none","/h/.claude"="read"}}"#)),
+        ("a dot-dot path", format!(r#"{{"/"="read","{state}"="none","{data}"="none","/w/../h"="write"}}"#)),
+        ("an unknown access", format!(r#"{{"/"="read","{state}"="none","{data}"="none","/w"="exec"}}"#)),
+        ("not a table", "none".to_string()),
+    ];
+    for (what, t) in refused {
+        assert!(check(&with_table(&t)).is_err(), "{what}: {t}");
+    }
+    // The real shape passes, and so does a folder inside a denied one (the run Lead reads its own folder that way).
+    let ok = format!(r#"{{"/"="read","{state}"="none","{data}"="none","{data}/runs/r/lead"="read","/w/t1-r1"="write"}}"#);
+    assert_eq!(check(&with_table(&ok)), Ok(()), "{ok}");
+}
+
+/// With no required folders set (an app that never opened), the real table is refused (fail closed); with them set, it
+/// passes. The plain probes never reach the table.
+#[test]
+fn an_unset_deny_list_refuses_every_codex_agent_start() {
+    let table = format!(r#"{{"/"="read","{}"="none","{}"="none"}}"#, DENY[0], DENY[1]);
+    assert!(table_protects_in(&table, &[]).is_err_and(|e| e.0.contains("not set")));
+    assert_eq!(table_protects_in(&table, &[deny()]), Ok(()));
+    assert_eq!(check(&s(&["codex", "--version"])), Ok(()));
 }
 
 /// The gate never stands in front of a start that isn't Codex, even one that names a Codex folder or the word.

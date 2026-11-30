@@ -3,7 +3,9 @@
 //!
 //! A Codex agent session starts only in the shape the profile builders make (`profiles::codex_run_lead_argv`,
 //! `codex_lead_launch`, `codex_worker_argv`, `codex_login_worker_argv`): a fresh `vajra-<16 hex>` permission profile
-//! selected once, with at least one folder set to `none`, and no flag or config key that would replace or widen it.
+//! selected once, whose file-system table sets the Vajra state folder and the app data folder to `none` and opens
+//! neither them nor a folder that holds them (`require_denied`, set by `App::open`; unset, every agent start is
+//! refused), and no flag or config key that would replace or widen it.
 //! Anything else that would start Codex is refused before the spawn. Three non-agent forms pass: `codex --version` and
 //! `codex login status` (the provider probe) and `codex login` (the sign-in terminal).
 //!
@@ -229,10 +231,72 @@ fn profile_selected(config: &[&str]) -> Result<(), Refused> {
         }
     }
     match fs.as_slice() {
-        [v] if nets <= 1 && v.contains("=\"none\"") => Ok(()),
-        [_] if nets <= 1 => no("the profile denies no folder"),
+        [v] if nets <= 1 => table_protects(v),
         _ => no("the profile's file-system table must be given exactly once"),
     }
+}
+
+/// The folders every Codex profile must deny: `profiles::vajra_deny_dirs` for the app's home and data folder, as written
+/// and as real paths (bhishma #303 M1). Set by `App::open`. A release build keeps the first set: one app, one list. A
+/// test build keeps one per test app, and a table passes when it protects any one of them.
+static REQUIRED: std::sync::Mutex<Vec<Vec<std::path::PathBuf>>> = std::sync::Mutex::new(Vec::new());
+
+/// Set the folders every Codex profile must deny. Until this runs, every Codex agent start is refused (fail closed).
+pub fn require_denied(dirs: Vec<std::path::PathBuf>) {
+    let mut r = REQUIRED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if dirs.is_empty() || r.contains(&dirs) || (!cfg!(test) && !r.is_empty()) {
+        return;
+    }
+    r.push(dirs);
+}
+
+fn required() -> Vec<Vec<std::path::PathBuf>> {
+    REQUIRED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+/// bhishma #303 M1: the file-system table, parsed as TOML, must set each required folder to `none`, and grant `read` or
+/// `write` on none of them nor on any folder that holds one (a write there could move a denied folder aside). The one
+/// exception is the whole-disk `read` the builders start with. A folder inside a denied one may be read or written: the
+/// more specific entry wins in Codex (S11), and the run Lead reads its own folder inside the data folder that way.
+fn table_protects(v: &str) -> Result<(), Refused> {
+    table_protects_in(v, &required())
+}
+
+fn table_protects_in(v: &str, sets: &[Vec<std::path::PathBuf>]) -> Result<(), Refused> {
+    let no = |m: &str| Err(Refused(m.into()));
+    let Ok(doc) = format!("t={v}").parse::<toml::Table>() else { return no("the profile's file-system table is not a TOML table") };
+    let Some(toml::Value::Table(t)) = doc.get("t") else { return no("the profile's file-system table is not a TOML table") };
+    let mut entries: Vec<(&Path, &str)> = Vec::new();
+    for (k, a) in t {
+        let p = Path::new(k);
+        let plain = p.is_absolute() && !p.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir));
+        match a.as_str() {
+            Some(acc @ ("read" | "write" | "none")) if plain => entries.push((p, acc)),
+            _ => return no("a file-system entry that is not a plain absolute path set to read, write or none"),
+        }
+    }
+    if sets.is_empty() {
+        return no("the Vajra folders every Codex profile must deny are not set");
+    }
+    let none = |d: &Path| entries.iter().any(|(p, a)| *p == d && *a == "none");
+    // The set this table protects (a release build has exactly one; a test build one per test app).
+    let sets: Vec<&Vec<std::path::PathBuf>> = sets.iter().filter(|set| set.iter().all(|d| none(d))).collect();
+    if sets.is_empty() {
+        return no("the profile does not deny the Vajra state folder and the app data folder");
+    }
+    for (p, acc) in entries.iter().filter(|(_, a)| *a != "none") {
+        if *p == Path::new("/") && *acc == "read" {
+            continue;
+        }
+        let real = p.canonicalize().ok();
+        let forms = std::iter::once(p.to_path_buf()).chain(real);
+        for f in forms {
+            if sets.iter().flat_map(|s| s.iter()).any(|d| d.starts_with(&f)) {
+                return no("the profile grants read or write on a Vajra folder or a folder that holds one");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
