@@ -30,9 +30,16 @@ pub const CODE: &str = "codex_not_confined";
 /// The non-agent Codex runs that need no profile: the version probe, the login probe and the sign-in.
 const PLAIN: [&[&str]; 3] = [&["--version"], &["login", "status"], &["login"]];
 
-/// Programs that start the program named in a later word. A Codex word anywhere after one of these is a Codex start.
-const WRAPPERS: [&str; 10] = ["env", "nohup", "nice", "time", "caffeinate", "arch", "sandbox-exec", "xcrun", "timeout", "exec"];
+/// Other programs that start the program named in a later word. The app starts none of these; under one, a Codex word
+/// in any later position is taken as a Codex start (fail closed), since their option grammars aren't modelled here.
+/// `sandbox-exec`, `env` and the shells are parsed exactly (`check_words`), so a Codex word that is only an argument
+/// (an evidence slug, a folder name) is not a start.
+const WRAPPERS: [&str; 8] = ["nohup", "nice", "time", "caffeinate", "arch", "xcrun", "timeout", "exec"];
 const SHELLS: [&str; 7] = ["sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh"];
+/// `sandbox-exec`'s options that take a value.
+const SANDBOX_EXEC_VALUED: [&str; 4] = ["-f", "-n", "-p", "-D"];
+/// `env`'s options that take a value; `-S` is a string `env` splits and runs.
+const ENV_VALUED: [&str; 4] = ["-u", "-P", "-C", "-S"];
 
 /// The options a profiled Codex argv may carry before its `--`: flags, and the options that take one value.
 const FLAGS: [&str; 4] = ["--json", "--skip-git-repo-check", "--ignore-rules", "--ignore-user-config"];
@@ -58,17 +65,57 @@ fn check_words(w: &[String]) -> Result<(), Refused> {
         return codex_rest(&w[1..]);
     }
     let prog = name(first);
-    if SHELLS.contains(&prog) {
-        // A script given with `-c` (or a cluster such as `-lc`) that runs Codex can't be shown confined: refused.
-        for (i, x) in w.iter().enumerate().skip(1) {
-            let c_flag = x.starts_with('-') && !x.starts_with("--") && x.contains('c');
-            if c_flag && w.get(i + 1).is_some_and(|s| script_runs_codex(s)) {
-                return Err(Refused("a shell script that starts Codex".into()));
+    if prog == "sandbox-exec" {
+        // `sandbox-exec [-f file | -n name | -p profile] [-D k=v ...] [--] program ...`: the program is the first word
+        // after the options. The evidence runner's `... -- /bin/bash -c <script> <name> --run-only <slug> <cmds>`
+        // reaches the shell rule below, where the slug and check commands are arguments, not programs.
+        let mut i = 1;
+        while let Some(x) = w.get(i) {
+            match x.as_str() {
+                "--" => {
+                    i += 1;
+                    break;
+                }
+                o if SANDBOX_EXEC_VALUED.contains(&o) => i += 2,
+                o if o.starts_with('-') && o.len() > 1 => i += 1,
+                _ => break,
             }
         }
+        return w.get(i..).map_or(Ok(()), check_words);
     }
-    if SHELLS.contains(&prog) || WRAPPERS.contains(&prog) {
-        // `sh -c 'exec "$@"' sh codex ...`, `env X=1 codex ...`: the first Codex word is the program.
+    if prog == "env" {
+        // `env [-i] [-u name] [-S string] [NAME=value ...] [--] program ...`.
+        let mut i = 1;
+        while let Some(x) = w.get(i) {
+            match x.as_str() {
+                "--" => {
+                    i += 1;
+                    break;
+                }
+                "-S" if w.get(i + 1).is_some_and(|s| script_runs_codex(s)) => return Err(Refused("an env -S string that starts Codex".into())),
+                o if ENV_VALUED.contains(&o) => i += 2,
+                o if o.starts_with('-') && o.len() > 1 => i += 1,
+                o if o.contains('=') => i += 1,
+                _ => break,
+            }
+        }
+        return w.get(i..).map_or(Ok(()), check_words);
+    }
+    if SHELLS.contains(&prog) {
+        // Only a `-c` script runs anything here (a script file is a script, not a program). Its text is checked; its
+        // name and arguments are a program only when the script runs its arguments (`exec "$@"`, NULL_STDIN).
+        let Some(c) = w.iter().skip(1).position(|x| x.starts_with('-') && !x.starts_with("--") && x.contains('c')).map(|p| p + 1) else { return Ok(()) };
+        let Some(script) = w.get(c + 1) else { return Ok(()) };
+        if script_runs_codex(script) {
+            return Err(Refused("a shell script that starts Codex".into()));
+        }
+        // `$0` is the word after the script; `"$@"` starts at the one after that.
+        if script_runs_args(script) {
+            return w.get(c + 3..).map_or(Ok(()), check_words);
+        }
+        return Ok(());
+    }
+    if WRAPPERS.contains(&prog) {
         if let Some(i) = w.iter().skip(1).position(|x| is_codex(x)) {
             return codex_rest(&w[i + 2..]);
         }
@@ -76,15 +123,24 @@ fn check_words(w: &[String]) -> Result<(), Refused> {
     Ok(())
 }
 
+/// The command word of each simple command in a shell script, without quotes or `$`, past assignments and the words
+/// that run the next one.
+fn command_words(s: &str) -> impl Iterator<Item = &str> {
+    let sep = |c: char| matches!(c, ';' | '&' | '|' | '(' | ')' | '`' | '\n' | '{' | '}');
+    s.split(sep).filter_map(|seg| {
+        let mut toks = seg.split_whitespace().map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == '$'));
+        toks.find(|t| !t.contains('=') && !matches!(*t, "exec" | "command" | "env" | "nohup" | "time" | "builtin" | "!"))
+    })
+}
+
 /// Whether a shell script has `codex` (or a path ending in it) as a word in command position.
 fn script_runs_codex(s: &str) -> bool {
-    let sep = |c: char| matches!(c, ';' | '&' | '|' | '(' | ')' | '`' | '\n' | '{' | '}');
-    s.split(sep).any(|seg| {
-        let mut toks = seg.split_whitespace().map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == '$'));
-        // Skip `VAR=x` assignments and the words that run the next one.
-        let cmd = toks.find(|t| !t.contains('=') && !matches!(*t, "exec" | "command" | "env" | "nohup" | "time" | "builtin" | "!"));
-        cmd.is_some_and(is_codex)
-    })
+    command_words(s).any(is_codex)
+}
+
+/// Whether a shell script runs its own arguments as a command (`exec "$@"`, `"$@"`, `$*`).
+fn script_runs_args(s: &str) -> bool {
+    command_words(s).any(|c| c == "@" || c == "*")
 }
 
 /// Everything after the Codex word.

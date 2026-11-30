@@ -148,6 +148,63 @@ fn other_programs_pass_untouched() {
     assert_eq!(check::<&str>(&[]), Ok(()));
 }
 
+/// The evidence runner's argv, as `evidence_runner::run` builds it: sandbox-exec, the profile, `--`, bash with the
+/// script text, the script name, `--run-only`, the slug, then each check command as one word.
+fn evidence_argv(slug: &str, commands: &[&str]) -> Vec<String> {
+    let script = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/vajra-verify-work.sh")).unwrap();
+    let mut a = s(&[crate::adapter::evidence_runner::SANDBOX_EXEC, "-p", "(version 1)(deny default)", "--", "/bin/bash", "-c"]);
+    a.extend([script, "vajra-verify-work.sh".into(), "--run-only".into(), slug.into()]);
+    a.extend(commands.iter().map(|c| c.to_string()));
+    a
+}
+
+/// PR 303 review: under sandbox-exec, env or a shell, only the word in program position is the program. An evidence
+/// run whose slug is `codex`, or whose check command is or ends in `codex`, is an argument and is accepted.
+#[test]
+fn an_evidence_run_naming_codex_as_an_argument_is_accepted() {
+    for (slug, cmds) in [
+        ("codex", vec!["cargo test"]),
+        ("deliver-1", vec!["codex"]),
+        ("deliver-1", vec!["ls /Users/me/src/codex"]),
+        ("codex", vec!["codex", "/Users/me/codex"]),
+    ] {
+        let argv = evidence_argv(slug, &cmds);
+        assert_eq!(check(&argv), Ok(()), "slug {slug}, commands {cmds:?}");
+        // And at the spawn lock (a missing sandbox-exec: the gate passes, the spawn then fails on the file).
+        let mut cmd = std::process::Command::new("/nonexistent-vajra-gate/sandbox-exec");
+        cmd.args(&argv[1..]);
+        assert_eq!(crate::spawnlock::spawn(&mut cmd).unwrap_err().kind(), std::io::ErrorKind::NotFound, "{slug}");
+    }
+}
+
+/// Program position under each parsed wrapper: a Codex word there is a start; anywhere else it is an argument.
+#[test]
+fn only_the_word_in_program_position_is_the_program() {
+    let accepted = [
+        s(&["/usr/bin/sandbox-exec", "-p", "codex", "--", "/bin/ls", "codex"]),
+        s(&["/usr/bin/sandbox-exec", "-D", "X=codex", "/bin/echo", "codex"]),
+        s(&["/usr/bin/env", "-u", "codex", "A=codex", "/bin/ls", "/x/codex"]),
+        s(&["/bin/sh", "-c", "ls \"$1\"", "sh", "/x/codex"]),
+        s(&["/bin/sh", "-c", "echo hi", "codex", "codex"]),
+        s(&["/bin/bash", "/x/script.sh", "codex"]),
+    ];
+    for argv in accepted {
+        assert_eq!(check(&argv), Ok(()), "{argv:?}");
+    }
+    let refused = [
+        s(&["/usr/bin/sandbox-exec", "-p", "(allow default)", "--", "/opt/bin/codex", "--", "x"]),
+        s(&["/usr/bin/sandbox-exec", "-f", "/p.sb", "-D", "A=b", "codex"]),
+        s(&["/usr/bin/env", "-i", "-u", "X", "A=1", "--", "codex", "--", "x"]),
+        s(&["/usr/bin/env", "-S", "codex exec -- hi"]),
+        s(&["/usr/bin/sandbox-exec", "-p", "x", "--", "/usr/bin/env", "A=1", "/bin/sh", "-c", "exec \"$@\"", "sh", "codex", "--", "x"]),
+        s(&["/bin/bash", "-lc", "printf x; exec \"$@\"", "bash", "/opt/bin/codex", "exec", "--", "x"]),
+        s(&["/usr/bin/nohup", "/opt/bin/codex", "--", "x"]),
+    ];
+    for argv in refused {
+        assert!(check(&argv).is_err(), "{argv:?}");
+    }
+}
+
 /// The spawn lock checks before it starts anything: an unprofiled Codex is refused as PermissionDenied, while a profiled
 /// one passes the gate and only then fails on the missing file (NotFound).
 #[test]
