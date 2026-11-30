@@ -145,7 +145,7 @@ const leadStream = [
   "The plan is approved. Dispatching t1 to the Architect first; t2 and t3 start once the design lands.",
 ].map((text, i) => ({ seq: i + 1, text }));
 
-const diff =`diff --git a/src/server.ts b/src/server.ts
+const diff = `diff --git a/src/server.ts b/src/server.ts
 --- a/src/server.ts
 +++ b/src/server.ts
 @@ -12,7 +12,9 @@ import { errors } from "./http/errors";
