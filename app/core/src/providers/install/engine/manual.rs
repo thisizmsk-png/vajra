@@ -7,6 +7,9 @@
 //! What the line guarantees: the bundle matches this build's pin when it is read, and the folder it unpacks into did
 //! not exist when it was pasted (a plain `mkdir`, no `-p`: a folder, file or symlink already there stops it). It is not
 //! the one-click path: no held fds, no re-hash around the installer, no lock (bhishma on #283).
+//!
+//! With no pinned bundle and no copy in the skills folder there is no line at all (factory walkthrough F2): the
+//! catalog's command would only fail with No such file, and an unpinned bundle is never run by hand.
 
 use std::path::Path;
 
@@ -15,26 +18,57 @@ use super::flow::INSTALLER;
 use super::place::SKILL;
 use super::Pin;
 
-/// The line to show, and whether a leftover folder is in the way.
+/// What the line runs, so the small print under it can say exactly that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Checks the engine bundled in this app against the pin, unpacks it into the skills folder, runs its installer.
+    Bundled,
+    /// Runs the installer of the copy already in the skills folder (the catalog's command).
+    SkillsCopy,
+    /// No line: the skills folder exists but holds no installer (left by an earlier try, or something else). The user
+    /// should remove it; nothing is ever unpacked over it.
+    Leftover,
+    /// No line: a clean Mac and no pinned bundle (the engine pack differs from its manifest, or the bundle can't be
+    /// read or quoted). The catalog's command would name a copy that isn't there, so it is never shown (walkthrough F2).
+    Unavailable,
+}
+
+impl Source {
+    /// The wire name for the setup list's engine row: `line` for a shown line, `reason` for no line.
+    pub fn wire(self) -> &'static str {
+        match self {
+            Source::Bundled => "bundled",
+            Source::SkillsCopy => "skills_copy",
+            Source::Leftover => "leftover_folder",
+            Source::Unavailable => "no_bundled_engine",
+        }
+    }
+}
+
+/// The line to show (empty when no line can work) and what it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub command: String,
-    /// The skills folder exists but holds no installer (left by an earlier try, or something else): the user should
-    /// remove it, then the bundled line is offered. The catalog's command is shown meanwhile.
-    pub leftover: bool,
+    pub source: Source,
 }
 
 /// The line, given the user's home, the app's resources folder (None before the window sets it) and this build's pin.
-/// `fallback` is the catalog's own command. It is kept whenever the skills folder exists in any form (a copy runs its
-/// own installer; nothing is ever unpacked over what is there) and when there is no pinned bundle.
+/// `fallback` is the catalog's own command, shown only when the skills folder holds an installer for it to run.
+/// Otherwise the line installs from the pinned bundle, or there is no line.
 pub fn line(home: &Path, resources: Option<&Path>, pin: &Pin, fallback: &str) -> Line {
     let skill = home.join(".claude/skills").join(SKILL);
     if std::fs::symlink_metadata(&skill).is_ok() {
         // `metadata` follows a symlinked folder to the copy it points at, as the catalog's command would.
-        let has_installer = std::fs::metadata(skill.join(INSTALLER)).is_ok_and(|m| m.is_file());
-        return Line { command: fallback.to_string(), leftover: !has_installer };
+        return if std::fs::metadata(skill.join(INSTALLER)).is_ok_and(|m| m.is_file()) {
+            Line { command: fallback.to_string(), source: Source::SkillsCopy }
+        } else {
+            Line { command: String::new(), source: Source::Leftover }
+        };
     }
-    Line { command: bundled(resources, pin).unwrap_or_else(|| fallback.to_string()), leftover: false }
+    match bundled(resources, pin) {
+        Some(command) => Line { command, source: Source::Bundled },
+        None => Line { command: String::new(), source: Source::Unavailable },
+    }
 }
 
 fn bundled(resources: Option<&Path>, pin: &Pin) -> Option<String> {

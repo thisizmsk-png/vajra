@@ -445,9 +445,10 @@ fn node_json_is_recursive() {
         provider: None,
         controls: None,
         diff: None,
+        tokens: None,
         children: vec![],
     };
-    let root = Node { id: "r".into(), kind: tree::NodeKind::Run, title: "Run".into(), engine_id: None, status: Status::InProgress, overlays: vec![], provider: None, controls: None, diff: None, children: vec![leaf] };
+    let root = Node { id: "r".into(), kind: tree::NodeKind::Run, title: "Run".into(), engine_id: None, status: Status::InProgress, overlays: vec![], provider: None, controls: None, diff: None, tokens: None, children: vec![leaf] };
     let v = node_json(&root, &|_| None);
     assert_eq!(v["kind"], "run");
     assert_eq!(v["children"][0]["kind"], "worker");
@@ -460,7 +461,7 @@ fn node_json_is_recursive() {
 fn a_core_node_carries_its_controls_and_its_own_diff() {
     let leaf = Node {
         id: "core:r1.t1.r1".into(), kind: tree::NodeKind::Round, title: "round 1".into(), engine_id: None, status: Status::InProgress, overlays: vec![], provider: None,
-        controls: Some(json!({"message": {"enabled": false}})), diff: Some(json!({"added": 2})), children: vec![],
+        controls: Some(json!({"message": {"enabled": false}})), diff: Some(json!({"added": 2})), tokens: None, children: vec![],
     };
     let v = node_json(&leaf, &|_| Some(json!({"added": 99})));
     assert_eq!((v["controls"]["message"]["enabled"].as_bool(), v["diff"]["added"].as_u64()), (Some(false), Some(2)));
@@ -470,7 +471,7 @@ fn a_core_node_carries_its_controls_and_its_own_diff() {
 fn a_node_carries_the_provider_the_worker_reported() {
     use crate::providers::effective::ProviderTag;
     let tag = ProviderTag::new("openrouter", "vendor/model-a", "gateway", None);
-    let leaf = Node { id: "w".into(), kind: tree::NodeKind::Worker, title: "Bhima".into(), engine_id: Some("bhima".into()), status: Status::Done, overlays: vec![], provider: Some(tag), controls: None, diff: None, children: vec![] };
+    let leaf = Node { id: "w".into(), kind: tree::NodeKind::Worker, title: "Bhima".into(), engine_id: Some("bhima".into()), status: Status::Done, overlays: vec![], provider: Some(tag), controls: None, diff: None, tokens: None, children: vec![] };
     assert_eq!(node_json(&leaf, &|_| None)["provider"], json!({"account": "openrouter", "label": "OpenRouter", "family": "vendor", "model": "vendor/model-a", "model_name": null, "billing": "gateway", "requested": null, "error": null}));
 }
 
@@ -2311,7 +2312,7 @@ fn evidence_outside_the_campaign_or_with_a_dotdot_path_is_unverified_without_run
 #[test]
 fn crew_nodes_carry_the_ui_role_name_next_to_the_engine_id() {
     use crate::crew::tree::{Node, NodeKind, Status};
-    let n = Node { id: "agent:a1".into(), kind: NodeKind::Round, title: "round 1".into(), engine_id: Some("bhima".into()), status: Status::InProgress, overlays: vec![], provider: None, controls: None, diff: None, children: vec![] };
+    let n = Node { id: "agent:a1".into(), kind: NodeKind::Round, title: "round 1".into(), engine_id: Some("bhima".into()), status: Status::InProgress, overlays: vec![], provider: None, controls: None, diff: None, tokens: None, children: vec![] };
     let j = node_json(&n, &|_| None);
     assert_eq!(j["role"], "Backend", "{j}");
     assert_eq!(j["engine_id"], "bhima");
@@ -3689,6 +3690,10 @@ fn a_core_run_whose_lead_fails_to_launch_is_recorded_ended_not_left_for_the_cras
     let e = app.start_lead_run(&p, input, r[0].to_str().unwrap(), run).unwrap_err();
     assert_eq!(code(&e), "lead_failed", "{e}");
     assert!(runs.join(run).join("core.json").is_file(), "the start was recorded first");
+    // The production launch attaches the run's hash-chained log before the protocol is shared (#301 review): its
+    // per-worker and run token receipts are written there, and the UI reads them from it.
+    let first = app.run_log_since(run, 0, 10);
+    assert_eq!(first["entries"][0]["kind"], "run_started", "the launch attached the run log: {first}");
     let ended: Value = serde_json::from_slice(&fs::read(runs.join(run).join("ended.json")).expect("the failed start is closed")).unwrap();
     assert_eq!((ended["status"].as_str(), ended["reason"].as_str()), (Some("lead_lost"), Some(super::lead_start::START_FAILED)));
     let left = super::recover::reconcile(&t.0.join("data"), &crate::owned::Ledger::new(crate::owned::ledger_path(&t.0.join("data"))));
@@ -5801,22 +5806,38 @@ fn the_terminal_line_installs_from_the_bundled_engine_on_a_clean_mac() {
     app.set_resources(res.clone());
     let fallback = crate::providers::catalog::catalog().unwrap().engine_scripts.manual_command.clone();
     let want = manual::line(&t.home(), Some(&res), &Pin::built(), &fallback).command;
-    if Pin::built().tree_ok {
-        assert!(want.starts_with("echo '") && want.contains("shasum -a 256 -c") && want.contains(&res.join("engine/engine.tgz").display().to_string()), "{want}");
-    } else {
-        assert_eq!(want, fallback, "an unpinned build (stale manifest on a feature branch) keeps the catalog line");
-    }
     let l = app.setup_list().unwrap();
     assert_eq!(l["engine"]["command"], want.as_str(), "{l}");
-    assert_eq!(l["engine"]["reason"], Value::Null, "{l}");
+    if Pin::built().tree_ok {
+        assert!(want.starts_with("echo '") && want.contains("shasum -a 256 -c") && want.contains(&res.join("engine/engine.tgz").display().to_string()), "{want}");
+        assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&json!("bundled"), &Value::Null), "{l}");
+    } else {
+        // Walkthrough F2: an unpinned build (the engine pack differs from its manifest) shows no line, never the
+        // catalog's, which names a skills-folder copy a clean Mac doesn't have.
+        assert_eq!(want, "", "{want}");
+        assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&Value::Null, &json!("no_bundled_engine")), "{l}");
+    }
     let pre = app.preflight().unwrap();
     let workflow = pre["rows"].as_array().unwrap().iter().find(|r| r["name"] == "workflow").unwrap();
     assert_eq!(workflow["fix"], want.as_str(), "{workflow}");
-    // bhishma on #283: a folder left at the skills folder with no installer gets the catalog line and a plain reason.
+    // Review on #302: with no line, the failed row still says what to do, by a code the screen words.
+    let reason = if want.is_empty() { json!("no_bundled_engine") } else { Value::Null };
+    assert_eq!(workflow.get("fix_reason").cloned().unwrap_or(Value::Null), reason, "{workflow}");
+    // bhishma on #283: a folder left at the skills folder with no installer gets no line (it could only fail) and a
+    // plain reason.
     fs::create_dir_all(t.home().join(".claude/skills/vajra/workflows")).unwrap();
     let l = app.setup_list().unwrap();
+    assert_eq!(l["engine"]["command"], "", "{l}");
+    assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&Value::Null, &json!("leftover_folder")), "{l}");
+    let pre = app.preflight().unwrap();
+    let workflow = pre["rows"].as_array().unwrap().iter().find(|r| r["name"] == "workflow").unwrap();
+    assert_eq!((&workflow["fix"], &workflow["fix_reason"]), (&json!(""), &json!("leftover_folder")), "{workflow}");
+    // A copy with its own installer: the catalog's line runs it.
+    fs::create_dir_all(t.home().join(".claude/skills/vajra/scripts")).unwrap();
+    fs::write(t.home().join(".claude/skills/vajra/scripts/install.sh"), "#!/bin/bash\n").unwrap();
+    let l = app.setup_list().unwrap();
     assert_eq!(l["engine"]["command"], fallback.as_str(), "{l}");
-    assert_eq!(l["engine"]["reason"], "leftover_folder", "{l}");
+    assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&json!("skills_copy"), &Value::Null), "{l}");
 }
 
 // ---------------------------------------------------------------- ADR 16.6 at startup

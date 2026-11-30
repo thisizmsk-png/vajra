@@ -244,9 +244,14 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
       {engine.state === "installing" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.engineInstalling}</Text></p>}
       {engine.state !== "installed" && engine.state !== "installing" && (
         <div className="v-setup__steps">
-          {engine.reason === "leftover_folder" && <Text variant="body-sm">{C.engineLeftover}</Text>}
-          <Text variant="body-sm" muted>{C.engineHint}</Text>
-          <code className="v-prov__path">{engine.command}</code>
+          {engine.line ? (
+            <>
+              <Text variant="body-sm" muted>{C.engineHint}</Text>
+              <code className="v-prov__path">{engine.command}</code>
+            </>
+          ) : (
+            <Text variant="body-sm">{engine.reason === "leftover_folder" ? C.engineLeftover : C.engineNoBundle}</Text>
+          )}
         </div>
       )}
       {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} />}

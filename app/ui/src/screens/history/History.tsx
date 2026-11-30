@@ -9,6 +9,7 @@ import { Empty, LoadingRows, Problem, problemDetail } from "../states";
 import { useCampaignIntegrity } from "../campaignIntegrity";
 import { FolderField } from "../FolderField";
 import type { Campaign, Report } from "../../ipc";
+import { useSavedFolder } from "../../projects/current";
 import { useRoute } from "../../router";
 import { ago } from "../when";
 
@@ -79,7 +80,10 @@ export function History() {
   const camps = useCampaignIntegrity(loaded); // the list as loaded, with each "checking" badge filled in as its call returns
   const [loadErr, setLoadErr] = useState("");
   const [q, setQ] = useState("");
-  const [repo, setRepo] = useState("");
+  // The search starts in the project's saved folder (the same read every screen makes); typing another one wins.
+  const saved = useSavedFolder();
+  const [typed, setRepo] = useState<string | null>(null);
+  const repo = typed ?? saved?.root ?? "";
   const [shown, setShown] = useState(false);
   const [view, setView] = useState<View | null>(null);
   const [res, setRes] = useState<Result>({ state: "idle" });

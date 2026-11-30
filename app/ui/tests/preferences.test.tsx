@@ -83,12 +83,21 @@ describe("FG-08 preferences",()=>{
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(screen.getByRole("button",{name:"Reload preferences"})).toBeTruthy();
  });
- it("reuses the action id after a lost reply and displays the receipt",async()=>{
+ it("reuses the action id after a lost reply and, once done, says Saved. without the raw action id (F6)",async()=>{
   let calls=0;const f=fakeIpc({preferences_read:view(),act_preferences_update:(a?:Record<string,unknown>)=>{if(++calls===1)return Promise.reject(new Error("lost"));return {receipt:{state:"done",action_id:(a?.envelope as {action_id:string}).action_id},result:view(null,1,"dark")};}});setTransport(f.transport);
   render(<PreferenceForm projectId={null} section="appearance"/>);
   fireEvent.change(await screen.findByLabelText("Theme"),{target:{value:"dark"}});fireEvent.click(screen.getByRole("button",{name:"Save preferences"}));
   fireEvent.click(await screen.findByRole("button",{name:"Retry same action"}));await screen.findByText("Saved.");
-  const writes=f.calls.filter(c=>c.cmd==="act_preferences_update");expect(writes[0].args?.envelope).toEqual(writes[1].args?.envelope);expect(screen.getByText(/Action done/)).toBeTruthy();
+  const writes=f.calls.filter(c=>c.cmd==="act_preferences_update");expect(writes[0].args?.envelope).toEqual(writes[1].args?.envelope);expect(screen.queryByText(/Action done/)).toBeNull();
+  expect(screen.queryByText(new RegExp((writes[0].args?.envelope as {action_id:string}).action_id))).toBeNull();
+ });
+ it("clears Saved. when another Settings tab shows the form (walkthrough F6)",async()=>{
+  setTransport(fakeIpc({preferences_read:view(),act_preferences_update:(a?:Record<string,unknown>)=>({receipt:{state:"done",action_id:(a?.envelope as {action_id:string}).action_id},result:view(null,1,"light")})}).transport);
+  const r=render(<PreferenceForm projectId={null} section="appearance"/>);
+  fireEvent.change(await screen.findByLabelText("Theme"),{target:{value:"light"}});fireEvent.click(screen.getByRole("button",{name:"Save preferences"}));
+  await screen.findByText("Saved.");expect(screen.queryByText(/Action done/)).toBeNull();
+  r.rerender(<PreferenceForm projectId={null} section="keyboard"/>);
+  expect(screen.queryByText("Saved.")).toBeNull();expect(screen.queryByText(/Action done/)).toBeNull();
  });
  it("keeps the agreed notification defaults (on, item text off) while the section has no controls",()=>{
   expect([DEFAULT_PREFERENCES.notifications,DEFAULT_PREFERENCES.notifications_text]).toEqual([true,false]);

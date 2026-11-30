@@ -46,6 +46,20 @@ export const S = {
     goScreen: (screen: string) => `Go to ${screen}`,
     goWorker: (name: string) => `Go to worker ${name}`,
   },
+  tokens: {
+    title: "Tokens used",
+    notReported: "Not reported",
+    count: (short: string, n: number) => (n === 1 ? "1 token" : `${short} tokens`),
+    runTotal: (total: string, workers: number) => `This run used ${total} across ${workers === 1 ? "1 worker" : `${workers} workers`}.`,
+    // The provider's own figures, read from each worker's CLI. Said once, so a "Not reported" is understood.
+    source: "Figures are what each worker's CLI reported. A category a provider doesn't report shows as Not reported, not 0. They are part of the run's hash-chained log.",
+    mismatch: "The rows below don't add up to the total the run logged. The log may be damaged; check the chain.",
+    table: "Tokens used by each worker",
+    worker: "Worker", input: "Input", output: "Output", cacheRead: "Cache read", cacheWrite: "Cache write", total: "Total",
+    paneLabel: "Tokens",
+    pane: (total: string) => `${total} used`,
+    paneNone: "Tokens: not reported",
+  },
   nav: { home: "Home", run: "Run", crew: "Workers", chat: "Chat", inbox: "Inbox", history: "History", settings: "Settings" },
   /** Shell B's views. The orchestrator is called the Director-General (owner, 2026-11-08). */
   views: { orch: "Director-General", board: "Board", launch: "Start a run", review: "Review", worker: "Worker", crew: "Workers", history: "History", inbox: "Inbox", settings: "Settings" },
@@ -168,6 +182,7 @@ export const S = {
       title: "Engine",
       readySummary: "Installed, self-check passes",
       missingSummary: "Not installed. One Terminal step for now",
+      noLineSummary: "Not installed. This copy of Vajra can't install it",
       readyBody: "Engine scripts installed and the self-check passes.",
       intro: "Vajra's engine checks every task and writes the evidence. Installing it from here is not ready yet, so for now this step needs Terminal, once:",
       steps: ["Open Terminal (in Applications, then Utilities).", "Paste this line and press Return.", "Switch back to this window. Vajra checks again by itself."],
@@ -175,8 +190,13 @@ export const S = {
       copied: "Copied",
       copyFailed: "Copy didn't work. Select the lines and copy them yourself.",
       lines: "Line to paste into Terminal",
-      leftover: "There is already a vajra folder in Claude Code's skills folder (~/.claude/skills/vajra), but it has no install script. It may be left from an earlier try. Move it to the Trash, and this step shows the line that installs the copy that came with this app.",
-      changes: "If you don't have the engine yet, the line first checks the copy that came with this app and puts it in Claude Code's skills folder. Then it runs the engine's install script, which makes a folder for Vajra's records, with a key file inside it, and adds Vajra's safety hooks to Claude Code's settings. It does not install any agent.",
+      leftover: "There is already a vajra folder in Claude Code's skills folder (~/.claude/skills/vajra), but it has no install script. It may be left from an earlier try. Move it to the Trash, then switch back to this window. Vajra checks again by itself.",
+      noBundle: "This copy of Vajra doesn't include a checked copy of the engine, so there is no Terminal line that would work. Install the latest release of Vajra Desktop, then open it again. Nothing has been installed or changed.",
+      // What each line does, word for word with the line shown (walkthrough F2).
+      changes: {
+        bundled: "The line checks that the engine file inside this app matches the fingerprint built into the app, makes a vajra folder in Claude Code's skills folder, unpacks the engine there and runs its install script. If anything is already at that folder, the line stops and changes nothing. The install script makes a folder for Vajra's records, with a key file inside it, and adds Vajra's safety hooks to Claude Code's settings. It does not install any agent.",
+        skills_copy: "The line runs the install script of the engine copy already in Claude Code's skills folder. It makes a folder for Vajra's records, with a key file inside it, and adds Vajra's safety hooks to Claude Code's settings. It does not install any agent.",
+      },
     },
     ask: {
       title: "First run",
@@ -281,6 +301,11 @@ export const S = {
     proposal: "Run proposal",
     proposals: "Proposed runs",
     proposalLede: "The Director-General proposes; nothing runs until you start it.",
+    setup: {
+      title: "Finish setup to start the first run",
+      body: "The project folder is saved. Check the agent and the engine, then describe the first task. You can ask the Director-General questions now.",
+      open: "Open setup",
+    },
     exactAsk: "Goal, as the workers will be asked",
     threads: "Threads",
     threadCount: (n: number, owners: string) => `${n} ${n === 1 ? "thread" : "threads"}: ${owners}`,
@@ -478,6 +503,11 @@ export const S = {
   home: {
     title: "Home",
     preflight: "Checks",
+    /** What to do when an engine check fails and there is no Terminal line that would work (walkthrough F2). */
+    fixReason: {
+      no_bundled_engine: "This copy of Vajra doesn't include a checked copy of the engine. Install the latest release of Vajra Desktop.",
+      leftover_folder: "There is a vajra folder in Claude Code's skills folder (~/.claude/skills/vajra) with no install script. Move it to the Trash, then check again.",
+    } as Record<string, string>,
     /** Plain names for the checks the core reports by its own ids. A check not listed here shows the name the core sent. */
     checkNames: {
       "claude": "Claude Code",
@@ -748,6 +778,8 @@ export const S = {
         status_set: (status: string, reason: string) => `Run status: ${status}${reason ? ` (${reason})` : ""}`,
         lead_turn: (turns: number, tokens: number) => `Run lead turn ${turns}, ${tokens.toLocaleString("en-US")} tokens`,
         receipt: (scope: string, model: string, tokens: number, usd: string) => `Receipt for ${scope}: ${model}, ${tokens.toLocaleString("en-US")} tokens, ${usd} at API prices`,
+        worker_receipt: (task: string, tokens: string) => `${task} used ${tokens}`,
+        run_receipt: (workers: number, tokens: string) => `The run used ${tokens} across ${workers === 1 ? "1 worker" : `${workers} workers`}`,
         anchored: (seq: number) => `Sent to the signed record up to entry ${seq}`,
         recovered: (bytes: number, seq: number) => `After a crash, cut ${bytes} bytes of a half-written line after entry ${seq}`,
         noop: (what: string, why: string) => `Ignored ${what}${why ? `: ${why}` : ""}`,
@@ -1076,7 +1108,8 @@ export const S = {
     engine: "Vajra engine scripts",
     engineState: { installed: "Installed", missing: "Not installed", broken: "Broken", installing: "Installing" } as Record<string, string>,
     engineHint: "Run this in a terminal to install them.",
-    engineLeftover: "There is already a vajra folder in Claude Code's skills folder (~/.claude/skills/vajra), but it has no install script. Move it to the Trash, and this row shows the line that installs the copy that came with this app.",
+    engineLeftover: "There is already a vajra folder in Claude Code's skills folder (~/.claude/skills/vajra), but it has no install script. Move it to the Trash, then use Check again.",
+    engineNoBundle: "This copy of Vajra doesn't include a checked copy of the engine, so there is no Terminal line that would work. Install the latest release of Vajra Desktop.",
     engineBroken: "The last engine install couldn't be confirmed or undone. Runs stay off until a clean install. Repair it here.",
     engineInstalling: "The engine is being installed. Runs start again when it finishes.",
     // A start refused by check 6 (the start-run card): what is wrong, then where to fix it.
