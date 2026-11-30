@@ -278,6 +278,8 @@
 .v-crew__lead-note { display: flex; align-items: center; gap: var(--space-md); justify-content: space-between; padding: var(--space-sm) var(--space-md); border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-panel); }
 .v-crew__lead-note > .v-button { flex: none; }
 .v-crew__summary .v-subagents { margin-top: var(--space-md); }
+/* The Run lead's own thread, read only, under its workers. */
+.v-crew__lead-thread { display: flex; flex-direction: column; gap: var(--space-sm); margin-top: var(--space-md); min-height: 240px; }
 /* The worker's chat: the thread over its message box. A step folds; its row is the summary, so it is a keyboard stop. */
 .v-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: var(--space-sm); }
 .v-chat .v-dgv__composer { padding: 0; }

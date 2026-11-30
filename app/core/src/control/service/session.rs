@@ -19,7 +19,7 @@ impl Service {
         };
         dir.sweep_temp();
         self.seq = self.seq.max(dir.max_seq());
-        let s = Session { id: session_id.into(), run_id: run_id.into(), dir, nonce: n, workers: Vec::new(), project: None };
+        let s = Session { id: session_id.into(), run_id: run_id.into(), dir, nonce: n, workers: Vec::new(), lead_lines: Vec::new(), lead_unreadable: false, project: None };
         self.sessions.insert(session_id.into(), s);
         self.log("control_session_start", &[]);
         Ok(self.nonce(session_id).unwrap_or_default())
@@ -134,6 +134,22 @@ impl Service {
         s.workers = workers;
         for k in finished {
             self.worker_finished(&k);
+        }
+    }
+
+    /// Discovery's view of one session's Run lead: its newest transcript lines. Ignored for a session that is not live.
+    pub fn set_run_lead(&mut self, session_id: &str, lines: Vec<String>) {
+        if let Some(s) = self.sessions.get_mut(session_id) {
+            s.lead_lines = lines;
+            s.lead_unreadable = false;
+        }
+    }
+
+    /// This session's Run lead thread cannot be read by the app (a Codex run): inspect reports it unavailable.
+    pub fn set_run_lead_unreadable(&mut self, session_id: &str) {
+        if let Some(s) = self.sessions.get_mut(session_id) {
+            s.lead_lines.clear();
+            s.lead_unreadable = true;
         }
     }
 

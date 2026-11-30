@@ -184,6 +184,47 @@ fn a_director_general_sees_and_steers_only_its_own_projects_runs() {
 }
 
 #[test]
+fn a_director_general_inspects_only_its_own_projects_run_leads() {
+    let (mut s, dir) = two();
+    s.set_project(A, PA).unwrap();
+    s.set_project(B, PB).unwrap();
+    s.set_generation(PA, 1).unwrap();
+    let na = s.nonce(A).unwrap().to_string();
+    let nb = s.nonce(B).unwrap().to_string();
+    let lines: Vec<String> = (0..60).map(|i| format!("lead line {i}")).chain([format!("echo {na} and {nb}")]).collect();
+    s.set_run_lead(A, lines);
+    s.set_run_lead(B, vec!["run b lead".into()]);
+    let one = s.call_tool_for_project(PA, 1, "inspect_run_lead", &json!({"run_id": RUN_A, "lines": 3})).unwrap();
+    assert_eq!((one["run_id"].as_str(), one["session_id"].as_str(), one["workers"].as_u64()), (Some(RUN_A), Some(A), Some(1)));
+    let got = one["lines"].as_array().unwrap();
+    assert_eq!(got.len(), 3, "{one}");
+    assert!(got.iter().all(|l| l["untrusted"] == true), "{one}");
+    assert_eq!(got[0]["text"], "lead line 58");
+    // Neither run's nonce ever reaches the Director-General.
+    assert!(!one.to_string().contains(&na) && !one.to_string().contains(&nb), "{one}");
+    // The default is 50 lines.
+    assert_eq!(s.call_tool_for_project(PA, 1, "inspect_run_lead", &json!({"run_id": RUN_A})).unwrap()["lines"].as_array().unwrap().len(), 50);
+    // Another project's run is not found, the same as no run at all.
+    for run in [RUN_B, "20261108-0999"] {
+        assert!(matches!(s.call_tool_for_project(PA, 1, "inspect_run_lead", &json!({"run_id": run})), Err(ControlError::RunNotCurrent)), "{run}");
+    }
+    for args in [json!({}), json!({"run_id": "../x"}), json!({"run_id": RUN_A, "lines": 0}), json!({"run_id": RUN_A, "lines": 201}), json!({"run_id": RUN_A, "text": "x"})] {
+        assert!(matches!(s.call_tool_for_project(PA, 1, "inspect_run_lead", &args), Err(ControlError::InvalidArgs(_))), "{args}");
+    }
+    // A stale conversation reads nothing.
+    s.set_generation(PA, 2).unwrap();
+    assert!(matches!(s.call_tool_for_project(PA, 1, "inspect_run_lead", &json!({"run_id": RUN_A})), Err(ControlError::StaleLeadGeneration)));
+    // Each read is one ledger line, on run A's session.
+    let recs = Ledger::read_all(&dir.join("control/ledger.jsonl")).unwrap();
+    let reads: Vec<_> = recs.iter().filter(|r| str_field(r, "kind") == "inspect").collect();
+    assert_eq!(reads.len(), 2);
+    assert!(reads.iter().all(|r| str_field(r, "session_id") == A && str_field(r, "run_id") == RUN_A));
+    // Discovery for a session that is not live is ignored.
+    s.set_run_lead("00000000-0000-4000-8000-000000000000", vec!["x".into()]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_stale_or_unknown_generation_gets_nothing() {
     let (mut s, dir) = two();
     s.set_project(A, PA).unwrap();

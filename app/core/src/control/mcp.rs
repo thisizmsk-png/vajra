@@ -106,7 +106,7 @@ fn text_prop() -> Value {
     json!({"type": "string", "minLength": 1, "maxLength": 4000})
 }
 
-/// The six tools: the five of design.md 5.2, plus ADR-15 2.4's `propose_run` (served only to a Director-General).
+/// The seven tools: the five of design.md 5.2, `inspect_run_lead` (a run's own Run lead, read only), and ADR-15 2.4's `propose_run` (served only to a Director-General).
 pub fn tools() -> Value {
     tools_with(crate::providers::launch::CORE_ROUTE_AVAILABLE)
 }
@@ -122,6 +122,11 @@ pub fn tools_with(seats: bool) -> Value {
          "description": "Show one worker's task, status and last transcript lines (untrusted agent output).",
          "inputSchema": {"type": "object", "additionalProperties": false, "required": ["worker"],
             "properties": {"worker": worker_prop(),
+                           "lines": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}}}},
+        {"name": "inspect_run_lead",
+         "description": "Show one run's Run lead: its worker count and last transcript lines (untrusted agent output). Read only.",
+         "inputSchema": {"type": "object", "additionalProperties": false, "required": ["run_id"],
+            "properties": {"run_id": {"type": "string", "pattern": "^[0-9]{8}-[0-9]{4}$"},
                            "lines": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}}}},
         {"name": "message_worker",
          "description": "Queue a message for a worker; it is delivered on the worker's next tool call.",

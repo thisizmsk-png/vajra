@@ -81,6 +81,7 @@ impl Service {
         let allowed: &[&str] = match tool {
             "list_workers" => &["run_id"],
             "inspect_worker" => &["worker", "lines"],
+            "inspect_run_lead" => &["run_id", "lines"],
             "message_worker" | "redirect_worker" => &["worker", "text"],
             "stop_worker" => &["worker", "reason"],
             "propose_run" if self.seats_for_bound() => &["ask", "base", "rounds", "lead", "workers", "max_in_flight"],
@@ -114,6 +115,17 @@ impl Service {
                     Some(v) => v.as_u64().ok_or_else(|| ControlError::InvalidArgs("lines must be an integer".into()))?,
                 };
                 self.inspect_worker(lead, s("worker", true)?.unwrap_or(""), lines)
+            }
+            "inspect_run_lead" => {
+                let run = s("run_id", true)?.unwrap_or("");
+                if !crate::ids::valid_run_id(run) {
+                    return Err(ControlError::InvalidArgs("run_id".into()));
+                }
+                let lines = match args.get("lines") {
+                    None => 50,
+                    Some(v) => v.as_u64().ok_or_else(|| ControlError::InvalidArgs("lines must be an integer".into()))?,
+                };
+                self.inspect_run_lead(lead, run, lines)
             }
             "message_worker" => self.message_worker(lead, s("worker", true)?.unwrap_or(""), s("text", true)?.unwrap_or("")),
             "redirect_worker" => self.redirect_worker(lead, s("worker", true)?.unwrap_or(""), s("text", true)?.unwrap_or("")),

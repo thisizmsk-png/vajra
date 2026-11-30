@@ -37,6 +37,8 @@ export type FeedProps = {
   finished?: boolean;
   /** The worker's change to one file, read when a step that wrote it is opened. */
   diffOf?: DiffOf;
+  /** Who the opening task is from, when not the Run lead (the Run lead's own thread opens with the run's ask). */
+  taskFrom?: string;
 };
 
 /**
@@ -45,7 +47,7 @@ export type FeedProps = {
  * diff). It follows the live end and scrolls with it; scrolling up pauses that (new lines are counted, not shown) until
  * the reader scrolls back down or picks Follow live. `onActivity` hears when the stream grows, with the time it was seen.
  */
-export function LiveFeed({ stream, live = true, onActivity, sent, finished = false, diffOf, onSeen }: FeedProps) {
+export function LiveFeed({ stream, live = true, onActivity, sent, finished = false, diffOf, taskFrom, onSeen }: FeedProps) {
   const [win, setWin] = useState<StreamWindow | null>(null);
   const [err, setErr] = useState("");
   const [following, setFollowing] = useState(true);
@@ -154,7 +156,7 @@ export function LiveFeed({ stream, live = true, onActivity, sent, finished = fal
       {err && <div role="alert"><Text variant="body-sm">{L.failed} {err}</Text></div>}
       {win?.gap && <Text variant="body-sm" muted>{L.gap}</Text>}
       <div ref={box} className="v-feed__scroll" role="log" aria-live="off" aria-label={L.label} tabIndex={0} onScroll={onScroll}>
-        {items.length === 0 && !err ? <p className="v-feed__empty">{L.waiting}</p> : items.map((it) => <Entry key={it.seq} item={it} diffOf={diffOf} />)}
+        {items.length === 0 && !err ? <p className="v-feed__empty">{L.waiting}</p> : items.map((it) => <Entry key={it.seq} item={it} diffOf={diffOf} taskFrom={taskFrom} />)}
       </div>
       {!following && (
         <div className="v-feed__paused">
@@ -230,7 +232,7 @@ function Step({ item, diffOf }: { item: Extract<ChatItem, { kind: "step" }>; dif
   );
 }
 
-const Entry = memo(function Entry({ item, diffOf }: { item: ChatItem; diffOf?: DiffOf }) {
+const Entry = memo(function Entry({ item, diffOf, taskFrom }: { item: ChatItem; diffOf?: DiffOf; taskFrom?: string }) {
   if (item.kind === "step") return <Step item={item} diffOf={diffOf} />;
   if (item.kind === "agent") return <p className="v-feed__say">{item.text}</p>;
   if (item.kind === "note") {
@@ -241,7 +243,7 @@ const Entry = memo(function Entry({ item, diffOf }: { item: ChatItem; diffOf?: D
       </div>
     );
   }
-  const who = item.kind === "lead" ? L.fromLeadTask : item.from === "lead" ? (item.redirect ? L.leadRedirect : L.fromLead) : item.redirect ? L.youRedirect : L.fromYou;
+  const who = item.kind === "lead" ? taskFrom ?? L.fromLeadTask : item.from === "lead" ? (item.redirect ? L.leadRedirect : L.fromLead) : item.redirect ? L.youRedirect : L.fromYou;
   const mine = item.kind === "steer" && item.from === "you";
   return (
     <article className={mine ? "v-chat__msg v-chat__msg--you" : "v-chat__msg"}>

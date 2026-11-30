@@ -669,6 +669,11 @@ export const S = {
     dgOversees: "Oversees runs",
     runLeadIs: "The Run lead plans this run and hands its tasks to the workers below. To tell it something, ask the Director-General, which oversees it.",
     askDg: "Ask the Director-General",
+    /** The Run lead's own transcript, read only, in its pane. */
+    leadThread: "Its own thread",
+    /** The opening line of the Run lead's own thread: the ask the run was started with. */
+    runAsk: "The run's ask",
+    noLeadThread: "This run's own thread is not available: the app did not start it, or its session is unknown.",
     /** The plain-words summary for the Run lead, the run and the other groups. */
     summary: {
       label: "What is happening",
