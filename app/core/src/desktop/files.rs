@@ -284,9 +284,9 @@ impl App {
         }
         // Git never opens a working file here. The current side is read by `Scope` (every files_read rule: inside the
         // root, outside the denied folders, no links, a regular file, not the key by inode). The base side is the blob
-        // at the base commit, from git's object store, used only to compute line marks and then wiped: no base content
-        // is sent. A key committed through a hard link lives on in a blob with its own identity, and the app may not
-        // read the key to recognise it (NFR-SEC-2), so earlier content stays hidden until the engine-side check ships.
+        // at the base commit, from git's object store. A key committed through a hard link lives on in a blob with its
+        // own identity, and the app may not read the key to recognise it (NFR-SEC-2), so the engine checks the blob
+        // (`holds-key`) and only a clean "no" lets its text be sent; otherwise only line marks go out.
         let scope = self.files_scope(&root)?;
         let new = match scope.read(path) {
             Ok(r) => match r.content {
@@ -333,13 +333,25 @@ impl App {
             // A folder (tree) or a submodule (commit) at the base.
             Some(_) => return Err(refused(Refused::NotAFile)),
         };
-        let notice = "Earlier content is hidden until the key check ships.";
+        // The base side is sent only when the engine says it does not carry the key (`holds-key`, exit 0). A match, an
+        // engine without the check, a timeout or any failure keeps it hidden: line marks only, as before.
+        let shown = old.as_ref().map(|blob| self.files_base_shown(blob));
+        let notice = match shown {
+            Some(BaseCheck::HoldsKey) => Some("Earlier content is hidden: it holds the signing key."),
+            Some(BaseCheck::Unknown) => Some("Earlier content is hidden: the engine could not check it for the signing key."),
+            Some(BaseCheck::Clear) | None => None,
+        };
+        let base_text = match (&old, shown) {
+            (Some(blob), Some(BaseCheck::Clear)) => Some(String::from_utf8_lossy(blob).into_owned()),
+            _ => None,
+        };
+        let hidden = old.is_some() && base_text.is_none();
         let Some(new) = new else {
             if old.is_none() {
                 return Err(refused(Refused::NotFound));
             }
-            // Deleted since the base: nothing current to show, and the old content is not sent.
-            return Ok(json!({"path": path, "base": base, "kind": "deleted", "base_hidden": true, "notice": notice}));
+            // Deleted since the base: nothing current to show; the old content only when the check cleared it.
+            return Ok(json!({"path": path, "base": base, "kind": "deleted", "base_hidden": hidden, "base_text": base_text, "notice": notice}));
         };
         let m = match &old {
             Some(blob) => files::diff::marks(&String::from_utf8_lossy(blob), &new),
@@ -348,9 +360,29 @@ impl App {
         Ok(json!({
             "path": path, "base": base, "kind": "text", "text": new,
             "added": m.added, "removed": m.removed.iter().map(|(a, n)| json!([a, n])).collect::<Vec<_>>(),
-            "untracked": old.is_none(), "base_hidden": true, "notice": notice,
+            "untracked": old.is_none(), "base_hidden": hidden, "base_text": base_text, "notice": notice,
         }))
     }
+
+    /// Ask the engine whether `blob` carries the HMAC key. Only a clean "no" (exit 0, not cut, in time) clears it.
+    fn files_base_shown(&self, blob: &[u8]) -> BaseCheck {
+        if blob.len() > crate::vajra::bridge::HOLDS_KEY_CAP {
+            return BaseCheck::Unknown;
+        }
+        match self.bridge.run(&Request::HoldsKey { content: crate::vajra::bridge::Held::new(blob) }) {
+            Ok(o) if !o.timed_out && !o.truncated && o.code == Some(0) => BaseCheck::Clear,
+            Ok(o) if !o.timed_out && o.code == Some(3) => BaseCheck::HoldsKey,
+            _ => BaseCheck::Unknown,
+        }
+    }
+}
+
+/// The engine's answer about a base blob.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BaseCheck {
+    Clear,
+    HoldsKey,
+    Unknown,
 }
 
 /// `git diff --name-status -z` output: `<status>\0<path>\0`, with renames and copies `<status>\0<old>\0<new>\0`.

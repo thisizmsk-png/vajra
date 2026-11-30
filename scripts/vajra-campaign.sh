@@ -27,6 +27,7 @@
 #   vajra-campaign.sh close [slug] [--status done|abandoned]
 #   vajra-campaign.sh report --campaign slug --bytes N --check FNV32 --base64 B64
 #   vajra-campaign.sh archive-evidence <slug> <evidence-dir> <head> <setup-json>
+#   vajra-campaign.sh holds-key < bytes
 #   vajra-campaign.sh unlock <slug> --if-stale
 #
 # Exit codes: 0 ok, 1 error, 2 usage, 3 signature/integrity failure.
@@ -591,6 +592,33 @@ cmd_verify_digest() {
   [ -n "$got" ] && [ "$got" = "$sig" ] || exit 3
 }
 
+# holds-key: does this content carry the HMAC key? The desktop core asks before it shows a file's content from git's
+# object store (a key committed through a hard link lives on in a blob with its own identity, so the core's inode check
+# cannot see it, and the app may never read the key itself: NFR-SEC-2). stdin is the candidate content, at most
+# HOLDS_KEY_CAP bytes. Exit 0 = it does not hold the key, 3 = it holds the key (case-insensitive, anywhere in it),
+# 2 = no arguments allowed or too large. Nothing is printed either way. The key never reaches an argv: grep reads the
+# pattern from a pipe fed by a builtin. No key file means nothing can hold it, and no key is created.
+HOLDS_KEY_CAP=1048576
+cmd_holds_key() {
+  [ $# -eq 0 ] || { echo "holds-key takes no arguments" >&2; exit 2; }
+  local tmp size rc
+  tmp="$(umask 077; mktemp "${TMPDIR:-/tmp}/vajra-holds.XXXXXX")" || die "cannot create a temp file"
+  HK_TMP="$tmp"
+  trap 'rm -f "${HK_TMP:-}"' EXIT
+  head -c $((HOLDS_KEY_CAP + 1)) > "$tmp"
+  size="$(wc -c < "$tmp" | tr -d ' ')"
+  [ "$size" -le "$HOLDS_KEY_CAP" ] || { echo "holds-key: input over $HOLDS_KEY_CAP bytes" >&2; exit 2; }
+  [ -s "$KEY_FILE" ] || exit 0
+  KEY="$(tr -d ' \r\n' < "$KEY_FILE")"
+  [ -n "$KEY" ] || exit 0
+  # As it is, and with all whitespace taken out (a key broken over lines or spaced out still counts).
+  LC_ALL=C grep -a -q -i -F -f <(printf '%s\n' "$KEY") "$tmp"; rc=$?
+  if [ "$rc" -eq 1 ]; then
+    LC_ALL=C tr -d ' \t\r\n\v\f' < "$tmp" | LC_ALL=C grep -a -q -i -F -f <(printf '%s\n' "$KEY"); rc=$?
+  fi
+  case "$rc" in 0) exit 3 ;; 1) exit 0 ;; *) die "holds-key: the check failed" ;; esac
+}
+
 # E7: before cleanup removes the worktree, keep the verification bundle and the exact setup list
 # the workflow ran. Only allowlisted regular files are copied (never through a symlink); the
 # manifest is HMAC-signed so the app can check it through E3 check-evidence --archived.
@@ -618,6 +646,7 @@ case "$cmd" in
   resume)     cmd_resume "$@" ;;
   verify)     cmd_verify "$@" ;;
   verify-digest) cmd_verify_digest "$@" ;;
+  holds-key)  cmd_holds_key "$@" ;;
   close)      cmd_close "$@" ;;
   report)     cmd_report "$@" ;;
   archive-evidence) cmd_archive_evidence "$@" ;;

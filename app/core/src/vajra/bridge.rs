@@ -21,6 +21,10 @@ pub enum Request {
     /// `vajra-campaign.sh verify-digest` with four hex lines on stdin (no slug, no file): is this signature valid for
     /// these hashes. The core hashes the bytes it holds; the script stays the only holder of the key.
     VerifyDigest { input: Vec<u8> },
+    /// `vajra-campaign.sh holds-key` with candidate content on stdin (no argument, no file): does it carry the HMAC key.
+    /// Exit 0 no, 3 yes. The core asks before it sends content it read from git's object store; the script stays the
+    /// only reader of the key (NFR-SEC-2).
+    HoldsKey { content: Held },
     /// `jq -cS '[.features[] | {id, description}]'` over the held features.json on stdin: the exact canonicaliser the
     /// script uses for `featuresDefSha256`, with no file argument.
     FeaturesDef { features: Vec<u8> },
@@ -63,6 +67,40 @@ pub enum Request {
 }
 
 pub use super::bridge_record::{CloseStatus, Feature, TaskStatus, fnv32};
+
+/// The most `holds-key` reads (the script's `HOLDS_KEY_CAP`); larger content is refused here, before anything runs.
+pub const HOLDS_KEY_CAP: usize = 1 << 20;
+
+/// File content on its way to the `holds-key` check: never shown by `Debug` (requests are logged) and wiped when dropped.
+pub struct Held(Vec<u8>);
+
+impl Held {
+    pub fn new(bytes: &[u8]) -> Self {
+        Self(bytes.to_vec())
+    }
+}
+
+impl Clone for Held {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        for b in self.0.iter_mut() {
+            // SAFETY: a valid, aligned, exclusive reference into the buffer.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 /// How long a campaign write gets after SIGTERM before SIGKILL (16.5a).
 pub const KILL_GRACE: Duration = Duration::from_secs(5);
@@ -178,6 +216,12 @@ impl Bridge {
                 (script("vajra-campaign.sh"), vec!["verify".into(), name(slug)?], None)
             }
             Request::VerifyDigest { .. } => (script("vajra-campaign.sh"), vec!["verify-digest".into()], None),
+            Request::HoldsKey { content } => {
+                if content.0.len() > HOLDS_KEY_CAP {
+                    return Err(BridgeError::Invalid(format!("holds-key reads at most {HOLDS_KEY_CAP} bytes")));
+                }
+                (script("vajra-campaign.sh"), vec!["holds-key".into()], None)
+            }
             Request::FeaturesDef { .. } => (
                 self.find_jq().ok_or_else(|| BridgeError::Invalid("jq not found".into()))?,
                 vec!["-cS".into(), "[.features[] | {id, description}]".into()],
@@ -288,6 +332,7 @@ impl Bridge {
         let (program, argv, cwd) = self.plan(req)?;
         let stdin = match req {
             Request::VerifyDigest { input } => Some(input.as_slice()),
+            Request::HoldsKey { content } => Some(content.0.as_slice()),
             Request::FeaturesDef { features } => Some(features.as_slice()),
             _ => None,
         };

@@ -145,9 +145,12 @@ Vajra Desktop never opens or reads the key. It only looks up the key file's
 identity (device and inode) to refuse the key under another name, such as a
 hard link. Its Files panel shows a project's files read-only. It refuses the git
 folder, the app's data folder, the agent home and the key, and walks every path
-without following links. Its diff view sends only the current file and changed-line
-numbers, never what a file held at the base commit, because a copy of the key
-committed into a repository has its own identity there.
+without following links. A copy of the key committed into a repository has its
+own identity there, so before the diff view sends what a file held at the base
+commit, the app hands those bytes to `vajra-campaign.sh holds-key` on stdin. The
+script, which already holds the key, answers only yes or no. The earlier content
+is sent only on a clean no; a yes, an engine without the check, a timeout or any
+failure sends the current file and changed-line numbers alone.
 
 ## What is not guaranteed
 

@@ -327,6 +327,27 @@ for vd_case in "0:$VSIG" "3:$(printf '%064d' 0)" "2:"; do
 done
 [ ! -s "$WORK/vd-err-0" ]; check "verify-digest: a valid check writes nothing to stderr (no unbound variable from the trap)" $?
 
+# --- holds-key: does this content carry the key (stdin only; exit 0 no, 3 yes, 2 misuse; prints nothing) ---
+printf 'innocent text\n' | C holds-key >"$WORK/hk-out" 2>&1; check "holds-key: other content is exit 0" $?
+[ ! -s "$WORK/hk-out" ]; check "holds-key: prints nothing" $?
+printf '%s\n' "$KEY" | C holds-key >"$WORK/hk-out" 2>&1; [ $? -eq 3 ]; check "holds-key: the key file's content is exit 3" $?
+! grep -qF "$KEY" "$WORK/hk-out"; check "holds-key: the key is never printed" $?
+printf 'before %s after' "$KEY" | C holds-key >/dev/null 2>&1; [ $? -eq 3 ]; check "holds-key: the key inside other text is exit 3" $?
+printf '%s' "$KEY" | tr 'a-f' 'A-F' | C holds-key >/dev/null 2>&1; [ $? -eq 3 ]; check "holds-key: the key in capitals is exit 3" $?
+{ printf '\0\1bin'; printf '%s' "$KEY"; } | C holds-key >/dev/null 2>&1; [ $? -eq 3 ]; check "holds-key: the key in binary content is exit 3" $?
+printf '%s' "$KEY" | fold -w 16 | sed 's/^/  /' | C holds-key >/dev/null 2>&1; [ $? -eq 3 ]; check "holds-key: the key broken over indented lines is exit 3" $?
+printf '%s' "${KEY%?}" | C holds-key >/dev/null 2>&1; check "holds-key: part of the key is exit 0" $?
+printf '' | C holds-key >/dev/null 2>&1; check "holds-key: empty input is exit 0" $?
+printf 'x' | C holds-key extra >/dev/null 2>&1; [ $? -eq 2 ]; check "holds-key: any argument is exit 2" $?
+head -c 1048577 /dev/zero | C holds-key >/dev/null 2>&1; [ $? -eq 2 ]; check "holds-key: over 1 MiB is exit 2" $?
+head -c 1048576 /dev/zero | C holds-key >/dev/null 2>&1; check "holds-key: exactly 1 MiB is checked (exit 0)" $?
+HKH="$WORK/hk-home"; mkdir -p "$HKH"
+printf 'x' | HOME="$HKH" C holds-key >/dev/null 2>&1; check "holds-key: no key file is exit 0" $?
+[ ! -e "$HKH/.claude/vajra/.hmac-key" ]; check "holds-key: never creates a key" $?
+HKT="$WORK/hk-tmp"; mkdir -p "$HKT"
+printf '%s' "$KEY" | TMPDIR="$HKT" C holds-key >/dev/null 2>&1
+[ -z "$(ls -A "$HKT")" ]; check "holds-key: no temp file left" $?
+
 # --- the active pointer is per repo: two concurrent runs in different repos never see each other's campaign ---
 if command -v git >/dev/null 2>&1; then
   RA="$WORK/repo-a"; RB="$WORK/repo-b"; NR="$WORK/no-repo"

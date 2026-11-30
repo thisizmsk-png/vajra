@@ -181,7 +181,8 @@ fn a_file_diff_is_against_the_base_and_a_new_file_is_marked_untracked() {
     let fx = Fx::new();
     let d = fx.app.files_diff(&fx.pid, Some("w1"), "README.md").unwrap();
     assert_eq!((d["text"].as_str(), &d["added"], &d["removed"]), (Some("# one\ntwo\n"), &json!([2]), &json!([])));
-    assert_eq!((d["base_hidden"].as_bool(), d["notice"].as_str()), (Some(true), Some("Earlier content is hidden until the key check ships.")));
+    // No engine installed in this home: the check cannot run, so the base stays hidden.
+    assert_eq!((d["base_hidden"].as_bool(), &d["base_text"], d["notice"].as_str()), (Some(true), &Value::Null, Some(UNCHECKED)));
     let n = fx.app.files_diff(&fx.pid, Some("w1"), "src/new.rs").unwrap();
     assert_eq!((n["text"].as_str(), &n["added"], n["untracked"].as_bool()), (Some("new\n"), &json!([1]), Some(true)));
     for (p, want) in [("/etc/hosts", "invalid_args"), ("../x", "invalid_args"), ("", "invalid_args"), (".git/HEAD", "protected")] {
@@ -293,7 +294,110 @@ fn a_key_committed_then_deleted_sends_no_base_bytes_at_all() {
     fs::remove_file(fx.repo().join("notes.txt")).unwrap();
     let d = fx.app.files_diff(&fx.pid, None, "notes.txt").unwrap();
     assert!(!d.to_string().contains("CANARY"), "{d}");
-    assert_eq!(d, json!({"path": "notes.txt", "base": d["base"], "kind": "deleted", "base_hidden": true, "notice": "Earlier content is hidden until the key check ships."}));
+    assert_eq!(d, json!({"path": "notes.txt", "base": d["base"], "kind": "deleted", "base_hidden": true, "base_text": null, "notice": UNCHECKED}));
+}
+
+const UNCHECKED: &str = "Earlier content is hidden: the engine could not check it for the signing key.";
+const HOLDS: &str = "Earlier content is hidden: it holds the signing key.";
+
+/// The real engine script, installed where the app's bridge looks for it, if jq and openssl are here to run it.
+fn with_engine(fx: &Fx) -> bool {
+    let have = |c: &str| std::process::Command::new("sh").args(["-c", &format!("command -v {c}")]).output().is_ok_and(|o| o.status.success());
+    if !(have("jq") && have("openssl")) {
+        return false;
+    }
+    let scripts = fx.dir.join("home/.claude/skills/vajra/scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/vajra-campaign.sh"), scripts.join("vajra-campaign.sh")).unwrap();
+    true
+}
+
+/// A stand-in engine whose `holds-key` exits with `code` after `body`.
+fn fake_engine(fx: &Fx, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let scripts = fx.dir.join("home/.claude/skills/vajra/scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    let sh = scripts.join("vajra-campaign.sh");
+    fs::write(&sh, format!("#!/bin/bash\ncat >/dev/null\n{body}\n")).unwrap();
+    fs::set_permissions(&sh, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn with_the_engine_check_the_base_text_is_sent_when_it_does_not_hold_the_key() {
+    let fx = Fx::new();
+    if !with_engine(&fx) {
+        return;
+    }
+    // A key exists (the engine compares against it); the base of src/lib.rs does not carry it.
+    fs::write(fx.dir.join("home/.claude/vajra").join(crate::vajra::allowlist::DENIED_NAME), "ab12cd34ef56ab12cd34ef56ab12cd34\n").unwrap();
+    fs::write(fx.repo().join("src/lib.rs"), "pub fn z() {}\n").unwrap();
+    let d = fx.app.files_diff(&fx.pid, None, "src/lib.rs").unwrap();
+    assert_eq!((d["base_hidden"].as_bool(), d["base_text"].as_str(), &d["notice"]), (Some(false), Some("pub fn a() {}\n"), &Value::Null), "{d}");
+    // Deleted: the old text comes back too.
+    fs::remove_file(fx.repo().join("src/lib.rs")).unwrap();
+    let g = fx.app.files_diff(&fx.pid, None, "src/lib.rs").unwrap();
+    assert_eq!((g["kind"].as_str(), g["base_text"].as_str()), (Some("deleted"), Some("pub fn a() {}\n")), "{g}");
+    // With no key file at all, nothing can hold it.
+    fs::remove_file(fx.dir.join("home/.claude/vajra").join(crate::vajra::allowlist::DENIED_NAME)).unwrap();
+    assert_eq!(fx.app.files_diff(&fx.pid, None, "src/lib.rs").unwrap()["base_hidden"], false);
+}
+
+#[test]
+fn with_the_engine_check_a_base_that_holds_the_key_is_never_sent() {
+    let fx = Fx::new();
+    if !with_engine(&fx) {
+        return;
+    }
+    key_in_base(&fx);
+    // Deleted, replaced by an innocent file, and the key spread over indented lines in another base.
+    fs::remove_file(fx.repo().join("notes.txt")).unwrap();
+    let d = fx.app.files_diff(&fx.pid, None, "notes.txt").unwrap();
+    assert!(!d.to_string().contains("CANARY"), "{d}");
+    assert_eq!((d["base_hidden"].as_bool(), &d["base_text"], d["notice"].as_str()), (Some(true), &Value::Null, Some(HOLDS)));
+    fs::write(fx.repo().join("notes.txt"), "hello\n").unwrap();
+    let r = fx.app.files_diff(&fx.pid, None, "notes.txt").unwrap();
+    assert!(!r.to_string().contains("CANARY"), "{r}");
+    assert_eq!((r["text"].as_str(), r["notice"].as_str()), (Some("hello\n"), Some(HOLDS)));
+    fs::write(fx.repo().join("spread.txt"), "DUMMY-KEY-\n  CANARY-ba5e\n  0001\n").unwrap();
+    git(&fx.repo(), &["add", "spread.txt"]);
+    git(&fx.repo(), &["commit", "-q", "-m", "s"]);
+    fs::write(fx.repo().join("spread.txt"), "gone\n").unwrap();
+    let s = fx.app.files_diff(&fx.pid, None, "spread.txt").unwrap();
+    assert!(!s.to_string().contains("CANARY"), "{s}");
+    assert_eq!(s["notice"].as_str(), Some(HOLDS));
+}
+
+#[test]
+fn any_answer_but_a_clean_no_keeps_the_base_hidden() {
+    let fx = Fx::new();
+    fs::write(fx.repo().join("src/lib.rs"), "pub fn z() {}\n").unwrap();
+    // An older engine (unknown command, usage exit 2), a crash, a hang past the timeout, a "no" with noise on stdout cut
+    // at the cap: each is not a clean answer.
+    for body in ["echo 'unknown command' >&2; exit 2", "exit 1", "kill -9 $$"] {
+        fake_engine(&fx, body);
+        let d = fx.app.files_diff(&fx.pid, None, "src/lib.rs").unwrap();
+        assert_eq!((d["base_hidden"].as_bool(), &d["base_text"], d["notice"].as_str()), (Some(true), &Value::Null, Some(UNCHECKED)), "{body}: {d}");
+        assert!(!d.to_string().contains("pub fn a"), "{body}: {d}");
+    }
+    fake_engine(&fx, "exit 3");
+    assert_eq!(fx.app.files_diff(&fx.pid, None, "src/lib.rs").unwrap()["notice"].as_str(), Some(HOLDS));
+    fake_engine(&fx, "head -c 1100000 /dev/zero; exit 0");
+    assert_eq!(fx.app.files_diff(&fx.pid, None, "src/lib.rs").unwrap()["base_hidden"], true);
+    // The stand-in saw the content on stdin and nothing else: no argument but the subcommand.
+    fake_engine(&fx, "[ \"$*\" = holds-key ] || exit 9; exit 0");
+    assert_eq!(fx.app.files_diff(&fx.pid, None, "src/lib.rs").unwrap()["base_text"].as_str(), Some("pub fn a() {}\n"));
+}
+
+#[test]
+fn the_held_content_is_never_in_a_logged_request() {
+    let r = crate::vajra::bridge::Request::HoldsKey { content: crate::vajra::bridge::Held::new(b"SECRET-BLOB") };
+    assert_eq!(format!("{r:?}"), "HoldsKey { content: <11 bytes> }");
+    let big = crate::vajra::bridge::Held::new(&vec![b'x'; crate::vajra::bridge::HOLDS_KEY_CAP + 1]);
+    assert!(fx_bridge().plan(&crate::vajra::bridge::Request::HoldsKey { content: big }).is_err());
+}
+
+fn fx_bridge() -> crate::vajra::bridge::Bridge {
+    crate::vajra::bridge::Bridge::new(std::env::temp_dir().join("vajra-no-scripts"))
 }
 
 #[test]
