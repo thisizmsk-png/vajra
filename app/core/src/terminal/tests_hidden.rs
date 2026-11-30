@@ -89,15 +89,15 @@ fn a_hidden_flood_is_paced_to_32_mib_a_second_by_default() {
 #[test]
 fn a_hidden_rate_of_zero_does_not_hold_a_hidden_pane() {
     let f = Fixture::new("hid-off");
-    // Held to the visible 256 KiB/s, 8 MB would take about 31 s; unheld it takes about 1 s idle and over 4 s on a loaded
-    // runner. The 12 s budget leaves room for the load while a real hold still fails by about 19 s.
-    let t = Terminals::with(Limits { max_rate: 256 << 10, hidden_rate: 0, ..Limits::default() }, f.env());
+    // Held to the visible 128 KiB/s, 8 MB would take about 61 s; unheld it takes about 1 s idle and up to 14.5 s on a
+    // badly overloaded machine. The 18 s budget leaves room for that while a real hold still fails by over 40 s.
+    let t = Terminals::with(Limits { max_rate: 128 << 10, hidden_rate: 0, ..Limits::default() }, f.env());
     let (info, out) = open_root(&t, &f);
     out.until("$", 5);
     t.set_visible(info.id, false, false).unwrap();
     let t0 = Instant::now();
     run_hidden(&t, &f, info.id, "head -c 8000000 /dev/zero | tr '\\0' x");
-    assert!(t0.elapsed() < Duration::from_secs(12), "8 MB took {:?}", t0.elapsed());
+    assert!(t0.elapsed() < Duration::from_secs(18), "8 MB took {:?}", t0.elapsed());
 }
 
 #[test]
