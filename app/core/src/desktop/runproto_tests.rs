@@ -143,7 +143,9 @@ impl Workers for FakeWorkers {
     }
     fn kill_run(&self, _: &str, reason: KillReason) {
         crate::lock(&self.kills).push(reason);
-        let live: Vec<String> = crate::lock(&self.tickets).iter().filter(|(_, (t, _, _))| t.state != State::Ended).map(|(k, _)| k.clone()).collect();
+        // As the real runtime: a kill only requests the end. A check's attempt thread (`.verify.`) ends it itself, after
+        // it has read and stored its usage, so the fake leaves those to the test.
+        let live: Vec<String> = crate::lock(&self.tickets).iter().filter(|(k, (t, _, _))| t.state != State::Ended && !k.contains(".verify.")).map(|(k, _)| k.clone()).collect();
         for id in live {
             self.end(&id, if reason == KillReason::Stopped { Outcome::Stopped } else { Outcome::Failed });
         }
@@ -1664,6 +1666,45 @@ fn each_workers_tokens_are_logged_and_add_up_to_the_runs_inside_the_signed_prefi
     let last = entries.iter().position(|e| matches!(e.kind, LogKind::RunReceipt { .. })).unwrap() as u64 + 1;
     let s = crate::desktop::runlog::signed("r1", &entries, &crate::desktop::runlog::anchors("r1", &progress_text(&rec)));
     assert!(s.verified() && s.signed_to >= last, "the run receipt (seq {last}) is inside the signed prefix {s:?}");
+}
+
+#[test]
+fn a_check_ticket_still_running_at_the_stop_is_waited_for_before_the_token_receipts() {
+    use crate::control::token_receipt::WorkerTokens as T;
+    let (r, _rec, log) = logged_with(Limits::default());
+    r.p.plan_tasks(plan1()).unwrap();
+    let t1 = r.dispatch("t1");
+    r.w.end(&t1, Outcome::Done);
+    // A verifier ticket is not a planned task: only `run_tickets` lists it. It is still running when the user stops the
+    // run, and its attempt thread stores its usage a moment later (the kill does not wait for that).
+    let (spec, seat) = r.w.spec(&t1);
+    let check = "r1.verify.r1".to_string();
+    {
+        let mut b = crate::lock(&r.w.tickets);
+        let mut t = b[&t1].0.clone();
+        t.id = check.clone();
+        t.state = State::Running;
+        t.tokens = None;
+        b.insert(check.clone(), (t, spec, seat));
+    }
+    let used = T { fresh: Some(7), cache_write: None, cache_read: Some(3), output: Some(2) };
+    let w = r.w.clone();
+    let c = check.clone();
+    let late = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        w.report_tokens(&c, used);
+        w.end(&c, Outcome::Stopped);
+    });
+    r.p.stop();
+    r.p.flush_record();
+    late.join().unwrap();
+    let entries = log.since(0, 500).0;
+    let got: Vec<(String, T)> = entries.iter().filter_map(|e| match &e.kind {
+        LogKind::WorkerReceipt { ticket, tokens, .. } => Some((ticket.clone(), *tokens)),
+        _ => None,
+    }).collect();
+    assert_eq!(got, vec![(check, used)], "the check's usage is in the log, not left out of the run total");
+    assert!(entries.iter().any(|e| matches!(&e.kind, LogKind::RunReceipt { workers: 1, tokens } if *tokens == used)));
 }
 
 #[test]

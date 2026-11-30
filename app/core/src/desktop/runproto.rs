@@ -897,11 +897,21 @@ impl RunProtocol {
         let _done = Done(self);
         let deadline = Instant::now() + wait;
         loop {
-            let open = {
+            let mut open = {
                 let mut st = self.lock();
                 self.record_sync(&mut st);
                 Self::unreported(&st)
             };
+            // A verifier or reviewer ticket is not a planned task, but its attempt thread still has to finish and store
+            // its usage before the receipts are written (#301 review): wait for every ticket of the run still running.
+            if self.0.log.is_some() {
+                let active = self.0.workers.run_tickets(&self.0.cfg.run).into_iter().filter(|t| !t.replayed && t.state != State::Ended).map(|t| t.id);
+                for id in active {
+                    if !open.contains(&id) {
+                        open.push(id);
+                    }
+                }
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             if open.is_empty() || left.is_zero() || (self.0.record.is_none() && self.0.log.is_none()) {
                 break;
