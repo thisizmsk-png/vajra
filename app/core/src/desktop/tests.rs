@@ -3680,6 +3680,10 @@ fn a_core_run_whose_lead_fails_to_launch_is_recorded_ended_not_left_for_the_cras
     let e = app.start_lead_run(&p, input, r[0].to_str().unwrap(), run).unwrap_err();
     assert_eq!(code(&e), "lead_failed", "{e}");
     assert!(runs.join(run).join("core.json").is_file(), "the start was recorded first");
+    // The production launch attaches the run's hash-chained log before the protocol is shared (#301 review): its
+    // per-worker and run token receipts are written there, and the UI reads them from it.
+    let first = app.run_log_since(run, 0, 10);
+    assert_eq!(first["entries"][0]["kind"], "run_started", "the launch attached the run log: {first}");
     let ended: Value = serde_json::from_slice(&fs::read(runs.join(run).join("ended.json")).expect("the failed start is closed")).unwrap();
     assert_eq!((ended["status"].as_str(), ended["reason"].as_str()), (Some("lead_lost"), Some(super::lead_start::START_FAILED)));
     let left = super::recover::reconcile(&t.0.join("data"), &crate::owned::Ledger::new(crate::owned::ledger_path(&t.0.join("data"))));
