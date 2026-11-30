@@ -36,6 +36,8 @@ export const SHORTCUTS: ReadonlyArray<{ label: string; keys: string[] }> = [
   { label: S.settings.keys.project, keys: ["⌘", "1"] },
   { label: S.settings.keys.column, keys: ["⌘", "B"] },
   { label: S.settings.keys.inspector, keys: ["⌘", "I"] },
+  { label: S.settings.keys.files, keys: ["⌘", "E"] },
+  { label: S.settings.keys.openFile, keys: ["⌘", "P"] },
   { label: S.settings.keys.settings, keys: ["⌘", ","] },
   { label: S.settings.keys.start, keys: ["⌘", "↵"] },
 ];

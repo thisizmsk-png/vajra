@@ -59,7 +59,6 @@ impl App {
 
     /// A core run's log: the one this app already holds, else opened from disk (resuming after its last good entry).
     /// Its notices go to the UI as `run_log`.
-    #[allow(dead_code)] // 6d2c's Start attaches it to a core run's protocol (`RunProtocol::with_log`)
     pub(super) fn run_log(&self, run_id: &str) -> Result<Arc<RunLog>, String> {
         let mut held = super::lock(&self.live_logs);
         held.retain(|_, w| w.strong_count() > 0);
