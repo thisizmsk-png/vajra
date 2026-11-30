@@ -602,9 +602,18 @@ impl App {
     // ---------------------------------------------------------------- start
 
     pub fn preflight(&self) -> Res {
+        use crate::providers::install::engine::manual::Source;
         let allow = self.allow()?;
-        let rows = preflight::run_with(&allow, &self.bridge, &preflight::path_dirs(), &self.engine_line().command);
+        let line = self.engine_line();
+        let rows = preflight::run_with(&allow, &self.bridge, &preflight::path_dirs(), &line.command);
         let mut out = preflight_json(&rows, self.projects_row());
+        // With no line to paste (walkthrough F2), a failed engine row says what to do instead, in plain words the
+        // screen picks by this code; an empty fix alone would leave the user stuck (review on #302).
+        if let (Source::Leftover | Source::Unavailable, Some(list)) = (line.source, out["rows"].as_array_mut()) {
+            for r in list.iter_mut().filter(|r| r["ok"] == false && r["fix"] == "" && ENGINE_ROWS.contains(&r["name"].as_str().unwrap_or(""))) {
+                r["fix_reason"] = json!(line.source.wire());
+            }
+        }
         if let (Some(row), Some(list)) = (self.workers.preflight_row(), out["rows"].as_array_mut()) {
             list.push(row);
             out["start_enabled"] = json!(false);
@@ -1209,14 +1218,19 @@ impl App {
         let mut l = crate::providers::setup::list_marked(&self.provider_probe(), engine, &marks);
         use crate::providers::install::engine::flow;
         l.engine = crate::providers::setup::engine_row(engine, flow::installing(&self.home), flow::interrupted(&self.data), &marks);
+        use crate::providers::install::engine::manual::Source;
         let line = self.engine_line();
         l.engine.command = line.command;
-        l.engine.reason = (line.leftover && !l.engine.installed).then_some("leftover_folder");
+        (l.engine.line, l.engine.reason) = match line.source {
+            Source::Bundled | Source::SkillsCopy => (Some(line.source.wire()), None),
+            Source::Leftover | Source::Unavailable => (None, (!l.engine.installed).then_some(line.source.wire())),
+        };
         serde_json::to_value(l).map_err(|e| fail("internal", e))
     }
 
     /// The Terminal line that installs the engine by hand (red team G2 M1): from the engine bundled in this app when
-    /// the build pinned it and nothing is at the skills folder yet, else the catalog's command.
+    /// the build pinned it and nothing is at the skills folder yet, the catalog's command when a copy with an installer
+    /// is already there, else no line (walkthrough F2).
     fn engine_line(&self) -> crate::providers::install::engine::manual::Line {
         let fallback = crate::providers::catalog::catalog().map_or_else(|_| preflight::INSTALL_CMD.to_string(), |c| c.engine_scripts.manual_command.clone());
         let resources = lock(&self.resources).clone();
@@ -3139,6 +3153,9 @@ mod state_tests;
 /// The preflight answer: the checks' rows, then a refused projects folder's row. A refused projects folder is shown
 /// (what, where, what to do) and holds up starting a run: every start reads the project store to find the run's project
 /// (FG-02c), so it would only be refused (#106 review).
+/// The preflight rows whose fix is the engine's Terminal line (`preflight::run_with`'s `install`).
+const ENGINE_ROWS: [&str; 3] = ["vajra doctor", "hooks registered", "workflow"];
+
 fn preflight_json(rows: &[preflight::Row], projects_row: Option<Value>) -> Value {
     let mut ok = preflight::start_enabled(rows);
     let mut out: Vec<Value> = rows.iter().map(|r| json!({"name": r.name, "ok": r.ok, "detail": r.detail, "fix": r.fix, "advisory": r.advisory, "checked": r.checked})).collect();

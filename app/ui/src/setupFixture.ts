@@ -15,7 +15,7 @@ const LIST = {
       commands: [{ tool: "brew", command: "brew install gemini-cli" }], docs_url: "https://github.com/google-gemini/gemini-cli" },
   ],
   // D7: the engine stands in as verified too, with an older copy installed, so its update sheet can be screenshot.
-  engine: { installed: true, command: "bash ~/.claude/skills/vajra/scripts/install.sh", state: "installed", one_click: true },
+  engine: { installed: true, command: "bash ~/.claude/skills/vajra/scripts/install.sh", state: "installed", one_click: true, line: "skills_copy" },
 };
 
 const ENGINE_HOME = "/Users/you";

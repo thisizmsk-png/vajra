@@ -105,9 +105,11 @@ describe("Shell B frame (FG-03)", () => {
     expect(tabs().getAllByRole("link").map((l) => l.textContent)).toEqual([
       expect.stringContaining("api"), expect.stringContaining("web"), expect.stringContaining(S.projects.unsorted),
     ]);
-    for (const old of [S.nav.home, S.nav.run, S.nav.crew, S.nav.chat, S.nav.history]) {
+    for (const old of [S.nav.home, S.nav.run, S.nav.crew, S.nav.chat]) {
       expect(screen.queryByRole("link", { name: old })).toBeNull();
     }
+    // History is a project view tab beside Inbox (walkthrough F7), never a global screen in the title bar.
+    expect(tabs().queryByRole("link", { name: S.nav.history })).toBeNull();
   });
 
   it("keeps urgent states visible on the tabs: needs-you count, stopped", async () => {
@@ -475,6 +477,16 @@ describe("Shell B frame (FG-03)", () => {
     expect(screen.getByText("review b")).toBeTruthy();
     REGISTRY.review = orig;
     err.mockRestore();
+  });
+});
+
+describe("History has a visible way in (walkthrough F7)", () => {
+  it("shows a History tab beside Inbox that opens the project's History, not only the palette", async () => {
+    boot(`#/p/${API}/orch`);
+    const tab = await screen.findByRole("link", { name: S.views.history });
+    expect(tab.getAttribute("href")).toBe(`#/p/${API}/history`);
+    fireEvent.click(tab);
+    await waitFor(() => expect(location.hash).toBe(`#/p/${API}/history`));
   });
 });
 

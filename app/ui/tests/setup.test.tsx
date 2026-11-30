@@ -23,7 +23,7 @@ const LIST = {
     { id: "gemini", name: "Gemini CLI", state: "unsupported", version: "0.68.0", path: "/opt/homebrew/bin/gemini", reason_code: null, commands: [], docs_url: "https://github.com/google-gemini/gemini-cli", can_sign_in: true },
     { id: "other", name: "Other CLI", state: "manual", version: null, path: null, reason_code: "source_not_verified", commands: cmds("other"), docs_url: "https://example.com/other", can_sign_in: false },
   ],
-  engine: { installed: false, command: "bash ~/.claude/skills/vajra/scripts/install.sh" },
+  engine: { installed: false, command: "bash ~/.claude/skills/vajra/scripts/install.sh", line: "skills_copy" },
 };
 
 afterEach(() => {
@@ -283,19 +283,28 @@ describe("engine row", () => {
     expect(r.getByText(C.engineState.broken)).toBeTruthy();
     expect(r.getByText(C.engineBroken)).toBeTruthy();
     expect(r.getByText(LIST.engine.command)).toBeTruthy();
-    const odd = parseSetupList({ ...LIST, engine: { installed: true, command: "x", state: "magic", one_click: true } });
-    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null });
+    const odd = parseSetupList({ ...LIST, engine: { installed: true, command: "x", state: "magic", one_click: true, line: "skills_copy" } });
+    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy" });
   });
 
-  it("says to remove a leftover folder, keeps only the known reason, and fits the bundled line", async () => {
-    panel({ ...LIST, engine: { ...LIST.engine, state: "missing", one_click: false, reason: "leftover_folder" } });
+  it("says to remove a leftover folder with no line, keeps only the known reason, and fits the bundled line", async () => {
+    panel({ ...LIST, engine: { installed: false, command: "", state: "missing", one_click: false, reason: "leftover_folder", line: null } });
     const r = await rowOf(C.engine);
     expect(r.getByText(C.engineLeftover)).toBeTruthy();
-    expect(r.getByText(LIST.engine.command)).toBeTruthy();
+    expect(r.queryByText(C.engineHint)).toBeNull();
     const read = (engine: object) => { const p = parseSetupList({ ...LIST, engine: { ...LIST.engine, ...engine } }); return p.ok ? p.value.engine : null; };
     expect(read({ reason: "something_else" })?.reason).toBeNull();
     expect(read({ reason: "leftover_folder", installed: true, state: "installed" })?.reason).toBeNull();
     expect(read({ command: "x".repeat(1025) })).toBeNull();
+    expect(read({ line: undefined })).toMatchObject({ command: "", line: null });
+  });
+
+  it("with no checked engine copy in the app, says so plainly and shows no line (walkthrough F2)", async () => {
+    panel({ ...LIST, engine: { installed: false, command: "", state: "missing", one_click: false, reason: "no_bundled_engine", line: null } });
+    const r = await rowOf(C.engine);
+    expect(r.getByText(C.engineNoBundle)).toBeTruthy();
+    expect(r.queryByText(C.engineHint)).toBeNull();
+    expect(r.queryByText(/scripts\/install\.sh/)).toBeNull();
   });
 
   it("reads the longest engine line the core can send (Codex P2 on #283)", () => {

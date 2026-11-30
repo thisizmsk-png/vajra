@@ -1,4 +1,5 @@
-// The main area's header: the project's views (Director-General, Board, Review) and one tab per worker you opened.
+// The main area's header: the project's views (Director-General, Board, Review, Inbox, History, Files) and one tab per worker
+// you opened.
 // They are links with aria-current, not an ARIA tablist: each one changes the route, and Back works.
 import { Icon, ariaShortcut } from "../../components/ui/base";
 import { S } from "../../strings";
@@ -38,6 +39,8 @@ export function ViewTabs({ route, project, review, workers, waiting = "", onClos
     { id: "board", label: S.views.board, href: toHash("board", {}, project) },
     { id: "review", label: S.views.review, href: toHash("review", review, project) },
     { id: "inbox", label: waiting ? `${S.views.inbox} ${waiting}` : S.views.inbox, href: toHash("inbox", {}, project) },
+    // Past runs: a visible way in, not only the ⌘K palette (walkthrough F7).
+    { id: "history", label: S.views.history, href: toHash("history", {}, project) },
     { id: "files", label: S.views.files, href: toHash("files", {}, project) },
   ];
   return (

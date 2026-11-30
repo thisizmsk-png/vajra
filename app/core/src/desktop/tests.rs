@@ -5791,22 +5791,38 @@ fn the_terminal_line_installs_from_the_bundled_engine_on_a_clean_mac() {
     app.set_resources(res.clone());
     let fallback = crate::providers::catalog::catalog().unwrap().engine_scripts.manual_command.clone();
     let want = manual::line(&t.home(), Some(&res), &Pin::built(), &fallback).command;
-    if Pin::built().tree_ok {
-        assert!(want.starts_with("echo '") && want.contains("shasum -a 256 -c") && want.contains(&res.join("engine/engine.tgz").display().to_string()), "{want}");
-    } else {
-        assert_eq!(want, fallback, "an unpinned build (stale manifest on a feature branch) keeps the catalog line");
-    }
     let l = app.setup_list().unwrap();
     assert_eq!(l["engine"]["command"], want.as_str(), "{l}");
-    assert_eq!(l["engine"]["reason"], Value::Null, "{l}");
+    if Pin::built().tree_ok {
+        assert!(want.starts_with("echo '") && want.contains("shasum -a 256 -c") && want.contains(&res.join("engine/engine.tgz").display().to_string()), "{want}");
+        assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&json!("bundled"), &Value::Null), "{l}");
+    } else {
+        // Walkthrough F2: an unpinned build (the engine pack differs from its manifest) shows no line, never the
+        // catalog's, which names a skills-folder copy a clean Mac doesn't have.
+        assert_eq!(want, "", "{want}");
+        assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&Value::Null, &json!("no_bundled_engine")), "{l}");
+    }
     let pre = app.preflight().unwrap();
     let workflow = pre["rows"].as_array().unwrap().iter().find(|r| r["name"] == "workflow").unwrap();
     assert_eq!(workflow["fix"], want.as_str(), "{workflow}");
-    // bhishma on #283: a folder left at the skills folder with no installer gets the catalog line and a plain reason.
+    // Review on #302: with no line, the failed row still says what to do, by a code the screen words.
+    let reason = if want.is_empty() { json!("no_bundled_engine") } else { Value::Null };
+    assert_eq!(workflow.get("fix_reason").cloned().unwrap_or(Value::Null), reason, "{workflow}");
+    // bhishma on #283: a folder left at the skills folder with no installer gets no line (it could only fail) and a
+    // plain reason.
     fs::create_dir_all(t.home().join(".claude/skills/vajra/workflows")).unwrap();
     let l = app.setup_list().unwrap();
+    assert_eq!(l["engine"]["command"], "", "{l}");
+    assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&Value::Null, &json!("leftover_folder")), "{l}");
+    let pre = app.preflight().unwrap();
+    let workflow = pre["rows"].as_array().unwrap().iter().find(|r| r["name"] == "workflow").unwrap();
+    assert_eq!((&workflow["fix"], &workflow["fix_reason"]), (&json!(""), &json!("leftover_folder")), "{workflow}");
+    // A copy with its own installer: the catalog's line runs it.
+    fs::create_dir_all(t.home().join(".claude/skills/vajra/scripts")).unwrap();
+    fs::write(t.home().join(".claude/skills/vajra/scripts/install.sh"), "#!/bin/bash\n").unwrap();
+    let l = app.setup_list().unwrap();
     assert_eq!(l["engine"]["command"], fallback.as_str(), "{l}");
-    assert_eq!(l["engine"]["reason"], "leftover_folder", "{l}");
+    assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&json!("skills_copy"), &Value::Null), "{l}");
 }
 
 // ---------------------------------------------------------------- ADR 16.6 at startup
