@@ -374,6 +374,10 @@ printf '%s' "$KEY" | TMPDIR="$HKT" C holds-key >/dev/null 2>&1
 : > "$HOME/.claude/vajra/.holds-key.stale1"; touch -t 202001010000 "$HOME/.claude/vajra/.holds-key.stale1"
 printf 'x' | C holds-key >/dev/null 2>&1
 [ ! -e "$HOME/.claude/vajra/.holds-key.stale1" ]; check "holds-key: an old copy from a killed run is swept" $?
+# A copy cut short (here a 4 KiB file-size limit standing in for a full disk) with the key past the cut is exit 1, not 0.
+{ head -c 8192 /dev/zero | tr '\0' 'a'; printf '%s' "$KEY"; } | (trap '' XFSZ; ulimit -f 8; C holds-key >/dev/null 2>&1); rc=$?
+[ "$rc" -eq 1 ]; check "holds-key: a copy that cannot be written in full is exit 1" $?
+[ -z "$(ls -A "$HOME/.claude/vajra" | grep '^\.holds-key\.')" ]; check "holds-key: no copy left after a failed write" $?
 
 # --- the active pointer is per repo: two concurrent runs in different repos never see each other's campaign ---
 if command -v git >/dev/null 2>&1; then

@@ -627,8 +627,11 @@ cmd_holds_key() {
   tmp="$(umask 077; mktemp "$VAJRA_DIR/.holds-key.XXXXXX")" || die "cannot create a temp file"
   HK_TMP="$tmp"
   trap 'rm -f "${HK_TMP:-}"' EXIT
-  head -c $((HOLDS_KEY_CAP + 1)) > "$tmp"
-  size="$(wc -c < "$tmp" | tr -d ' ')"
+  # A copy cut short (a full disk or quota after mktemp) could leave the key out of what is scanned: any failure to
+  # write it, or to measure it, is "could not check" (exit 1), never a "no".
+  head -c $((HOLDS_KEY_CAP + 1)) > "$tmp" || die "holds-key: cannot copy the input"
+  size="$(wc -c < "$tmp")" || die "holds-key: cannot copy the input"
+  size="${size//[[:space:]]/}"
   [ "$size" -le "$HOLDS_KEY_CAP" ] || { echo "holds-key: input over $HOLDS_KEY_CAP bytes" >&2; exit 2; }
   # As it is, and with all whitespace taken out (a key broken over lines or spaced out still counts).
   LC_ALL=C grep -a -q -i -F -f <(printf '%s\n' "$KEY") "$tmp"; rc=$?
