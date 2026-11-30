@@ -66,6 +66,9 @@ struct Session {
     workers: Vec<WorkerInfo>,
     /// The newest lines of the run's own Run lead transcript, already redacted by discovery (redacted again on read).
     lead_lines: Vec<String>,
+    /// The app cannot read this run's Run lead thread: it runs on a provider whose session file the app does not tail
+    /// (Codex writes its own rollout, not the app-made session id). Inspect then says so instead of an empty thread.
+    lead_unreadable: bool,
     /// The project the run belongs to (ADR-15 2.3), set by the app at launch. Its Director-General sees this session.
     project: Option<String>,
     /// The app launched this session's Run lead on the Claude route, with the relay framing (bhishma steer verdict M6,

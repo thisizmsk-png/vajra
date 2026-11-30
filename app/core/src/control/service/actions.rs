@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// What inspect_run_lead says for a run whose Run lead thread the app cannot read.
+pub(super) const LEAD_THREAD_UNAVAILABLE: &str =
+    "this run's Run lead runs on Codex; the app does not read its thread, so no lines are shown";
+
 impl Service {
     // ------------------------------------------------------------ read actions
 
@@ -68,11 +72,16 @@ impl Service {
         let red = self.redactor();
         let skip = s.lead_lines.len().saturating_sub(lines as usize);
         let tail: Vec<Value> = s.lead_lines[skip..].iter().map(|l| untrusted(&red.clean(l))).collect();
-        let out = json!({
+        let mut out = json!({
             "run_id": s.run_id, "session_id": s.id, "role": "run_lead",
             "workers": s.workers.len(), "live_workers": s.workers.iter().filter(|w| !w.finished()).count(),
             "lines": tail,
         });
+        // Never an empty thread that looks like a quiet Run lead: one the app cannot read says so.
+        if s.lead_unreadable {
+            out["thread"] = json!("unavailable");
+            out["detail"] = json!(LEAD_THREAD_UNAVAILABLE);
+        }
         let sid = s.id.clone();
         let mut a = self.new_action(Kind::Inspect, actor, None, now)?;
         a.session_id = sid;

@@ -892,6 +892,40 @@ fn the_core_refreshes_workers_and_transcripts_without_a_crew_view() {
     app.sup.kill(&stream).unwrap();
 }
 
+/// #300 review: a run started on Codex has no Claude session file under the app-made id. Its Run lead thread is
+/// reported unavailable: the crew tree names no stream (the pane says so instead of waiting), inspect_run_lead says
+/// `thread: unavailable` with no lines, and nothing is tailed, even when a file sits at the Claude path.
+#[test]
+fn a_codex_runs_run_lead_thread_is_reported_unavailable_not_empty() {
+    let t = Tmp::new();
+    let app = t.app();
+    let sid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let cwd = t.0.join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    let (_, first) = seed_worker(&t, &cwd, sid);
+    let lead = t.home().join(".claude/projects").join(project_slug(&cwd)).join(format!("{sid}.jsonl"));
+    fs::write(&lead, format!("{}\n", first.replace("Run these Bash commands", "LEAD-MARKER run these Bash commands"))).unwrap();
+    app.record_run_provider("20261105-1230", Engine::Codex).unwrap();
+    let stream = format!("run-{sid}");
+    app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: cwd.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: cwd.clone(), nonces: Redactor::default() });
+    lock(&app.control).start_session(sid, "20261105-1230").unwrap();
+    app.refresh_workers();
+    let i = lock(&app.control).inspect_run_lead(Actor::Lead, "20261105-1230", 50).unwrap();
+    assert_eq!(i["thread"], "unavailable", "{i}");
+    assert!(i["lines"].as_array().unwrap().is_empty() && !i.to_string().contains("LEAD-MARKER"), "{i}");
+    assert!(app.bus.tail(&format!("rl-{sid}"), 0, MAX_PAGE).lines.is_empty());
+    let tree = app.crew("c", "20261105-1230").unwrap();
+    assert!(tree.get("lead_stream").is_none(), "{tree}");
+    // The same run recorded on Claude is read as before.
+    app.record_run_provider("20261105-1230", Engine::Claude).unwrap();
+    app.refresh_workers();
+    let i = lock(&app.control).inspect_run_lead(Actor::Lead, "20261105-1230", 50).unwrap();
+    assert!(i.get("thread").is_none() && i.to_string().contains("LEAD-MARKER"), "{i}");
+    assert_eq!(app.crew("c", "20261105-1230").unwrap()["lead_stream"], format!("rl-{sid}"));
+    app.sup.kill(&stream).unwrap();
+}
+
 #[test]
 fn the_core_tails_a_runs_own_run_lead_redacted_and_apart_from_its_workers() {
     // Part 2: the Director-General reads each run's Run lead. Its transcript (the main session's, beside `subagents`)

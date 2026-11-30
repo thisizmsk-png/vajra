@@ -1706,7 +1706,10 @@ impl App {
         }
         let mut out = node_json(&node, &|id| self.worker_diffs.get(id));
         // The run's own Run lead transcript, tailed like a worker's: the root (the Run lead's node) names its stream.
+        // A run on another provider has no Claude session file to tail: no stream is named, so the pane says the thread
+        // is not available instead of waiting on a stream that never fills (#300 review).
         if let Some((_, r)) = &run
+            && self.run_lead_readable(r)
             && self.pump_run_lead(r).is_ok()
         {
             out["lead_stream"] = json!(run_lead_stream(&r.session_id));
@@ -1776,10 +1779,19 @@ impl App {
         };
         let waiting = self.waiting(&entry).is_some_and(|w| !w.plans.is_empty());
         lock(&self.control).set_plan_waiting(&run.session_id, waiting);
-        if self.pump_run_lead(run).is_ok() {
+        if !self.run_lead_readable(run) {
+            lock(&self.control).set_run_lead_unreadable(&run.session_id);
+        } else if self.pump_run_lead(run).is_ok() {
             let recent = self.bus.recent(&run_lead_stream(&run.session_id), INSPECT_BYTES);
             lock(&self.control).set_run_lead(&run.session_id, recent.iter().map(|l| l.text.to_string()).collect());
         }
+    }
+
+    /// Whether the app can read this run's Run lead thread: only a Claude run's, whose session file is named by the
+    /// app-made session id. The guarded provider record decides (as for `resume_targets`); a run with no record (one
+    /// from an older build) ran on Claude. A Codex run writes its own rollout, which this tail never reads.
+    fn run_lead_readable(&self, run: &Run) -> bool {
+        self.read_run_provider(&run.run_id).unwrap_or(Engine::Claude) == Engine::Claude
     }
 
     /// Tail the run's own Run lead transcript (the main session's, beside its `subagents` folder) into its stream, new

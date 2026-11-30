@@ -26,6 +26,7 @@ impl Service {
             nonce: n,
             workers: Vec::new(),
             lead_lines: Vec::new(),
+            lead_unreadable: false,
             project: None,
             steerable: false,
             plan_waiting: false,
@@ -199,6 +200,15 @@ impl Service {
     pub fn set_run_lead(&mut self, session_id: &str, lines: Vec<String>) {
         if let Some(s) = self.sessions.get_mut(session_id) {
             s.lead_lines = lines;
+            s.lead_unreadable = false;
+        }
+    }
+
+    /// This session's Run lead thread cannot be read by the app (a Codex run): inspect reports it unavailable.
+    pub fn set_run_lead_unreadable(&mut self, session_id: &str) {
+        if let Some(s) = self.sessions.get_mut(session_id) {
+            s.lead_lines.clear();
+            s.lead_unreadable = true;
         }
     }
 
