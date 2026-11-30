@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 
-use vajra_desktop::adapter::{adapter_for, Billing, Engine, StopKind};
+use vajra_desktop::adapter::{adapter_for, Billing, Engine, StopKind, CODEX_PROFILE_ONLY};
 use vajra_desktop::sessions::argv::RunInput;
 
 fn input(ask: &str) -> RunInput {
@@ -38,20 +38,14 @@ fn claude_run_argv_is_the_vajra_launch_and_never_bare() {
     assert!(!a.iter().any(|s| s == "--bare"));
 }
 
+/// bhishma #174 L2: the stock Codex adapter builds no argv. A Codex session starts only from a profile builder, under a
+/// Vajra permission profile, so its run and resume argv are refused for every input.
 #[test]
-fn codex_run_argv_keeps_the_ask_one_positional_after_double_dash() {
-    for ask in ["exec rm -rf /", "--dangerously-bypass-approvals-and-sandbox", "login"] {
-        let a = adapter_for(Engine::Codex).run_argv(&input(ask), NONCE).unwrap();
-        assert_eq!(a, vec!["codex".to_string(), "--".into(), ask.into()], "{ask}");
+fn the_codex_adapter_refuses_to_build_an_unprofiled_argv() {
+    for ask in ["do it, a test ask", "exec rm -rf /", "--dangerously-bypass-approvals-and-sandbox", "login"] {
+        assert_eq!(adapter_for(Engine::Codex).run_argv(&input(ask), NONCE), Err(CODEX_PROFILE_ONLY), "{ask}");
     }
-    assert!(adapter_for(Engine::Codex).run_argv(&input("  "), NONCE).is_err());
-    assert!(adapter_for(Engine::Codex).run_argv(&input(&"x".repeat(40 * 1024)), NONCE).is_err());
-}
-
-#[test]
-fn codex_run_argv_never_carries_the_nonce() {
-    let a = adapter_for(Engine::Codex).run_argv(&input("do it"), NONCE).unwrap();
-    assert!(!a.iter().any(|s| s.contains(NONCE)));
+    assert_eq!(adapter_for(Engine::Codex).resume_argv(UUID, "20261105-1230", "c", NONCE), Err(CODEX_PROFILE_ONLY));
 }
 
 #[test]
@@ -61,10 +55,8 @@ fn resume_argv_takes_only_a_uuid() {
     let c = adapter_for(Engine::Claude).resume_argv(UUID, "20261105-1230", "deliver-20261105-1230", NONCE).unwrap();
     assert_eq!(&c[..3], ["claude", "--resume", UUID]);
     assert!(c[3].starts_with("/vajra-deliver ") && c[3].contains(NONCE), "{c:?}");
-    assert_eq!(adapter_for(Engine::Codex).resume_argv(UUID, "20261105-1230", "c", NONCE).unwrap(), ["codex", "resume", UUID]);
     for bad in ["", "--last", "../x", "1b4e28ba-2fa1-41d2-883f-0016d3cca42Z", "1b4e28ba2fa141d2883f0016d3cca427"] {
         assert!(adapter_for(Engine::Claude).resume_argv(bad, "20261105-1230", "c", NONCE).is_err(), "{bad}");
-        assert!(adapter_for(Engine::Codex).resume_argv(bad, "20261105-1230", "c", NONCE).is_err(), "{bad}");
     }
 }
 

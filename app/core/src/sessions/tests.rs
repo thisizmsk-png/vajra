@@ -404,7 +404,14 @@ fn sessions_gateway_launch_env_is_allowlist_plus_codex_home_and_stdin_is_null() 
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let home = dir.join("home-for-codex");
-    let mut argv = crate::sessions::argv::build_gateway_argv("do it", "deepseek/deepseek-v4-flash", Some("low")).unwrap();
+    // The gateway worker's real argv (`codex_worker_argv`): the raw base argv has no profile and the Codex gate refuses it.
+    use crate::adapter::profiles::{codex_worker_argv, RoleKind, WorkerLaunch};
+    let deny = [dir.join("denied")];
+    let wl = WorkerLaunch {
+        kind: RoleKind::Worker, prompt: "do it", model: Some("deepseek/deepseek-v4-flash"), effort: Some("low"), network: false,
+        ticket_tmp: &dir, worktree: &dir, deny: &deny, profile: "vajra-0123456789abcdef",
+    };
+    let mut argv = codex_worker_argv(&wl).unwrap();
     assert_eq!(argv[4], "codex");
     argv[4] = fake.display().to_string();
     let mut s = spec(&["true"], &dir);

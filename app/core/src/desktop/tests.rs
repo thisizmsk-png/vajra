@@ -6179,6 +6179,25 @@ fn a_codex_lead_whose_profile_shows_runs_on() {
     app.sup.kill(&stream).unwrap();
 }
 
+/// bhishma #174 L2: the read-back is what proves the deny. A first turn that shows the profile otherwise in force, but
+/// with no deny entry at all for the Vajra state folder (the one holding the signing key), ends the Lead. (A `read`
+/// entry for it is `a_codex_lead_with_a_readable_vajra_dir_is_ended`.)
+#[test]
+fn a_codex_lead_whose_deny_is_missing_is_ended() {
+    let t = Tmp::new();
+    let (app, stream, c) = codex_lead(&t);
+    // The Vajra state folder, first in the deny list (`vajra_deny_dirs`).
+    let state = &c.want.deny[0];
+    assert!(state.ends_with(".claude/vajra"), "{state:?}");
+    let denied = format!(r#"{{"path":{{"type":"path","path":"{}"}},"access":"deny"}},"#, state.display());
+    let entries = lead_entries(&c);
+    assert!(entries.contains(&denied), "{entries}");
+    lead_rollout(&t, &c, "open", LEAD_SANDBOX, &entries.replace(&denied, ""));
+    app.check_codex_leads();
+    assert!(lead_ended(&app, &stream), "the Lead is ended");
+    assert!(!lock(&app.lead_checks).contains_key(&stream));
+}
+
 /// Wait up to 20 s for the Lead on `stream` to end; true if it did.
 fn lead_ended(app: &App, stream: &str) -> bool {
     let t0 = std::time::Instant::now();

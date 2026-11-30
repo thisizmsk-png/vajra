@@ -400,17 +400,6 @@ fn gateway_argv_refuses_bad_inputs() {
 }
 
 #[test]
-fn only_a_codex_gateway_or_key_account_gets_the_gateway_argv() {
-    use crate::adapter::{gateway_run_argv, Account, Engine, Route};
-    let acct = |engine, route| Account { id: "openrouter".into(), engine, route };
-    for ok in [Route::Gateway, Route::ApiKey] {
-        assert!(gateway_run_argv(&acct(Engine::Codex, ok), "x", "m", None).is_ok());
-    }
-    assert!(gateway_run_argv(&Account::login(Engine::Codex), "x", "m", None).is_err());
-    assert!(gateway_run_argv(&acct(Engine::Claude, Route::Gateway), "x", "m", None).is_err());
-}
-
-#[test]
 fn a_run_start_refuses_an_ask_below_the_workflows_minimum() {
     for short in ["Yes", "do it", "  fix a bug  ", "123456789"] {
         let mut i = input();
