@@ -28,6 +28,9 @@ const RUN_LOG = ([
   ["lead", "question", { id: "q-t4", text: "Should the 429 body name the limit and the reset time?" }],
   ["lead", "lead_turn", { turns: 6, tokens: 48210 }],
   ["core", "receipt", { scope: "task:t1", model: "claude-opus-5-5", tokens: { fresh: 21400, cache_write: 6100, cache_read: 88300, output: 4900, side: 2 }, usd_micros: 1_840_000, weight: null }],
+  ["core", "worker_receipt", { task: "t1", ticket: "k1", tokens: { fresh: 21400, cache_write: 6100, cache_read: 88300, output: 4900 } }],
+  ["core", "worker_receipt", { task: "t7", ticket: "k4", tokens: { fresh: 9800, cache_write: null, cache_read: 31200, output: 2100 } }],
+  ["core", "run_receipt", { workers: 2, tokens: { fresh: 31200, cache_write: 6100, cache_read: 119500, output: 7000 } }],
   ["core", "anchored", { seq: 13, hash: "9a7f" }],
 ] as const).map(([source, kind, body], i) => ({
   v: 1, seq: i + 1, prev: `h${i}`, at_ms: Date.UTC(2026, 10, 6, 21, 40, 12) + i * 47_000, source, kind, body, hash: `h${i + 1}`,
@@ -92,7 +95,7 @@ const crew = n("lead", "lead", "Lead", "in_progress", [
     n("task:t5", "task", "t5 Check AC-1 to AC-5", "ready", [agent("verifier", "Verifier", "vidura", "ready", [], onGrok)]),
     n("task:t6", "task", "t6 Document the limits", "done", [agent("docs", "Docs writer", "nakula", "done", [], onRouter)]),
     // Workers the core runs itself (ADR-16 16.7): a Claude task worker it can steer, and a check it never steers.
-    n("task:t7", "task", "t7 Cache the bucket state", "in_progress", [n(`core:${RUN}.t7.r1`, "round", "round 1", "in_progress", [], { role: "Backend", provider: onClaude, diff: coreDiff, controls: coreOn })]),
+    n("task:t7", "task", "t7 Cache the bucket state", "in_progress", [n(`core:${RUN}.t7.r1`, "round", "round 1", "in_progress", [], { role: "Backend", provider: onClaude, diff: coreDiff, controls: coreOn, tokens: { fresh: 9800, cache_write: null, cache_read: 31200, output: 2100 } })]),
     n(`verification:${RUN}`, "verification", "Verification", "in_progress", [n(`core:${RUN}.verify.r1`, "worker", "Verify", "in_progress", [], { role: "Verifier", provider: onClaude, controls: coreCheck })]),
   ]),
 ]);

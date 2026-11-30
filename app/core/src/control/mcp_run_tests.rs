@@ -6,11 +6,14 @@ use std::io::Cursor;
 use std::sync::Condvar;
 use std::time::{Duration, Instant};
 
-/// Sleeps `ms` from the args, then echoes the tool; `hold` keeps calls parked until released.
+/// Sleeps `ms` from the args, then echoes the tool; `hold` keeps calls parked until released. `peak` is the most calls
+/// that were inside `call` at once.
 #[derive(Default)]
 struct Slow {
     hold: Mutex<bool>,
     released: Condvar,
+    now: AtomicUsize,
+    peak: AtomicUsize,
 }
 
 impl RunForward for Slow {
@@ -18,10 +21,12 @@ impl RunForward for Slow {
         if tool == "cancel_worker" {
             return Err(json!({"error": "not_ready", "reason": "no"}));
         }
+        self.peak.fetch_max(self.now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
         let ms = args.get("ms").and_then(Value::as_u64).unwrap_or(0);
         std::thread::sleep(Duration::from_millis(ms));
         let g = crate::lock(&self.hold);
         drop(self.released.wait_while(g, |h| *h).unwrap());
+        self.now.fetch_sub(1, Ordering::SeqCst);
         Ok(json!({"tool": tool}))
     }
 }
@@ -52,11 +57,29 @@ fn call(id: u64, name: &str, args: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}})
 }
 
+/// Serves `input`, then waits for one reply per input line.
 fn run(input: &[Value], fwd: Arc<dyn RunForward>) -> Vec<Value> {
+    run_until(input, fwd, input.len())
+}
+
+/// Serves `input`, then waits for `want` replies. `serve_run` waits only `EOF_GRACE` for calls in flight, so on a
+/// slow machine a reply can still be on its way when it returns. The output is read under the writer's lock: the
+/// server writes each reply whole under that lock, so a reply caught half-written here is a real torn line.
+fn run_until(input: &[Value], fwd: Arc<dyn RunForward>, want: usize) -> Vec<Value> {
     let out = Out::default();
     let w: Arc<Mutex<dyn Write + Send>> = Arc::new(Mutex::new(out.clone()));
-    serve_run(Cursor::new(lines(input)), w, fwd).unwrap();
-    let text = String::from_utf8(crate::lock(&out.0).clone()).unwrap();
+    serve_run(Cursor::new(lines(input)), w.clone(), fwd).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let text = loop {
+        let text = {
+            let _writer = w.lock().unwrap_or_else(|e| e.into_inner());
+            String::from_utf8(crate::lock(&out.0).clone()).unwrap()
+        };
+        if text.matches('\n').count() >= want || Instant::now() > deadline {
+            break text;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     text.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("a torn line {l:?}: {e}"))).collect()
 }
 
@@ -75,10 +98,11 @@ fn tools_list_returns_exactly_the_vajra_run_tools() {
 
 #[test]
 fn calls_run_side_by_side_and_every_reply_is_one_whole_line() {
-    let started = Instant::now();
+    // Overlap is measured, not timed: a starved CI runner can take seconds to schedule six threads.
+    let slow = Arc::new(Slow::default());
     let input: Vec<Value> = (1..=6).map(|i| call(i, "await_any", json!({"ms": 600}))).collect();
-    let r = run(&input, Arc::new(Slow::default()));
-    assert!(started.elapsed() < Duration::from_millis(2000), "six 600 ms calls ran concurrently: {:?}", started.elapsed());
+    let r = run(&input, slow.clone());
+    assert!(slow.peak.load(Ordering::SeqCst) > 1, "six 600 ms calls ran side by side");
     for i in 1..=6 {
         assert_eq!(by_id(&r, i)["result"]["structuredContent"]["tool"], "await_any");
     }
@@ -153,7 +177,7 @@ fn at_end_of_input_the_server_waits_only_briefly_for_calls_in_flight() {
     let slow = Arc::new(Slow::default());
     *crate::lock(&slow.hold) = true;
     let started = Instant::now();
-    let _ = run(&[call(1, "await_any", json!({}))], slow.clone());
+    let _ = run_until(&[call(1, "await_any", json!({}))], slow.clone(), 0);
     assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
     *crate::lock(&slow.hold) = false;
     slow.released.notify_all();

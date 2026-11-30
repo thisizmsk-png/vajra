@@ -9,7 +9,7 @@
 // launcher.
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode, UIEvent } from "react";
-import { Badge, Button, Icon, StatusDot } from "../../../components/ui/base";
+import { Badge, Button, Card, Icon, StatusDot, Text } from "../../../components/ui/base";
 import { S } from "../../../strings";
 import type { StatusKey } from "../../../strings";
 import { errorText } from "../../ipc";
@@ -292,6 +292,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
         <div className="v-dgv__col" ref={col}>
           {embedded && <p className="v-subagents__lede">{S.dg.leadIs}</p>}
           {embedded?.intro}
+          {!embedded && ctx.setup && <SetupStep href={launch} />}
           {agents && <SubAgentList agents={agents} />}
           <div role="log" aria-label={S.dg.transcript} aria-live="polite" className="v-dgv__log">
             {shown.length === 0 && !showEcho && st && (
@@ -336,6 +337,20 @@ export function SubAgentCard({ agent, verb, text, onOpen, href }: { agent: SubAg
   return onOpen
     ? <button type="button" className="v-subagent" onClick={onOpen}>{body}</button>
     : <a className="v-subagent" href={href}>{body}</a>;
+}
+
+/** Before the first run: the setup checklist is one step beside the chat, never a screen in place of it. It links to
+ *  the checklist; the Director-General does not start anything (only Start run does, from there). */
+function SetupStep({ href }: { href: string }) {
+  return (
+    <Card className="v-dgv__setup">
+      <section aria-label={S.dg.setup.title}>
+        <Text as="h2" variant="label">{S.dg.setup.title}</Text>
+        <Text variant="body-sm" muted>{S.dg.setup.body}</Text>
+        <a className="v-dgv__link v-dgv__setup-go" href={href}>{S.dg.setup.open}</a>
+      </section>
+    </Card>
+  );
 }
 
 /** Every worker of the run as a card that opens its chat. */

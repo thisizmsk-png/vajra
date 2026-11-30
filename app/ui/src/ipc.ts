@@ -87,7 +87,8 @@ function termStream(cmd: string, args: Record<string, unknown>, onMsg: (m: TermM
 // ---- response shapes (the JSON the core returns) --------------------------------------------------------------------
 /** `action`: a one-click fix the core offers (today only `install_dev_tools`), with its label and what to do after. */
 /** `checked: false` is a check that could not be made (shown as "Not run", never as a pass); `advisory` rows do not stop Start. */
-export type PreflightRow = { name: string; ok: boolean; detail: string; fix: string; advisory?: boolean; checked?: boolean; action?: "install_dev_tools"; action_label?: string; action_note?: string };
+/** `fix_reason`: why an engine row has no command to paste (walkthrough F2); the screen says what to do instead. */
+export type PreflightRow = { name: string; ok: boolean; detail: string; fix: string; fix_reason?: string; advisory?: boolean; checked?: boolean; action?: "install_dev_tools"; action_label?: string; action_note?: string };
 export type Preflight = { rows: PreflightRow[]; start_enabled: boolean };
 export type Campaign = {
   slug: string; goal?: string; status?: string; created?: string; updated?: string; passing?: number; total?: number; error?: string;
@@ -99,7 +100,7 @@ export type ReportIntegrity = "ok" | "no_report" | "integrity_failed" | "not_tex
 export type Report = { slug: string; integrity: ReportIntegrity; text?: string };
 export type Verified = { slug: string; ok: boolean; restore?: string | null };
 export type RunHandle = { stream: string; session_id: string; run_id: string; campaign: string };
-export type CrewNodeDto = { id: string; kind: string; title: string; engine_id: string | null; role?: string | null; /** The provider this worker ran on (from the launch receipt's `effective`); parse with `parseWorkerProvider`. */ provider?: unknown; /** The worker's change set; parse with `parseWorkerDiff`. */ diff?: unknown; /** A `core:` worker's Message, Redirect and Stop as its harness allows them; parse with `parseCoreControls`. */ controls?: unknown; status: string; overlays: unknown[]; children: CrewNodeDto[]; /** On the root only: the stream the run's own Run lead transcript is tailed into, when the app knows its session. */ lead_stream?: string };
+export type CrewNodeDto = { id: string; kind: string; title: string; engine_id: string | null; role?: string | null; /** The provider this worker ran on (from the launch receipt's `effective`); parse with `parseWorkerProvider`. */ provider?: unknown; /** The worker's change set; parse with `parseWorkerDiff`. */ diff?: unknown; /** A `core:` worker's Message, Redirect and Stop as its harness allows them; parse with `parseCoreControls`. */ controls?: unknown; /** A core worker's token use as its CLI reported it; parse with `parseTokens`. */ tokens?: unknown; status: string; overlays: unknown[]; children: CrewNodeDto[]; /** On the root only: the stream the run's own Run lead transcript is tailed into, when the app knows its session. */ lead_stream?: string };
 /** What `term_open`, `term_attach` and `term_list` say about a user terminal. `alive` is false once the shell has ended. */
 export type TermInfo = { id: number; cwd: string; root: string; rows: number; cols: number; alive: boolean; /** Set only for a CLI's own sign-in (ADR-17). */ sign_in?: { id: string; name: string } };
 /** `lifecycle`: what keeps running after the window closes, after a quit and after an archive (the core computes it). */
