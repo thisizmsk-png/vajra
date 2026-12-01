@@ -111,6 +111,10 @@ struct LeadCheck {
 
 /// How long a plain Codex Lead may run before its first turn is read back. It may wait on the user first (Codex asks
 /// whether to trust a new folder), so this is generous; past it, a Lead whose session file never showed is ended.
+/// Test seam run mid read-back pass (see `App::lead_scan_hook`).
+#[cfg(test)]
+type LeadScanHook = Box<dyn Fn(&App) + Send>;
+
 pub const LEAD_PROOF_WAIT: Duration = Duration::from_secs(10 * 60);
 
 /// #241 L2: with no sessions folder in the Codex home at all, the Lead's session file is landing somewhere the core
@@ -327,10 +331,16 @@ pub struct App {
     run_workers: Mutex<HashMap<String, u32>>,
     /// Each running plain Codex Lead whose first turn isn't read back yet, by stream (bhishma MUST, S12).
     lead_checks: Mutex<HashMap<String, LeadCheck>>,
-    /// The marker of every plain Codex Lead this app launched, by stream, kept while its stream runs (also after its own
-    /// read-back is decided): a project runs many runs at once (ADR-15 D5a), and one Lead's session file in the project
-    /// must not read as an unmarked session to another Lead's read-back.
-    lead_markers: Mutex<HashMap<String, PathBuf>>,
+    /// The marker of every plain Codex Lead this app launched, with its stream once known: a project runs many runs at
+    /// once (ADR-15 D5a), and one Lead's session file in the project must not read as an unmarked session to another
+    /// Lead's read-back. A marker is published here before its Lead is spawned (stream `None` until the launch returns),
+    /// and a read-back takes its sibling markers only after its scan, so a sibling's file is never seen without its
+    /// marker (PR 326 review).
+    lead_markers: Mutex<HashMap<PathBuf, Option<String>>>,
+    /// Test seam: runs inside `check_codex_leads` after the pending checks are read and before the session files are
+    /// scanned, so a test can launch a sibling Lead in that window.
+    #[cfg(test)]
+    lead_scan_hook: Mutex<Option<LeadScanHook>>,
     /// Each core run's record, by run id: live until its protocol finalizes, so it is never listed as an orphan
     /// between tickets (6h).
     live_records: Mutex<HashMap<String, std::sync::Weak<record::CoreRecord>>>,
@@ -523,6 +533,8 @@ impl App {
             run_workers: Mutex::new(HashMap::new()),
             lead_checks: Mutex::new(HashMap::new()),
             lead_markers: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            lead_scan_hook: Mutex::new(None),
             live_records: Mutex::new(HashMap::new()),
             live_logs: Mutex::new(HashMap::new()),
             log_anchors: Default::default(),
@@ -952,21 +964,24 @@ impl App {
         // project. A Lead that ended keeps its marker while any read-back is still pending (PR 326 review): a pending
         // Lead's window can still list the ended sibling's session file, and without its marker that file would read as
         // unmarked and end a healthy Lead. Once no check is pending, ended Leads drop out and excuse no file.
-        let markers: Vec<(String, PathBuf)> = {
-            let mut m = lock(&self.lead_markers);
-            if pending.is_empty() {
-                m.retain(|s, _| self.sup.is_running(s).unwrap_or(false));
-            }
-            m.iter().map(|(s, p)| (s.clone(), p.clone())).collect()
-        };
+        // A marker whose launch is still in flight (no stream yet) is never pruned.
+        if pending.is_empty() {
+            lock(&self.lead_markers).retain(|_, s| s.as_deref().is_none_or(|s| self.sup.is_running(s).unwrap_or(false)));
+        }
+        #[cfg(test)]
+        if let Some(h) = lock(&self.lead_scan_hook).take() {
+            h(self);
+        }
         for (stream, c) in pending {
-            let siblings: Vec<PathBuf> = markers.iter().filter(|(s, _)| *s != stream).map(|(_, p)| p.clone()).collect();
             if !self.sup.is_running(&stream).unwrap_or(false) {
                 lock(&self.lead_checks).remove(&stream);
                 continue;
             }
             use crate::providers::effective::{LEAD_FILES_CAP, lead_rollouts};
             let found = lead_rollouts(&c.codex_home, c.since);
+            // Siblings are read after the scan (PR 326 review): a Lead's marker is published before it is spawned, so
+            // any sibling session file the scan saw already has its marker here, even one launched mid-pass.
+            let siblings: Vec<PathBuf> = lock(&self.lead_markers).keys().filter(|p| **p != c.marker).cloned().collect();
             let waited = |d: Duration| c.since.elapsed().is_ok_and(|e| e >= d);
             let verdict = if found.created > LEAD_FILES_CAP {
                 // #241 re-check L1: fail closed. A Lead launch has no reason to see this many new Codex sessions in its
@@ -1604,14 +1619,26 @@ impl App {
                 let a = profiles::codex_run_lead_argv(&codex, &input.ask, &profile, &deny, &project, &tmp).map_err(invalid_input)?;
                 // The pty supervisor passes no CODEX_HOME (`sessions::ENV_ALLOW`), so the Lead's Codex writes under ~/.codex.
                 let want = profiles::CodexWant { cwd: project, ticket_tmp: tmp, network: false, deny };
+                // Published before the spawn (PR 326 review): a sibling's read-back that sees this Lead's file sees
+                // its marker too.
+                lock(&self.lead_markers).insert(marker.clone(), None);
                 *check.borrow_mut() = Some(LeadCheck { want, marker, codex_home: self.home.join(".codex"), since: std::time::SystemTime::now(), after_applied: None });
                 Ok(a)
             }
-        }, false, workers)?;
-        if let (Some(c), Some(stream)) = (check.into_inner(), r["stream"].as_str()) {
-            lock(&self.lead_markers).insert(stream.to_string(), c.marker.clone());
-            lock(&self.lead_checks).insert(stream.to_string(), c);
+        }, false, workers);
+        let c = check.into_inner();
+        let stream = r.as_ref().ok().and_then(|r| r["stream"].as_str().map(str::to_string));
+        if let Some(c) = c {
+            match stream {
+                Some(stream) => {
+                    lock(&self.lead_markers).insert(c.marker.clone(), Some(stream.clone()));
+                    lock(&self.lead_checks).insert(stream, c);
+                }
+                // The launch failed: no Lead runs under this marker.
+                None => { lock(&self.lead_markers).remove(&c.marker); }
+            }
         }
+        let r = r?;
         self.note("run_started", &[]);
         Ok(r)
     }

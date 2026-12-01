@@ -6568,8 +6568,44 @@ fn a_stopped_sibling_codex_lead_never_ends_a_pending_one() {
     assert!(!lock(&app.lead_checks).contains_key(&a));
     // No check is pending now, so the ended sibling's marker drops out and excuses nothing more.
     app.check_codex_leads();
-    assert!(!lock(&app.lead_markers).contains_key(&b));
+    assert!(!lock(&app.lead_markers).contains_key(&cb.marker));
     app.sup.kill(&a).unwrap();
+}
+
+/// PR 326 review (codex): a sibling Lead launched while A's read-back pass is between reading its pending checks and
+/// scanning the session files. B's marker is published before B is spawned and the siblings are read after the scan,
+/// so B's file (already written when A's scan runs) is excused and A runs on.
+#[test]
+fn a_codex_lead_launched_during_a_read_back_pass_never_ends_the_pending_one() {
+    let t = Tmp::outside_temp();
+    let (app, a, ca) = codex_lead(&t);
+    let b: Arc<Mutex<Option<(String, LeadCheck)>>> = Arc::new(Mutex::new(None));
+    let (b2, t2) = (b.clone(), t.0.clone());
+    let home = t.home();
+    *lock(&app.lead_scan_hook) = Some(Box::new(move |app: &App| {
+        // Mid-pass: the pending checks are read; B starts now, and its first turn lands before A's scan.
+        let input = RunInput { ask: "a second test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some("codex".into()) };
+        let r = app.start_run(input, &t2.join("repo").to_string_lossy()).unwrap();
+        let s = r["stream"].as_str().unwrap().to_string();
+        let cb = lock(&app.lead_checks).get(&s).cloned().unwrap();
+        let day = home.join(".codex/sessions/2026/11/13");
+        fs::create_dir_all(&day).unwrap();
+        let cwd = cb.want.cwd.display();
+        let text = format!(
+            "{{\"type\":\"session_meta\",\"payload\":{{\"cwd\":\"{cwd}\",\"originator\":\"codex-tui\"}}}}\n{{\"type\":\"turn_context\",\"payload\":{{\"cwd\":\"{cwd}\",\"approval_policy\":\"never\",\"sandbox_policy\":{LEAD_SANDBOX},\"file_system_sandbox_policy\":{}}}}}\n",
+            lead_entries(&cb)
+        );
+        fs::write(day.join("rollout-2026-11-13T16-38-01-mid.jsonl"), text).unwrap();
+        *lock(&b2) = Some((s, cb));
+    }));
+    app.check_codex_leads();
+    let (bs, cb) = lock(&b).take().expect("the sibling launched mid-pass");
+    assert_ne!(ca.marker, cb.marker);
+    assert!(app.sup.is_running(&a).unwrap(), "a sibling launched mid-pass never ends a healthy Lead");
+    assert!(lock(&app.lead_checks).contains_key(&a), "A still waits for its own first turn");
+    for s in [&a, &bs] {
+        app.sup.kill(s).unwrap();
+    }
 }
 
 /// #241 re-check L2: after Applied, an unmarked first turn in the project that shows up on a re-check pass ends the Lead
