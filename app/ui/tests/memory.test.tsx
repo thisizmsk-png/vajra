@@ -150,6 +150,17 @@ describe("Memory inbox", () => {
     await waitFor(() => expect(ipc.calls.filter((c) => c.cmd === "memory_inbox")).toHaveLength(2));
   });
 
+  it("reads again when you come back to the window, so a command you ran shows its result", async () => {
+    let n = 0;
+    const ipc = fakeIpc({ memory_inbox: () => (n++ === 0 ? inbox([item()]) : inbox([])) });
+    setTransport(ipc.transport);
+    render(<CurrentProject.Provider value={{ project, campaigns: [], focus: null, runId: null }}><Memory /></CurrentProject.Provider>);
+    await screen.findByRole("listbox");
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    expect(await screen.findByText(M.empty)).toBeTruthy();
+    expect(ipc.calls.filter((c) => c.cmd === "memory_inbox")).toHaveLength(2);
+  });
+
   it("offers no Forget where the core gives no command for it", async () => {
     show(inbox([item({ commands: { approve: "a", approve_always: null, reject: "r", forget: null } })]));
     await screen.findByRole("button", { name: M.approve });

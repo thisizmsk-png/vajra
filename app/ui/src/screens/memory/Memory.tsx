@@ -43,6 +43,17 @@ export function Memory() {
     api.memoryInbox(root).then((data) => setLoad({ state: "ok", data }), (e) => setLoad({ state: "error", text: errorText(e) }));
   }, [root]);
   useEffect(reload, [reload]);
+  // The owner runs the command in their terminal, then comes back: reading again on return shows the result. A quiet
+  // reload (no skeleton) so the list doesn't flash; an open sheet stays as it is.
+  useEffect(() => {
+    if (!root) return;
+    const back = () => {
+      if (document.visibilityState === "hidden") return;
+      api.memoryInbox(root).then((data) => setLoad({ state: "ok", data }), () => undefined);
+    };
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
+  }, [root]);
 
   const items = load.state === "ok" ? load.data.items : [];
   const keyOf = (i: MemoryItem) => `${i.source}:${i.id}`;
