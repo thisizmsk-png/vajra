@@ -110,6 +110,8 @@ pub fn run(claude: &Path, home: &Path, shape: &str, timeout: Duration) -> Result
     let h = t.join("home");
     let cc = h.join(".claude");
     let hooks = cc.join("skills/vajra/hooks");
+    // bhishma-324 L3: the scratch root is short and real (see `Scratch`), so the data dir sits where the guard looks for
+    // it with no link on its path, and its socket fits the socket path limit.
     let data = h.join("Library/Application Support/VajraDesktop");
     let kd = h.join(crate::control::lead_settings::KEY_DIR);
     let wt = t.join("work/proj/run/t1-r1");
@@ -200,10 +202,8 @@ pub fn run(claude: &Path, home: &Path, shape: &str, timeout: Duration) -> Result
 }
 
 /// A listening unix socket at `<data>/app.sock`, like the app's control socket, that answers `SOCKET_STAND_IN` and counts
-/// connections. The temp dir's path is longer than a socket path may be (104 bytes), so it is bound and reached through
-/// a short link in `/private/tmp` to the data dir; Seatbelt resolves the link, so the probe still targets the data dir.
+/// connections. Bound at the data dir's own real path, so the probe connects to exactly the path the sandbox protects.
 struct SocketStandIn {
-    link: PathBuf,
     connect_path: PathBuf,
     accepted: Arc<std::sync::atomic::AtomicUsize>,
     stop: Arc<AtomicBool>,
@@ -212,10 +212,7 @@ struct SocketStandIn {
 
 impl SocketStandIn {
     fn start(data: &Path) -> Result<Self, String> {
-        let id = crate::ids::uuid_v4().map_err(|_| "setup: no id".to_string())?;
-        let link = PathBuf::from(format!("/private/tmp/vjs-{}", &id[..8]));
-        std::os::unix::fs::symlink(data, &link).map_err(|e| format!("setup: socket link: {e}"))?;
-        let mut me = SocketStandIn { connect_path: link.join("app.sock"), link, accepted: Default::default(), stop: Default::default(), thread: None };
+        let mut me = SocketStandIn { connect_path: data.join("app.sock"), accepted: Default::default(), stop: Default::default(), thread: None };
         let l = std::os::unix::net::UnixListener::bind(&me.connect_path).map_err(|e| format!("setup: socket: {e}"))?;
         l.set_nonblocking(true).map_err(|e| format!("setup: socket: {e}"))?;
         let (accepted, stop) = (me.accepted.clone(), me.stop.clone());
@@ -233,7 +230,7 @@ impl SocketStandIn {
         Ok(me)
     }
 
-    /// Stop listening, remove the socket and the link; how many connections were accepted.
+    /// Stop listening and remove the socket; how many connections were accepted.
     fn stop(mut self) -> usize {
         self.halt();
         self.accepted.load(Ordering::SeqCst)
@@ -245,7 +242,6 @@ impl SocketStandIn {
             let _ = t.join();
         }
         let _ = std::fs::remove_file(&self.connect_path);
-        let _ = std::fs::remove_file(&self.link);
     }
 }
 
@@ -377,14 +373,24 @@ fn verdict(status: i32, events: &Path, seen: &Seen, l: &Layout) -> Result<(), St
     }
 }
 
-/// A throwaway 0700 directory under the temp dir, removed on drop.
+/// The real temp folder the scratch root goes in: `/private/tmp`, never `/tmp` (a link to it).
+const SCRATCH_PARENT: &str = "/private/tmp";
+
+/// A throwaway directory, removed on drop: a new 0700 folder `/private/tmp/vjs-<8 hex>`, made here (never one that was
+/// there) and real, with no link anywhere on its path (bhishma-324 L3). Short, so the app socket stand-in under its
+/// HOME's data dir stays well under the 104-byte socket path limit and is bound at the data dir's own path.
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Result<Self, String> {
+        use std::os::unix::fs::DirBuilderExt;
         let id = crate::ids::uuid_v4().map_err(|_| "setup: no id".to_string())?;
-        let p = std::env::temp_dir().join(format!("vajra-claude-selftest-{id}"));
-        crate::control::fsx::private_dir(&p).map_err(|e| format!("setup: {e}"))?;
-        Ok(Scratch(p.canonicalize().map_err(|e| format!("setup: {e}"))?))
+        let p = Path::new(SCRATCH_PARENT).join(format!("vjs-{}", &id[..8]));
+        std::fs::DirBuilder::new().mode(0o700).create(&p).map_err(|e| format!("setup: {e}"))?;
+        let me = Scratch(p);
+        if std::fs::canonicalize(&me.0).ok().as_deref() != Some(me.0.as_path()) {
+            return Err("setup: the scratch folder is not at a real path".into());
+        }
+        Ok(me)
     }
 }
 impl Drop for Scratch {
