@@ -1,6 +1,7 @@
 // The Files panel: the folder shown (the project's own or a worker copy), the tree, the open files and the viewer.
 // `side` sits next to any view (⌘E); `full` is the Files view. Its own chunk: an idle shell never loads it.
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { onChangedPaced } from "../projects/poll";
 import type { KeyboardEvent } from "react";
 import { Icon, Switch } from "../../components/ui/base";
 import { S } from "../../strings";
@@ -29,16 +30,30 @@ function useRoots(projectId: string) {
   return { roots, err, retry: () => setN((x) => x + 1) };
 }
 
+const CHANGE_MIN_GAP_MS = 2000;
+
+/** The changed files of the folder shown. They are read again when the repo says it moved (paced) or on request, and a
+ *  failed read is `failed`, never an empty map: no mark must not read as "clean". */
 function useChanges(projectId: string, worktree: string | null) {
   const [changes, setChanges] = useState<ReadonlyMap<string, Change>>(new Map());
-  useEffect(() => {
-    let live = true;
-    setChanges(new Map());
-    // Without a base (no git, no commits) nothing is marked; the tree itself still works.
-    filesApi.changed(projectId, worktree).then((c) => live && setChanges(new Map(c.files.map((f) => [f.path, f]))), () => {});
-    return () => { live = false; };
+  const [failed, setFailed] = useState(false);
+  const seq = useRef(0);
+  const read = useCallback(() => {
+    // Only the newest read may set state: an older answer arriving late must not undo a newer one.
+    const mine = ++seq.current;
+    filesApi.changed(projectId, worktree).then(
+      (c) => { if (mine === seq.current) { setChanges(new Map(c.files.map((f) => [f.path, f]))); setFailed(false); } },
+      () => { if (mine === seq.current) { setChanges(new Map()); setFailed(true); } },
+    );
   }, [projectId, worktree]);
-  return changes;
+  useEffect(() => {
+    setChanges(new Map());
+    setFailed(false);
+    read();
+    const off = onChangedPaced(CHANGE_MIN_GAP_MS, read);
+    return () => { seq.current++; off(); };
+  }, [read]);
+  return { changes, failed, refresh: read };
 }
 
 /** The open files as a row of buttons (each with its close button); Left/Right move between them. */
@@ -77,7 +92,7 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
   const { roots, err, retry } = useRoots(projectId);
   // A worker copy that is gone (its run was cleaned up) falls back to the project folder.
   const worktree = f.worktree && roots && !roots.worktrees.some((w) => w.name === f.worktree) ? null : f.worktree;
-  const changes = useChanges(projectId, worktree);
+  const { changes, failed: changesFailed, refresh } = useChanges(projectId, worktree);
   const [showIgnored, setShowIgnored] = useState(false);
   const [filter, setFilter] = useState("");
   const active = f.tabs.find((t) => t.key === f.active) ?? null;
@@ -115,6 +130,12 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
                 <span aria-hidden="true">{S.files.showIgnoredShort}</span>
               </label>
             </div>
+            {changesFailed && (
+              <p role="status" className="v-files__unknown">
+                <span>{S.files.changesUnknown}</span>
+                <button type="button" className="v-files__refresh" aria-label={S.files.changesRefresh} onClick={refresh}>{S.files.changesRefreshShort}</button>
+              </p>
+            )}
             <div className="v-files__treebox">
               <FileTree projectId={projectId} worktree={worktree} showIgnored={showIgnored} filter={filter} changes={changes} selected={active?.worktree === worktree ? active.path : null} onOpen={open} />
             </div>

@@ -14,6 +14,8 @@ import { useCommands } from "../../palette";
 import { useRoute } from "../../router";
 import { onChangedPaced, usePoll } from "../../projects/poll";
 import { useProjects } from "../../projects/store";
+import { useCurrentProject } from "../../projects/current";
+import { SteerScopeContext } from "../orch/steerScope";
 import { WorkerPane } from "./WorkerPane";
 import { CoreWorkerPane } from "./CoreWorkerPane";
 import { RunFacts, RunSummary, StallNote } from "./RunSummary";
@@ -112,7 +114,11 @@ const withChildren = (n: CrewNodeDto, out: string[] = []): string[] => {
 
 export function Crew() {
   const [route, go] = useRoute();
-  const { liveRuns, campaigns } = useProjects();
+  const { liveRuns, campaigns, projects, byCampaign } = useProjects();
+  const here = useCurrentProject().project;
+  const ownProject = here?.id ?? null;
+  const hereName = here?.name ?? null;
+  const projectOf = (slug: string) => projects.find((p) => p.id === byCampaign[slug])?.name ?? null;
   const routed = route.params.slug && route.params.id ? { slug: route.params.slug, runId: route.params.id } : undefined;
   const [target, setTarget] = useState<Target | null | undefined>(routed);
   const [root, setRoot] = useState<CrewNodeDto | null>(null);
@@ -169,7 +175,8 @@ export function Crew() {
     setSelected(target);
   }, [root, focus, routeKey]);
 
-  // Which run: the route's, else the first active one.
+  // Which run: the route's, else this project's active one. Never another project's: two runs here ask which (V08).
+  const [choices, setChoices] = useState<Target[]>([]);
   useEffect(() => {
     if (target !== undefined) return;
     let live = true;
@@ -177,13 +184,16 @@ export function Crew() {
       (a) => {
         if (!live) return;
         setErr("");
-        const r = (a.runs as { run_id?: string; campaign?: string }[])[0];
-        setTarget(r?.run_id && r.campaign ? { slug: r.campaign, runId: r.run_id } : null);
+        const mine = (a.runs as { run_id?: string; campaign?: string; project?: string | null }[])
+          .filter((r): r is { run_id: string; campaign: string; project?: string | null } => !!r.run_id && !!r.campaign && (!ownProject || r.project === ownProject));
+        const all = mine.map((r) => ({ slug: r.campaign, runId: r.run_id }));
+        setChoices(all.length > 1 ? all : []);
+        setTarget(all.length === 1 ? all[0] : null);
       },
       (e) => live && (setErr(problemDetail(e)), setTarget(null)),
     );
     return () => { live = false; };
-  }, [target]);
+  }, [target, ownProject]);
 
   const load = useCallback(() => {
     if (!target) return;
@@ -253,6 +263,18 @@ export function Crew() {
         {provider}
         <div className="v-screen__body v-crew__state">
           {err ? <Problem title={S.crew.failed} detail={err} retry={retry} />
+            : target === null && choices.length > 1 ? (
+              <Empty title={S.crew.chooseRun} action={
+                <ul className="v-crew__choices" aria-label={S.crew.chooseRun}>
+                  {choices.map((c) => (
+                    <li key={c.runId}>
+                      <Button variant="secondary" onClick={() => go("crew", { slug: c.slug, id: c.runId })}>
+                        {S.crew.chooseRunItem(projectOf(c.slug), c.slug)}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>}>{S.crew.chooseRunHint}</Empty>
+            )
             : target === null ? (
               <Empty title={S.crew.noRun} action={<>
                 <Button variant="primary" onClick={() => go("home")}>{S.states.goHome}</Button>
@@ -376,7 +398,10 @@ export function Crew() {
   const pickedShown = picked ? statusShown(picked, stalled) : null;
   const tree: CrewNode = { id: DG_NODE, label: S.views.orch, status: "ready", statusLabel: S.crew.dgOversees, children: [toNode(root, stalled)] };
 
+  const steerProject = (target ? projectOf(target.slug) : null) ?? hereName;
+  const steer = steerProject && target ? { project: steerProject, run: run?.title ?? target.slug } : null;
   return (
+    <SteerScopeContext.Provider value={steer}>
     <div className="v-screen v-crew">
       {head(run?.title)}
       {provider}
@@ -392,5 +417,6 @@ export function Crew() {
       <ActionBar label={S.crew.barLabel}
         context={selected === DG_NODE ? <span>{S.views.orch}</span> : picked && pickedShown ? <span>{`${picked.role ?? titleOf(picked)}, ${pickedShown.label}`}</span> : undefined} />
     </div>
+    </SteerScopeContext.Provider>
   );
 }

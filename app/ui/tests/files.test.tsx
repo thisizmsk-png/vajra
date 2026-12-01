@@ -11,6 +11,7 @@ import { formatSize, prettyJson, summarize } from "../src/files/manifest";
 import { closeTab, filesState, openFileAt, resetFiles, setFilesPanel, tabKey } from "../src/files/open";
 import { MAX_SHOWN, rank } from "../src/files/QuickOpen";
 import { FilesFor } from "../src/files/host";
+import { FilesPanel } from "../src/files/FilesPanel";
 import type { Change, Entry } from "../src/files/api";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
@@ -428,3 +429,40 @@ describe("the content policy stays strict", () => {
 });
 
 void act;
+
+describe("the change marks follow the repo and never read failure as clean (V12)", () => {
+  const roots = { project_id: "p1", name: "app", root: "/src/app", worktrees: [] };
+  const list = { path: "", entries: [e("a.ts")], truncated: false, skipped: 0 };
+  const panel = (changed: unknown) => {
+    const ipc = fakeIpc({ files_roots: roots, files_list: list, files_changed: changed });
+    setTransport(ipc.transport);
+    render(<FilesPanel projectId="p1" layout="full" />);
+    return ipc;
+  };
+  const marked = () => screen.queryAllByText(S.files.changedInside).length + document.querySelectorAll("[aria-description]").length;
+
+  it("rereads the marks when the repo signals a change, paced", async () => {
+    let n = 0;
+    const ipc = panel(() => ({ base: "abc", files: n++ ? [{ path: "a.ts", status: "M", from: null }] : [], truncated: false }));
+    await screen.findByRole("tree", { name: S.files.tree });
+    await waitFor(() => expect(ipc.calls.filter((c) => c.cmd === "files_changed")).toHaveLength(1));
+    expect(marked()).toBe(0);
+    act(() => ipc.emit("changed", {}));
+    await waitFor(() => expect(ipc.calls.filter((c) => c.cmd === "files_changed")).toHaveLength(2));
+    await waitFor(() => expect(marked()).toBeGreaterThan(0));
+    // A burst inside the gap is one read, not one per event.
+    act(() => { ipc.emit("changed", {}); ipc.emit("changed", {}); ipc.emit("changed", {}); });
+    expect(ipc.calls.filter((c) => c.cmd === "files_changed").length).toBeLessThanOrEqual(3);
+  });
+
+  it("says the marks are unknown when git status fails, and a refresh recovers", async () => {
+    let fail = true;
+    const ipc = panel(() => { if (fail) throw { error: "git_failed", detail: "boom" }; return { base: "abc", files: [{ path: "a.ts", status: "M", from: null }], truncated: false }; });
+    expect(await screen.findByText(S.files.changesUnknown)).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: S.files.changesRefresh }));
+    await waitFor(() => expect(screen.queryByText(S.files.changesUnknown)).toBeNull());
+    await waitFor(() => expect(marked()).toBeGreaterThan(0));
+    expect(ipc.calls.filter((c) => c.cmd === "files_changed")).toHaveLength(2);
+  });
+});
