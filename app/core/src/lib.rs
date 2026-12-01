@@ -16,6 +16,7 @@ pub mod paths;
 pub mod preferences;
 pub mod procid;
 pub mod procsweep;
+pub mod quit_gate;
 
 pub mod bus;
 pub mod diagnostics;
