@@ -2889,11 +2889,17 @@ impl App {
         Ok(json!({"stream": stream, "take_over": on}))
     }
 
-    /// The repository roots a terminal may open in: the run directories of the runs this app started or resumed in this
-    /// process (the in-memory map, never `runs.jsonl`, which a worker can write). Each root's own `.claude/worktrees/*`
-    /// folders are allowed too (see `terminal::policy::place`). ADR-15 replaces this with the project records.
+    /// The repository roots a terminal may open in: the roots of the projects the owner registered (the app's own
+    /// project store, written only by the project commands the window calls; never `runs.jsonl` or any other index a
+    /// worker can write), and the run directories of the runs this app started or resumed in this process (the
+    /// in-memory map). An archived project is put away and opens nothing. Each root's own `.claude/worktrees/*` folders
+    /// are allowed too (see `terminal::policy::place`), which is where this app records every worker worktree. A store
+    /// that cannot be read adds nothing: the run roots still stand.
     pub fn terminal_roots(&self) -> Vec<PathBuf> {
         let mut roots: Vec<PathBuf> = lock(&self.runs).values().map(|r| r.cwd.clone()).collect();
+        if let Ok(l) = self.projects.list(false) {
+            roots.extend(l.projects.iter().map(|p| PathBuf::from(&p.root)));
+        }
         roots.sort();
         roots.dedup();
         roots

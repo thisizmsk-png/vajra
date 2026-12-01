@@ -16,7 +16,7 @@ Everything here except `src/` and the script is generated. Edit a drawing in `sr
 | Output | Read by |
 |---|---|
 | `icon.icns`, `icon.png`, `32x32.png`, `128x128.png`, `128x128@2x.png` | `bundle.icon` in `tauri.conf.json` |
-| `menubar/markTemplate-*.png` | Nothing yet. The app has no menu-bar item; these are ready for when it gets one. |
+| `menubar/markTemplate-*.png` | The menu bar item's mark. `markTemplate-16@2x.png` is compiled into the app (`main.rs`, `build_tray`); the other sizes are spare. |
 
 The menu-bar marks are template images: black with alpha only. Load them as a template so macOS
 colours them for light and dark menu bars.
