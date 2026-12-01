@@ -483,8 +483,11 @@ vajra-156 J7 Memory inbox (US-7.1).
 |---|---|---|
 | Memory | view tab, after History | new view |
 | What runs propose to learn, in this project and others. Nothing here shapes a run until you approve it. | Memory, under the bar | the inbox lists every project's pending records (PR 320 review) |
-| Another project / From another project. Approving it here still applies it to that project, not this one. | detail, Projects row and a note | a record in another project's store is never called "This project" |
-| Proposals; Newest {n} of {total} | list panel title and count | the count is the bare total when all are shown |
+| Another project / Another project: {name} / From another project. Approving it here still applies it to that project, not this one. | detail, Projects row and a note; list row in Other projects | a record in another project's store is never called "This project"; named only when it is a registered project (PR 320 review) |
+| Show proposals for (hidden legend); This project and global; Other projects ({n}) | Memory, view switch under the intro, and the list panel title | only shown when another project has proposals; this project with global is the default (PR 320 review) |
+| Nothing proposed for this project / Proposals from other projects are under Other projects. | Memory, empty for this project while others have proposals | |
+| Newest {n} of {total} | list panel count | per view; the bare total when all are shown. "Proposals" as the panel title is gone, the view name replaces it |
+| Before you answer y, check that the text the terminal prints is this proposal. | sheet, under the run-it line | bhishma L1 on #320 |
 | Open a project to see its memory / Memory belongs to a project's folder. Pick a project in the sidebar. | Memory, no project | |
 | Nothing proposed / Lessons from fix rounds, decisions and route suggestions appear here for you to approve. | Memory, empty | |
 | Could not read the proposals. / The knowledge ledger could not be read, so its proposals are missing. / Atman's proposals could not be read, so routes are missing. | Memory, failures | |

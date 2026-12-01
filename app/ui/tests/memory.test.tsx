@@ -29,7 +29,7 @@ const project = { schema: "vajra.project/1", id: "p_1", name: "proj", rev: 1, ro
 function item(over: Partial<MemoryItem> = {}): MemoryItem {
   const id = over.id ?? "kb-000001";
   return {
-    source: "kb", id, store: "7983064f57bae28f", own_store: true, type: "lesson", title: `title ${id}`, body: "body text", paths: ["src/a.rs"],
+    source: "kb", id, store: "7983064f57bae28f", own_store: true, scope: "here", store_name: null, type: "lesson", title: `title ${id}`, body: "body text", paths: ["src/a.rs"],
     requested_applies: "on_topic", requested_wide: [], since: "2026-12-01T09:00:00Z",
     trigger: { session: "11111111-2222-3333-4444-555555555555", fix_round: null },
     commands: { approve: `${KB} approve ${id}`, approve_always: null, reject: `${KB} reject ${id}`, forget: `cd '${ROOT}' && ${KB} forget ${id}` },
@@ -44,7 +44,11 @@ function show(data: MemoryInbox | Error, folder: Project | null = project) {
   return ipc;
 }
 
-const inbox = (items: MemoryItem[], total = items.length, problems: MemoryInbox["problems"] = []): MemoryInbox => ({ items, total, problems });
+// The core's shape: this project with global, then other projects, each with its own count (`total` covers ours).
+const inbox = (items: MemoryItem[], total = items.length, problems: MemoryInbox["problems"] = []): MemoryInbox => {
+  const others = items.filter((i) => i.scope === "other").length;
+  return { items, total, counts: { ours: total - others, others }, problems };
+};
 
 describe("Memory inbox", () => {
   // AC-7.1.1
@@ -58,18 +62,44 @@ describe("Memory inbox", () => {
     expect(within(detail).getByText("body text")).toBeTruthy();
     expect(within(detail).getByText("src/a.rs")).toBeTruthy();
     expect(within(detail).getByText(M.applies.on_topic)).toBeTruthy();
-    expect(within(detail).getByText(M.store("7983064f57bae28f", true))).toBeTruthy();
+    expect(within(detail).getByText("This project")).toBeTruthy();
     expect(within(detail).queryByText(M.otherProject)).toBeNull();
     expect(within(detail).getByText(M.session("11111111-2222-3333-4444-555555555555"))).toBeTruthy();
   });
 
-  // PR 320 review: another project's proposal is never labelled this project.
-  it("labels another project's proposal as such, never as this project", async () => {
-    show(inbox([item({ store: "aaaaaaaaaaaaaaaa", own_store: false })]));
-    const detail = await screen.findByRole("region", { name: "title kb-000001" });
-    expect(within(detail).getByText("Another project")).toBeTruthy();
+  // PR 320 review: the view is scoped to the open project; records from two other project stores are in their own view,
+  // each labelled by project (by name when it is a registered project), never as this project.
+  it("shows this project with global first and other projects apart, each labelled", async () => {
+    const other = { own_store: false, scope: "other" as const, commands: { approve: "a", approve_always: null, reject: "r", forget: null } };
+    show(inbox([
+      item(),
+      item({ id: "kb-000002", store: "global", own_store: false, scope: "global" }),
+      item({ id: "kb-000003", store: "aaaaaaaaaaaaaaaa", store_name: "shop", ...other }),
+      item({ id: "kb-000004", store: "bbbbbbbbbbbbbbbb", ...other }),
+    ]));
+    const list = await screen.findByRole("listbox", { name: M.list });
+    expect(within(list).getAllByRole("option").map((o) => o.textContent)).toEqual([expect.stringContaining("title kb-000001"), expect.stringContaining("title kb-000002")]);
+    expect(screen.getByText(M.count(2, 2))).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: M.viewOthers(2) }));
+    const rows = within(screen.getByRole("listbox", { name: M.list })).getAllByRole("option");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).getByText("Another project: shop")).toBeTruthy();
+    expect(within(rows[1]).getByText("Another project")).toBeTruthy();
+    const detail = screen.getByRole("region", { name: "title kb-000003" });
+    expect(within(detail).getByText("Another project: shop")).toBeTruthy();
     expect(within(detail).queryByText("This project")).toBeNull();
     expect(within(detail).getByText(M.otherProject)).toBeTruthy();
+    expect(within(detail).queryByRole("button", { name: M.forget })).toBeNull();
+  });
+
+  it("says when only other projects have proposals, and offers no switch when none do", async () => {
+    show(inbox([item({ store: "aaaaaaaaaaaaaaaa", own_store: false, scope: "other" })]));
+    expect(await screen.findByText(M.emptyOurs)).toBeTruthy();
+    expect(screen.getByRole("radio", { name: M.viewOurs })).toHaveProperty("checked", true);
+    cleanup();
+    show(inbox([item()]));
+    await screen.findByRole("listbox", { name: M.list });
+    expect(screen.queryByRole("radio")).toBeNull();
   });
 
   it("says how many there are when more than 200 wait", async () => {
@@ -141,6 +171,7 @@ describe("Memory inbox", () => {
       const dialog = await screen.findByRole("dialog", { name: M.sheetTitle[action] });
       expect(within(dialog).getByLabelText(M.command).textContent).toBe(cmd);
       expect(within(dialog).getByText(M.how)).toBeTruthy();
+      expect(within(dialog).getByText(M.checkFirst)).toBeTruthy();
       fireEvent.click(within(dialog).getByRole("button", { name: M.close }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     }

@@ -16,7 +16,8 @@ use serde_json::{json, Value};
 use super::{fail, repo_dir, runindex, App, Res};
 use crate::vajra::bridge::Request;
 
-/// AC-7.1.1: the inbox lists at most this many, newest first, and says how many there are.
+/// AC-7.1.1: the inbox lists at most this many per view (this project with global, other projects), newest first,
+/// and says how many there are.
 pub const INBOX_MAX: usize = 200;
 /// The ledger's body cap (`MAX_BODY` in `vajra_kb.py`).
 pub const MAX_BODY: usize = 2000;
@@ -181,7 +182,9 @@ pub fn command_for(action: &str, source: &str, id: &str, always: bool, here: Opt
     match (source, action) {
         ("kb", "approve") if is_kb_id(id) => Some(format!("{kb} approve {id}{}", if always { " --always" } else { "" })),
         ("kb", "reject") if is_kb_id(id) => Some(format!("{kb} reject {id}")),
-        ("kb", "forget") if is_kb_id(id) => here.map(|dir| format!("cd {} && {kb} forget {id}", sh_quote(dir))),
+        // A folder name with a control character would show as an escape but copy as the real byte (bhishma L2 on
+        // #320): Forget is then not offered.
+        ("kb", "forget") if is_kb_id(id) => here.filter(|d| !d.chars().any(char::is_control)).map(|dir| format!("cd {} && {kb} forget {id}", sh_quote(dir))),
         ("atman", "approve") if is_atman_id(id) => Some(format!("{atman} approve {id}")),
         ("atman", "reject") if is_atman_id(id) => Some(format!("{atman} reject {id}")),
         _ => None,
@@ -228,21 +231,44 @@ impl App {
         }
         // Newest first. Atman lines carry no time: they keep Atman's own order, after the dated kb records.
         items.sort_by(|a, b| str_of(b, "since").cmp(str_of(a, "since")));
-        let total = items.len();
-        items.truncate(INBOX_MAX);
+        // Scope (PR 320 review): "here" only for a record this folder's own pending list names; "global" for the global
+        // store and Atman (its proposals are global); "other" for any other project's store, named when a registered
+        // project's git common dir hashes to it (the engine's store id), else unnamed. A name never makes it "here".
+        let names = self.store_names();
         let dir = repo.to_string_lossy().into_owned();
         for it in &mut items {
-            let (src, id) = (str_of(it, "source").to_string(), str_of(it, "id").to_string());
-            let own = src == "kb" && own.contains(&(str_of(it, "store").to_string(), id.clone()));
-            it["own_store"] = json!(own);
+            let (src, id, store) = (str_of(it, "source").to_string(), str_of(it, "id").to_string(), str_of(it, "store").to_string());
+            let mine = src == "kb" && own.contains(&(store.clone(), id.clone()));
+            let scope = if mine { "here" } else if store == "global" { "global" } else { "other" };
+            it["own_store"] = json!(mine);
+            it["scope"] = json!(scope);
+            it["store_name"] = if scope == "other" { json!(names.get(&store)) } else { Value::Null };
             it["commands"] = json!({
                 "approve": command_for("approve", &src, &id, false, None),
                 "approve_always": command_for("approve", &src, &id, true, None).filter(|_| src == "kb"),
                 "reject": command_for("reject", &src, &id, false, None),
-                "forget": command_for("forget", &src, &id, false, own.then_some(dir.as_str())),
+                "forget": command_for("forget", &src, &id, false, mine.then_some(dir.as_str())),
             });
         }
-        Ok(json!({"items": items, "total": total, "problems": problems}))
+        // AC-7.1.1's newest 200 is per view: this project with global, and other projects, each capped with its own
+        // total, so other projects' records can never push this project's out of the list.
+        let (mut ours, mut others): (Vec<Value>, Vec<Value>) = items.into_iter().partition(|i| i["scope"] != "other");
+        let counts = json!({"ours": ours.len(), "others": others.len()});
+        let total = ours.len() + others.len();
+        ours.truncate(INBOX_MAX);
+        others.truncate(INBOX_MAX);
+        ours.extend(others);
+        Ok(json!({"items": ours, "total": total, "counts": counts, "problems": problems}))
+    }
+
+    /// kb store id to project name, for the registered projects whose git common dir is known: the engine's store id
+    /// is the first 16 hex of the sha256 of that dir. Only a label; a miss (a dir git prints differently) is unnamed.
+    fn store_names(&self) -> std::collections::HashMap<String, String> {
+        let Ok(l) = self.projects.list(false) else { return Default::default() };
+        l.projects
+            .iter()
+            .filter_map(|p| p.root_key.git_common_dir.as_deref().map(|d| (crate::control::sha256::hex_digest(d.as_bytes())[..16].to_string(), cap(&p.name, 80))))
+            .collect()
     }
 }
 

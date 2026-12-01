@@ -1,7 +1,8 @@
 // J7 Project memory, the Memory inbox (US-7.1, ADR-12). What runs propose to learn, from the knowledge ledger and Atman,
 // read through the core (`memory_inbox`), which only runs the engine's read commands.
 //
-// - AC-7.1.1: one list, newest 200 first with the total; the detail shows type, title, body, scope, applies and where it
+// - AC-7.1.1: one list, newest 200 first with the total, scoped to the open project: this project with global by
+//   default, other projects' proposals in their own view and labelled by project (PR 320 review); the detail shows type, title, body, scope, applies and where it
 //   came from (the run and session, and for a fix-round lesson the criterion and round, AC-7.4.1), with a link to that
 //   run's evidence.
 // - AC-7.1.2: every agent-written field is a React text node (no markdown, link, HTML or ANSI is ever interpreted) with
@@ -55,7 +56,13 @@ export function Memory() {
     return () => window.removeEventListener("focus", back);
   }, [root]);
 
-  const items = load.state === "ok" ? load.data.items : [];
+  // Scoped to the open project: this project with global by default; other projects' proposals are their own view.
+  const [view, setView] = useState<"ours" | "others">("ours");
+  const all = load.state === "ok" ? load.data.items : [];
+  const others = load.state === "ok" ? load.data.counts.others : 0;
+  const shown = others === 0 ? "ours" : view;
+  const items = useMemo(() => all.filter((i) => (i.scope === "other") === (shown === "others")), [all, shown]);
+  const total = load.state === "ok" ? load.data.counts[shown] : 0;
   const keyOf = (i: MemoryItem) => `${i.source}:${i.id}`;
   const current = useMemo(() => items.find((i) => keyOf(i) === picked) ?? items[0] ?? null, [items, picked]);
 
@@ -72,21 +79,34 @@ export function Memory() {
       {load.state === "busy" && <LoadingRows rows={4} label={S.states.loading} />}
       {load.state === "error" && <div className="v-board__state"><Problem title={M.failed} detail={load.text} retry={reload} /></div>}
       {load.state === "ok" && load.data.problems.map((p) => <p key={p} role="note" className="v-memory__warn">{M.partial[p]}</p>)}
-      {load.state === "ok" && items.length === 0 && load.data.problems.length === 0 && (
+      {load.state === "ok" && others > 0 && (
+        <div className="v-memory__view">
+          <SegmentedControl label={M.view} value={shown} onChange={setView}
+            options={[{ value: "ours", label: M.viewOurs }, { value: "others", label: M.viewOthers(others) }]} />
+        </div>
+      )}
+      {load.state === "ok" && all.length === 0 && load.data.problems.length === 0 && (
         <div className="v-board__state"><Empty at="pane" title={M.empty}>{M.emptyHint}</Empty></div>
+      )}
+      {load.state === "ok" && all.length > 0 && items.length === 0 && (
+        <div className="v-board__state"><Empty at="pane" title={M.emptyOurs}>{M.emptyOursHint}</Empty></div>
       )}
       {load.state === "ok" && items.length > 0 && (
         <div className="v-memory__split">
           <section aria-labelledby="v-memory-list" className="v-panel v-memory__list">
             <div className="v-panel__bar">
-              <h2 id="v-memory-list" className="v-panel__title">{M.proposals}</h2>
-              <span className="v-panel__meta">{M.count(items.length, load.data.total)}</span>
+              <h2 id="v-memory-list" className="v-panel__title">{shown === "ours" ? M.viewOurs : M.viewOthers(others)}</h2>
+              <span className="v-panel__meta">{M.count(items.length, total)}</span>
             </div>
             <ListBox label={M.list}>
               {items.map((i) => (
                 <ListRow key={keyOf(i)} selected={current !== null && keyOf(i) === keyOf(current)} onSelect={() => setPicked(keyOf(i))}
                   meta={i.since ? <span title={i.since}>{ago(i.since)}</span> : null}>
-                  <span className="v-memory__row"><Badge>{M.types[i.type]}</Badge><span className="v-memory__rowt">{plain(i.title)}</span></span>
+                  <span className="v-memory__row">
+                    <Badge>{M.types[i.type]}</Badge>
+                    <span className="v-memory__rowt">{plain(i.title)}</span>
+                    {i.scope === "other" && <span className="v-memory__meta">{plain(M.store("other", i.store_name))}</span>}
+                  </span>
                 </ListRow>
               ))}
             </ListBox>
@@ -112,7 +132,7 @@ function Detail({ item, onAct }: { item: MemoryItem; onAct: (a: Action) => void 
       </div>
       <div className="v-panel__body v-memory__body">
         <p className="v-memory__note">{M.untrusted}</p>
-        {item.store !== "global" && !item.own_store && <p role="note" className="v-memory__warn v-memory__other">{M.otherProject}</p>}
+        {item.scope === "other" && <p role="note" className="v-memory__warn v-memory__other">{M.otherProject}</p>}
         {item.body && (
           <div>
             <h3 className="v-memory__h">{M.body}</h3>
@@ -123,7 +143,7 @@ function Detail({ item, onAct }: { item: MemoryItem; onAct: (a: Action) => void 
           <h3 className="v-memory__h">{M.scope}</h3>
           <dl className="v-memory__dl">
             <dt>{M.where}</dt>
-            <dd>{M.store(item.store, item.own_store)}{wide.has("global") && <> <Badge status="warning">{M.requested}</Badge></>}</dd>
+            <dd>{plain(M.store(item.scope, item.store_name))}{wide.has("global") && <> <Badge status="warning">{M.requested}</Badge></>}</dd>
             <dt>{M.paths}</dt>
             <dd>
               {item.paths.length === 0 ? M.noPaths : <ul className="v-memory__paths">{item.paths.map((p) => <li key={p}><code>{plain(p)}</code></li>)}</ul>}
@@ -203,6 +223,7 @@ function ActSheet({ item, action, onClose, onDone }: { item: MemoryItem; action:
         )}
         {action === "forget" && <p className="v-memory__meta">{M.forgetNote}</p>}
         <p>{M.how}</p>
+        <p className="v-memory__meta">{M.checkFirst}</p>
         {cmd ? (
           <div className="v-memory__codewrap">
             <pre className="v-memory__code" tabIndex={0} aria-label={M.command}>{plain(cmd)}</pre>

@@ -164,6 +164,10 @@ export type MemoryItem = {
   store: string;
   /** True only for a record in this folder's own store; another project's record is never "this project". */
   own_store: boolean;
+  /** "here" only for this folder's own record; "global" for the global store and Atman; "other" for another project. */
+  scope: "here" | "global" | "other";
+  /** For "other": the registered project whose store it is, when known; null when unknown. */
+  store_name: string | null;
   type: "rule" | "lesson" | "decision" | "delivery" | "pitfall" | "route" | "skill" | "agent";
   title: string;
   body: string;
@@ -183,7 +187,8 @@ export type MemoryItem = {
   /** The exact command for the owner's own terminal, per action; null when the action does not apply. */
   commands: { approve: string | null; approve_always: string | null; reject: string | null; forget: string | null };
 };
-export type MemoryInbox = { items: MemoryItem[]; total: number; problems: ("kb" | "atman")[] };
+/** Items hold this project with global first, then other projects, each capped at 200; `counts` are the totals of each. */
+export type MemoryInbox = { items: MemoryItem[]; total: number; counts: { ours: number; others: number }; problems: ("kb" | "atman")[] };
 
 export type Relay = {
   action_id: string;
