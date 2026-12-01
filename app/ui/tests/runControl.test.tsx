@@ -50,6 +50,39 @@ function open(hash: string, replies: Record<string, unknown> = {}) {
 }
 const n = (f: ReturnType<typeof fakeIpc>, cmd: string) => f.calls.filter((c) => c.cmd === cmd).length;
 
+describe("P-01: a Take over still on its way when the pane closes is handed back", () => {
+  it("the hand-back follows the late Take over, and a pane reopened on the same stream takes over after it", async () => {
+    const held: (() => void)[] = [];
+    const order: boolean[] = [];
+    const reply = (a?: Record<string, unknown>) => new Promise((res) => {
+      const done = () => { order.push(a?.on as boolean); res({ take_over: a?.on }); };
+      if (a?.on && held.length === 0 && order.length === 0) held.push(done); else done();
+    });
+    open("#/crew?slug=camp&id=r1&focus=run%3Ar1", { take_over: reply });
+    fireEvent.click(await screen.findByRole("button", { name: S.control.takeOver }));
+    await waitFor(() => expect(held).toHaveLength(1));
+    cleanup(); // the human leaves the pane before the core answers
+    const f2 = open("#/crew?slug=camp&id=r1&focus=run%3Ar1", { take_over: reply });
+    fireEvent.click(await screen.findByRole("button", { name: S.control.takeOver }));
+    await act(async () => { held[0](); });
+    await waitFor(() => expect(order).toEqual([true, false, true]));
+    expect(await screen.findByRole("log", { name: S.control.termTaken })).toBeTruthy();
+    // The reopened pane's Take over went out only after the closed pane's hand-back.
+    expect(f2.calls.filter((c) => c.cmd === "take_over").map((c) => c.args?.on)).toEqual([false, true]);
+  });
+
+  it("closing the pane while the Take over is out sends one hand-back once it lands", async () => {
+    let land = () => {};
+    const f = open("#/crew?slug=camp&id=r1&focus=run%3Ar1", { take_over: (a?: Record<string, unknown>) => (a?.on ? new Promise((res) => { land = () => res({ take_over: true }); }) : { take_over: false }) });
+    fireEvent.click(await screen.findByRole("button", { name: S.control.takeOver }));
+    await waitFor(() => expect(n(f, "take_over")).toBe(1));
+    cleanup();
+    expect(n(f, "take_over")).toBe(1);
+    await act(async () => { land(); });
+    await waitFor(() => expect(f.calls.filter((c) => c.cmd === "take_over").map((c) => c.args)).toEqual([{ stream: "run-r1", on: true }, { stream: "run-r1", on: false }]));
+  });
+});
+
 describe("P-01: the run's terminal is read only until the human takes it over", () => {
   it("the inbox's prompt item lands on the run's terminal with the keyboard on Take over, and no keys are sent", async () => {
     const f = open("#/crew?slug=camp&id=r1&focus=run%3Ar1", { inbox: { count: 1, items: [waiting] } });
@@ -171,7 +204,8 @@ describe("P-04: a question on the Board takes a reply", () => {
   const task = (local: string, status: string, title: string) => ({ id: `r1.${local}`, local, title, owner: "bhima", status, deps: [], wave: 1 });
   const overview = { slug: "c1", run_id: "r1", stale: false, timeline: { phases: [], current: "execute", status: "active" }, graph: { waves: 1, tasks: [task("t3", "question", "Retry-After"), task("t4", "pending", "Docs")] } };
   const current: Current = { project: { schema: "vajra.project/1", id: "p_1", name: "api", root: "/src/api", created: null, archived: null, rev: 0 }, campaigns: [], focus: "c1", runId: "r1" };
-  const q = { id: "task:c1.t3", kind: "task", status: "question", campaign: "c1", origin: "app", project_id: "p_1", created: "", age_s: 3, title: "Retry-After", body: "seconds or a date?", actions: [] };
+  // The core names the item after the graph's own task id (`r1.t3`), not the crew tree's `t3`.
+  const q = { id: "task:c1.r1.t3", kind: "task", status: "question", campaign: "c1", origin: "app", project_id: "p_1", created: "", age_s: 3, title: "Retry-After", body: "seconds or a date?", actions: [] };
   const mount = (replies: Record<string, unknown>) => {
     const f = fakeIpc({ run_overview: overview, evidence_list: { slug: "c1", stale: false, rows: [] }, list_campaigns: { campaigns: [] }, resume_targets: { targets: {} }, active_runs: { count: 0, runs: [] }, project_list: { projects: [] }, ...replies });
     setTransport(f.transport);
@@ -180,7 +214,7 @@ describe("P-04: a question on the Board takes a reply", () => {
   };
 
   it("a question card has Reply; the box opens on click and sends the core's item id through the receipt", async () => {
-    const done = { receipt: { schema: "vajra.receipt/1", action_id: "x", project_id: "p_1", action: "answer_question", target: "task:c1.t3", expect_generation: null, current_generation: null, state: "done", reason: null, detail: null, retry: "no", rev: 1, ts_ms: 1 } };
+    const done = { receipt: { schema: "vajra.receipt/1", action_id: "x", project_id: "p_1", action: "answer_question", target: "task:c1.r1.t3", expect_generation: null, current_generation: null, state: "done", reason: null, detail: null, retry: "no", rev: 1, ts_ms: 1 } };
     const f = mount({ inbox: { count: 1, items: [q] }, act_answer_question: done });
     const reply = await screen.findByRole("button", { name: S.inbox.replyLabel("Retry-After") });
     expect(screen.queryByRole("textbox")).toBeNull();
@@ -189,8 +223,14 @@ describe("P-04: a question on the Board takes a reply", () => {
     expect(document.activeElement).toBe(box);
     fireEvent.change(box, { target: { value: "seconds" } });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: S.inbox.replySend })); });
-    await waitFor(() => expect(f.calls.find((c) => c.cmd === "act_answer_question")?.args).toMatchObject({ id: "task:c1.t3", text: "seconds", envelope: { project_id: "p_1" } }));
+    await waitFor(() => expect(f.calls.find((c) => c.cmd === "act_answer_question")?.args).toMatchObject({ id: "task:c1.r1.t3", text: "seconds", envelope: { project_id: "p_1" } }));
     expect(await screen.findByText(S.inbox.replySent)).toBeTruthy();
+  });
+
+  it("a graph without a run prefix still matches the core's bare task id", async () => {
+    const bare = { ...overview, graph: { waves: 1, tasks: [{ ...task("t3", "question", "Retry-After"), id: "t3" }] } };
+    mount({ run_overview: bare, inbox: { count: 1, items: [{ ...q, id: "task:c1.t3" }] } });
+    expect(await screen.findByRole("button", { name: S.inbox.replyLabel("Retry-After") })).toBeTruthy();
   });
 
   it("no Reply when the core does not list the question (nothing to answer through)", async () => {

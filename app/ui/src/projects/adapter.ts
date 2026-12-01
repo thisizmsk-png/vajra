@@ -181,9 +181,14 @@ const TASK: Record<string, StatusKey> = { pending: "pending", ready: "ready", cl
  * The board of one campaign (ADR-15 §4.2, D6 A, D7 read-only): Backlog, Running, Review, Done, plus a needs-you badge.
  * A card reaches Done only when every one of its criteria is verified passing; a worker saying "done" is not enough.
  */
-/** The core's inbox id of a question task of this campaign (`task:<campaign>.<local>`), when the inbox lists it. */
-function answerIdOf(inbox: InboxItem[], campaign: string, local: string): { answerId?: string } {
-  const hit = inbox.find((i) => i.kind === "task" && i.status === "question" && i.campaign === campaign && i.id === `task:${campaign}.${local}`);
+/**
+ * The core's inbox id of a question task of this campaign, when the inbox lists it. The core names it after the task
+ * graph's own id (`task:<campaign>.<run>.<task>` for a deliver run); a graph whose ids carry no run prefix gives the
+ * bare `task:<campaign>.<task>`, so both are tried, the full id first.
+ */
+function answerIdOf(inbox: InboxItem[], campaign: string, id: string, local: string): { answerId?: string } {
+  const ids = [...new Set([id, local].filter(Boolean))].map((x) => `task:${campaign}.${x}`);
+  const hit = ids.map((want) => inbox.find((i) => i.kind === "task" && i.status === "question" && i.campaign === campaign && i.id === want)).find(Boolean);
   return hit ? { answerId: hit.id } : {};
 }
 
@@ -202,7 +207,7 @@ export function boardCards(overview: RunOverview, evidence: EvidenceRow[], inbox
       needsYou: status === "question" || status === "blocked",
       criteria: rows.length ? { pass, total: rows.length } : null,
       // Only when the core lists the question: its id is the core's, never built here.
-      ...(status === "question" ? answerIdOf(inbox, overview.slug, t.local) : {}),
+      ...(status === "question" ? answerIdOf(inbox, overview.slug, t.id, t.local) : {}),
     };
   });
   for (const item of inbox) {

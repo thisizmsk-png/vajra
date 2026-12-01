@@ -202,6 +202,18 @@ export function StreamTab({ stream, live = true, takeOver }: { stream: string; l
 }
 
 /**
+ * Take over and hand-back calls for one stream go to the core one after another, across panes: a hand-back queued when
+ * a pane closes always lands before a Take over from a pane reopened on the same stream, so the two never cross.
+ */
+const takeOverQueue = new Map<string, Promise<unknown>>();
+function takeOverInOrder(stream: string, on: boolean): Promise<unknown> {
+  const next = (takeOverQueue.get(stream) ?? Promise.resolve()).catch(() => {}).then(() => api.takeOver(stream, on));
+  takeOverQueue.set(stream, next);
+  next.then(() => {}, () => {}).finally(() => { if (takeOverQueue.get(stream) === next) takeOverQueue.delete(stream); });
+  return next;
+}
+
+/**
  * The Take over banner and the run's terminal under it (P-01). Keys reach the run only after the human's own click, only
  * while the core has Take over on for this stream, and only through `run_input`, which the core refuses otherwise.
  * Escape leaves the terminal (WCAG 2.1.2): the focus goes back to Hand back, never trapped. Leaving the pane hands back.
@@ -217,22 +229,40 @@ function TakeOver({ stream, live, waiting, onKeys, children }: { stream: string;
   // Keys are sent one after another, in order: a later key never overtakes an earlier one.
   const chain = useRef<Promise<unknown>>(Promise.resolve());
 
+  // Whether a Take over is on its way to the core, and which stream this pane still shows (null once it has gone).
+  const pendingOn = useRef(false);
+  const shown = useRef<string | null>(stream);
+
   const set = async (on: boolean) => {
+    const s = stream;
     setBusy(true);
     setNote("");
+    if (on) pendingOn.current = true;
     try {
-      await api.takeOver(stream, on);
+      await takeOverInOrder(s, on);
+      // The pane left (or moved to another stream) while the call was out: its cleanup already queued the hand-back.
+      if (shown.current !== s) return;
       takenRef.current = on;
       setTaken(on);
       if (on) requestAnimationFrame(() => term.current?.querySelector<HTMLElement>("[tabindex]")?.focus());
     } catch (e) {
-      setNote((on ? C.takeOverFailed : C.handBackFailed)(errorText(e)));
+      if (shown.current === s) setNote((on ? C.takeOverFailed : C.handBackFailed)(errorText(e)));
     } finally {
-      setBusy(false);
+      if (on) pendingOn.current = false;
+      if (shown.current === s) setBusy(false);
     }
   };
-  // The run's terminal never stays taken over behind the human's back: leaving the pane, or the run ending, hands it back.
-  useEffect(() => () => { if (takenRef.current) void api.takeOver(stream, false).catch(() => {}); }, [stream]);
+  // The run's terminal never stays taken over behind the human's back: leaving the pane, or the run ending, hands it
+  // back, and so does a Take over still on its way when the pane leaves. The hand-back is queued behind it, before
+  // any Take over from a pane opened later on the same stream.
+  useEffect(() => {
+    shown.current = stream;
+    return () => {
+      shown.current = null;
+      if (takenRef.current || pendingOn.current) void takeOverInOrder(stream, false).catch(() => {});
+      takenRef.current = false;
+    };
+  }, [stream]);
   useEffect(() => { if (!live && takenRef.current) { takenRef.current = false; setTaken(false); } }, [live]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
