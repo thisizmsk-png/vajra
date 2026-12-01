@@ -804,6 +804,18 @@ fn memory_inbox(app: State<'_, App>, repo: String) -> Res {
     app.memory_inbox(&repo)
 }
 
+/// J7 Rules (AC-7.2.1): read-only; Retire and Supersede happen in the owner's own terminal (AC-7.2.2).
+#[tauri::command(async)]
+fn memory_rules(app: State<'_, App>, repo: String) -> Res {
+    app.memory_rules(&repo)
+}
+
+/// J7 Rules (AC-7.2.3): the read-only stale flag of the visible rules.
+#[tauri::command(async)]
+fn memory_rules_stale(app: State<'_, App>, repo: String, ids: Vec<String>) -> Res {
+    app.memory_rules_stale(&repo, &ids)
+}
+
 #[tauri::command(async)]
 fn take_over(app: State<'_, App>, stream: String, on: bool) -> Res {
     app.take_over(&stream, on)
@@ -1091,6 +1103,8 @@ fn main() {
             ledger,
             kb_search,
             memory_inbox,
+            memory_rules,
+            memory_rules_stale,
             take_over,
             active_runs,
             run_failures,

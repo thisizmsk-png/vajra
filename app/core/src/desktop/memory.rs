@@ -220,7 +220,143 @@ pub fn command_for(action: &str, source: &str, id: &str, always: bool, here: Opt
     }
 }
 
+// ---- Rules (US-7.2) ------------------------------------------------------------------------------------------------
+
+/// AC-7.2.1: the Rules view lists at most this many active records, and says how many there are.
+pub const RULES_MAX: usize = 500;
+/// Stale flags asked for at once (the visible rows), and how many `show` runs go at the same time.
+pub const STALE_MAX: usize = 50;
+const STALE_PARALLEL: usize = 4;
+
+/// Who stands behind a record (AC-7.2.1 "tier"): written by you, verified by evidence, or a proposal you approved.
+fn tier(source: &str) -> Option<&'static str> {
+    match source {
+        "user" => Some("you"),
+        "verified" => Some("verified"),
+        "proposed" => Some("approved_proposal"),
+        _ => None,
+    }
+}
+
+/// The active records of one `vajra_kb.py export`, as rules. `None` when the output is not the export's shape.
+/// `dir`: the folder the export ran in, which Retire and Supersede must run in too (they act on that folder's store).
+pub fn parse_export(stdout: &str, dir: &str) -> Option<(String, Vec<Value>)> {
+    let v: Value = serde_json::from_str(stdout.trim()).ok()?;
+    let store = v.get("project")?.as_str().filter(|s| is_store(s))?.to_string();
+    let recs = v.get("records")?.as_array()?;
+    let kb = "python3 ~/.claude/skills/vajra/scripts/vajra_kb.py";
+    let cd = format!("cd {} && {kb}", sh_quote(dir));
+    let mut out = Vec::new();
+    for r in recs {
+        let id = str_of(r, "id");
+        let kind = str_of(r, "type");
+        if !is_kb_id(id) || !KB_TYPES.contains(&kind) || str_of(r, "status") != "active" || r.get("forgotten").is_some_and(|f| f == true) {
+            continue;
+        }
+        let source = r.get("source").filter(|v| v.is_object());
+        let Some(tier) = tier(source.map(|s| str_of(s, "kind")).unwrap_or("")) else { continue };
+        let paths: Vec<String> = r
+            .get("scope")
+            .and_then(|s| s.get("paths"))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).take(MAX_PATHS).map(|p| cap(p, MAX_PATH)).collect())
+            .unwrap_or_default();
+        let approved = source.map(|s| str_of(s, "approved_at")).filter(|s| !s.is_empty()).unwrap_or_else(|| str_of(r, "valid_from"));
+        out.push(json!({
+            "id": id,
+            "store": store,
+            "type": if kind == "fact" { "rule" } else { kind },
+            "title": cap(str_of(r, "title"), MAX_TITLE),
+            "body": cap(str_of(r, "body"), MAX_BODY),
+            "paths": paths,
+            "applies": if str_of(r, "applies") == "always" { "always" } else { "on_topic" },
+            "tier": tier,
+            "edited_by_you": source.is_some_and(|s| s.get("edited_by_user") == Some(&Value::Bool(true))),
+            "approved_at": cap(approved, 40),
+            "commands": {
+                "retire": format!("{cd} retire {id}"),
+                // The newer record's id is appended by the view, chosen from this store's own rules only.
+                "supersede": format!("{cd} supersede {id}"),
+            },
+        }));
+    }
+    Some((store, out))
+}
+
 impl App {
+    /// The Rules view (AC-7.2.1): the active records of this folder's store and of the global store, through the
+    /// read-only `export`. Global is read the engine's way: the same command from `/`, outside any repository.
+    /// Bounded: the bridge caps the output at 1 MiB (a cut export is reported, never parsed), and at most
+    /// `RULES_MAX` rules are returned with the total. Never `gc`, never a write.
+    pub fn memory_rules(&self, repo: &str) -> Res {
+        let repo = repo_dir(repo)?;
+        let mut problems: Vec<&str> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        let mut rules: Vec<Value> = Vec::new();
+        let mut here: Option<String> = None;
+        for (dir, global) in [(repo.clone(), false), (std::path::PathBuf::from("/"), true)] {
+            let o = self.bridge.run(&Request::KbExport { cwd: dir.clone() }).map_err(|e| fail("kb_failed", e))?;
+            if o.truncated {
+                problems.push(if global { "global_too_large" } else { "too_large" });
+                continue;
+            }
+            let Some((store, list)) = o.stdout_whole().filter(|_| o.exit() == Some(0)).and_then(|s| parse_export(s, &dir.to_string_lossy())) else {
+                problems.push(if global { "global" } else { "kb" });
+                continue;
+            };
+            // `/` must read the global store; a folder outside git reads it too, and is then not listed twice.
+            if (global && store != "global") || seen.contains(&store) {
+                continue;
+            }
+            if !global && store != "global" {
+                here = Some(store.clone());
+            }
+            seen.push(store);
+            rules.extend(list);
+        }
+        // Newest approval first within the list; the view groups by scope.
+        rules.sort_by(|a, b| str_of(b, "approved_at").cmp(str_of(a, "approved_at")));
+        let total = rules.len();
+        rules.truncate(RULES_MAX);
+        Ok(json!({"rules": rules, "total": total, "store": here, "problems": problems}))
+    }
+
+    /// AC-7.2.3: the read-only `stale` flag of up to `STALE_MAX` records of this folder's store (the visible rows),
+    /// from `show --json`, `STALE_PARALLEL` at a time. A record whose show fails is left out (unknown, not "fresh").
+    pub fn memory_rules_stale(&self, repo: &str, ids: &[String]) -> Res {
+        let repo = repo_dir(repo)?;
+        if ids.len() > STALE_MAX || !ids.iter().all(|i| is_kb_id(i)) {
+            return Err(super::invalid("ids", "at most 50 kb record ids"));
+        }
+        let mut out = serde_json::Map::new();
+        for chunk in ids.chunks(STALE_PARALLEL) {
+            let got: Vec<(String, Option<bool>)> = std::thread::scope(|s| {
+                let hs: Vec<_> = chunk
+                    .iter()
+                    .map(|id| {
+                        let repo = repo.clone();
+                        s.spawn(move || {
+                            let o = self.bridge.run(&Request::KbShow { id: id.clone(), repo }).ok();
+                            let stale = o
+                                .filter(|o| o.exit() == Some(0))
+                                .and_then(|o| o.stdout_whole().and_then(|t| serde_json::from_str::<Value>(t.trim()).ok()))
+                                .filter(|v| str_of(v, "id") == id)
+                                .and_then(|v| v.get("stale").and_then(Value::as_bool));
+                            (id.clone(), stale)
+                        })
+                    })
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+            });
+            for (id, stale) in got {
+                if let Some(b) = stale {
+                    out.insert(id, json!(b));
+                }
+            }
+        }
+        Ok(json!({"stale": out}))
+    }
+
     /// The Memory inbox (AC-7.1.1): pending kb records from every store and Atman's proposals, newest first, at most
     /// `INBOX_MAX`, with the total. `repo` is the project folder the kb commands run in. A source that fails or whose
     /// output was cut is reported, never half-parsed.

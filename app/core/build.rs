@@ -60,6 +60,8 @@ const COMMANDS: &[&str] = &[
     "ledger",
     "kb_search",
     "memory_inbox",
+    "memory_rules",
+    "memory_rules_stale",
     "take_over",
     "active_runs",
     "run_failures",

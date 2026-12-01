@@ -38,6 +38,11 @@ pub enum Request {
     KbPending { repo: PathBuf, all: bool },
     /// J7 Memory inbox: `atman.sh review` (read-only; prints Atman's pending route, skill and agent proposals).
     AtmanReview,
+    /// J7 Rules: `vajra_kb.py export`, run in `cwd` (read-only; every record of `cwd`'s store, with its status). The
+    /// global store is read from `/`, outside any repository, as the engine itself picks it.
+    KbExport { cwd: PathBuf },
+    /// J7 Rules: `vajra_kb.py show --json <id>`, run in `repo` (read-only; carries the `stale` flag, AC-7.2.3).
+    KbShow { id: String, repo: PathBuf },
     Doctor,
     /// `args` starts with a read-only subcommand.
     Git { cwd: PathBuf, args: Vec<String> },
@@ -296,6 +301,24 @@ impl Bridge {
                 (self.python.clone(), argv, Some(repo.clone()))
             }
             Request::AtmanReview => (script("atman.sh"), vec!["review".into()], None),
+            Request::KbExport { cwd } => {
+                if !cwd.is_absolute() {
+                    return Err(BridgeError::Invalid("export runs in an absolute folder".into()));
+                }
+                (self.python.clone(), vec!["-I".into(), script("vajra_kb.py").to_string_lossy().into_owned(), "export".into()], Some(cwd.clone()))
+            }
+            Request::KbShow { id, repo } => {
+                // Only a record id (`kb-` and 6 lower hex) ever reaches the script's argv.
+                let ok = id.len() == 9 && id.starts_with("kb-") && id[3..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+                if !ok {
+                    return Err(BridgeError::Invalid(format!("not a kb record id: {id:?}")));
+                }
+                (
+                    self.python.clone(),
+                    vec!["-I".into(), script("vajra_kb.py").to_string_lossy().into_owned(), "show".into(), "--json".into(), id.clone()],
+                    Some(repo.clone()),
+                )
+            }
             Request::Doctor => (script("vajra-doctor.sh"), vec![], None),
             Request::Git { cwd, args } => {
                 let sub = args.first().map(String::as_str).unwrap_or("");

@@ -505,3 +505,19 @@ vajra-156 J7 Memory inbox (US-7.1).
 | Yes, apply it in every project / Yes, apply it to {paths} / The agent asked for every project. / The agent asked for a broad path. / Choose above to see the command. / To keep it narrower, reject it instead. | sheet, widening | no command until the box is ticked |
 | Forget deletes the text and keeps a tombstone in the ledger. | sheet, Forget | |
 | Command for your terminal; Copy command; Copied. Paste it in your terminal.; Could not copy. Select the command and copy it.; I ran it, refresh; Close | sheet | |
+
+vajra-156 J7 Rules (US-7.2).
+
+| String | Where | Note |
+|---|---|---|
+| Inbox; Rules | Memory view tabs | the inbox moves into the first tab |
+| Approved records that runs use. Retire or supersede one to stop it applying; it stays in the ledger's history. | Rules, intro | |
+| No rules yet / Records you approve in the inbox, and verified ones from deliveries, appear here. / Could not read the rules. | Rules states | |
+| This project's ledger could not be read. / The global ledger could not be read. / This project's ledger is too large to list here. / The global ledger is too large to list here. | Rules problem lines | |
+| Newest {n} of {total}; Show {n} more | Rules count and paging | 50 rows a page |
+| This project; Global, every project; Paths {paths}; Any path | group headings | AC-7.2.1 |
+| You; Verified; Approved proposal; Approved {when}; edited by you | rule row meta | tier and approval |
+| Stale; Its paths match nothing in the repository. | rule row | AC-7.2.3 |
+| Not checked; Could not check whether its paths still match. Refresh to try again. | rule row, when its stale check failed | bhishma L3 on #322: never shown as fresh |
+| Retire; Supersede; Retire in your terminal; Supersede in your terminal | rule actions and sheet titles | AC-7.2.2 |
+| Newer record that replaces it; Pick the newer record to see the command.; No other active record in the same ledger can replace it.; Nothing is deleted: the old record stays in the ledger's history. | Supersede and Retire sheet | |

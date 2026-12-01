@@ -14,6 +14,7 @@
 //   nothing. No agent, MCP tool or message can reach this: the core has no approval command at all.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Badge, Button, ListBox, ListRow, SegmentedControl, Sheet, Text } from "../../../components/ui/base";
+import { Tabs } from "../../../components/ui/desktop";
 import { S } from "../../../strings";
 import { api, errorText } from "../../ipc";
 import type { MemoryInbox, MemoryItem } from "../../ipc";
@@ -22,6 +23,7 @@ import { useRoute } from "../../router";
 import { escapeControls } from "../history/History";
 import { Empty, LoadingRows, Problem } from "../states";
 import { ago } from "../when";
+import { Rules } from "./Rules";
 import "./memory.css";
 
 const M = S.memory;
@@ -29,32 +31,65 @@ type Action = "approve" | "reject" | "forget";
 type Load = { state: "busy" } | { state: "ok"; data: MemoryInbox } | { state: "error"; text: string };
 
 /** Agent text as one plain string with every invisible character made visible. */
-const plain = (t: string) => escapeControls(t);
+export const plain = (t: string) => escapeControls(t);
 
 export function Memory() {
   const folder = useSavedFolder();
+  const [tab, setTab] = useState<"inbox" | "rules">("inbox");
+  if (!folder) {
+    return <section className="v-screen v-memory" aria-label={M.title}><div className="v-board__state"><Empty at="pane" title={M.noFolder}>{M.noFolderHint}</Empty></div></section>;
+  }
+  return (
+    <section className="v-screen v-memory" aria-label={M.title}>
+      <Tabs label={M.sections} value={tab} onChange={setTab}
+        tabs={[{ id: "inbox", label: M.inboxTab, panel: <InboxPanel root={folder.root} /> }, { id: "rules", label: M.rulesTab, panel: <Rules root={folder.root} /> }]} />
+    </section>
+  );
+}
+
+/** Read again when the owner comes back to the window (from running a command in their terminal). */
+export function useOnReturn(again: () => void) {
+  useEffect(() => {
+    const back = () => {
+      if (document.visibilityState !== "hidden") again();
+    };
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
+  }, [again]);
+}
+
+/** A command for the owner's terminal with a Copy button and a status line (AC-7.1.7, POS-3.1). */
+export function CommandBox({ cmd }: { cmd: string }) {
+  const [copy, setCopy] = useState("");
+  const doCopy = () => {
+    const w = navigator.clipboard?.writeText(cmd);
+    if (!w) return setCopy(M.copyFailed);
+    w.then(() => setCopy(M.copied), () => setCopy(M.copyFailed));
+  };
+  return (
+    <>
+      <div className="v-memory__codewrap">
+        <pre className="v-memory__code" tabIndex={0} aria-label={M.command}>{plain(cmd)}</pre>
+        <Button size="sm" onClick={doCopy}>{M.copy}</Button>
+      </div>
+      <div role="status" className="v-memory__live">{copy}</div>
+    </>
+  );
+}
+
+function InboxPanel({ root }: { root: string }) {
   const [load, setLoad] = useState<Load>({ state: "busy" });
   const [picked, setPicked] = useState<string | null>(null);
   const [sheet, setSheet] = useState<{ item: MemoryItem; action: Action } | null>(null);
-  const root = folder?.root ?? null;
 
   const reload = useCallback(() => {
-    if (!root) return;
     setLoad({ state: "busy" });
     api.memoryInbox(root).then((data) => setLoad({ state: "ok", data }), (e) => setLoad({ state: "error", text: errorText(e) }));
   }, [root]);
   useEffect(reload, [reload]);
   // The owner runs the command in their terminal, then comes back: reading again on return shows the result. A quiet
   // reload (no skeleton) so the list doesn't flash; an open sheet stays as it is.
-  useEffect(() => {
-    if (!root) return;
-    const back = () => {
-      if (document.visibilityState === "hidden") return;
-      api.memoryInbox(root).then((data) => setLoad({ state: "ok", data }), () => undefined);
-    };
-    window.addEventListener("focus", back);
-    return () => window.removeEventListener("focus", back);
-  }, [root]);
+  useOnReturn(useCallback(() => { api.memoryInbox(root).then((data) => setLoad({ state: "ok", data }), () => undefined); }, [root]));
 
   // Scoped to the open project: this project with global by default; other projects' proposals are their own view.
   const [view, setView] = useState<"ours" | "others">("ours");
@@ -67,16 +102,12 @@ export function Memory() {
   const keyOf = (i: MemoryItem) => `${i.source}:${i.store}:${i.id}`;
   const current = useMemo(() => items.find((i) => keyOf(i) === picked) ?? items[0] ?? null, [items, picked]);
 
-  if (!folder) {
-    return <section className="v-screen v-memory" aria-label={M.title}><div className="v-board__state"><Empty at="pane" title={M.noFolder}>{M.noFolderHint}</Empty></div></section>;
-  }
   return (
-    <section className="v-screen v-memory" aria-label={M.title}>
-      <div className="v-board__bar">
-        <span className="v-board__note">{M.title}</span>
+    <div className="v-memory__panel">
+      <div className="v-memory__top">
+        <Text variant="body-sm" muted className="v-memory__intro">{M.intro}</Text>
         <Button size="sm" variant="ghost" onClick={reload}>{M.refresh}</Button>
       </div>
-      <Text variant="body-sm" muted className="v-memory__intro">{M.intro}</Text>
       {load.state === "busy" && <LoadingRows rows={4} label={S.states.loading} />}
       {load.state === "error" && <div className="v-board__state"><Problem title={M.failed} detail={load.text} retry={reload} /></div>}
       {load.state === "ok" && load.data.problems.map((p) => <p key={p} role="note" className="v-memory__warn">{M.partial[p]}</p>)}
@@ -116,7 +147,7 @@ export function Memory() {
         </div>
       )}
       {sheet && <ActSheet item={sheet.item} action={sheet.action} onClose={() => setSheet(null)} onDone={() => { setSheet(null); reload(); }} />}
-    </section>
+    </div>
   );
 }
 
@@ -189,19 +220,12 @@ function ActSheet({ item, action, onClose, onDone }: { item: MemoryItem; action:
   // AC-7.1.3: the narrowest is selected; widening is the owner's explicit choice, never preselected.
   const [applies, setApplies] = useState<"on_topic" | "always">("on_topic");
   const [accepted, setAccepted] = useState(false);
-  const [copy, setCopy] = useState("");
   const approving = action === "approve";
   // Global scope and broad paths can't be narrowed from the terminal: the owner must say yes to them, or reject.
   const widen = approving ? item.requested_wide.filter((w): w is "global" | "broad_paths" => w === "global" || w === "broad_paths") : [];
   const mayAlways = approving && item.commands.approve_always !== null && item.requested_wide.includes("always");
   const blocked = widen.length > 0 && !accepted;
   const cmd = blocked ? null : commandFor(item, action, applies === "always");
-  const doCopy = () => {
-    if (!cmd) return;
-    const w = navigator.clipboard?.writeText(cmd);
-    if (!w) return setCopy(M.copyFailed);
-    w.then(() => setCopy(M.copied), () => setCopy(M.copyFailed));
-  };
   const broad = item.paths.filter((p) => p.includes("**")).join(", ");
   return (
     <Sheet open onClose={onClose} title={M.sheetTitle[action]}>
@@ -226,13 +250,7 @@ function ActSheet({ item, action, onClose, onDone }: { item: MemoryItem; action:
         {action === "forget" && <p className="v-memory__meta">{M.forgetNote}</p>}
         <p>{M.how}</p>
         <p className="v-memory__meta">{M.checkFirst}</p>
-        {cmd ? (
-          <div className="v-memory__codewrap">
-            <pre className="v-memory__code" tabIndex={0} aria-label={M.command}>{plain(cmd)}</pre>
-            <Button size="sm" onClick={doCopy}>{M.copy}</Button>
-          </div>
-        ) : <p className="v-memory__meta">{M.widenFirst}</p>}
-        <div role="status" className="v-memory__live">{copy}</div>
+        {cmd ? <CommandBox key={cmd} cmd={cmd} /> : <p className="v-memory__meta">{M.widenFirst}</p>}
         <div className="v-memory__acts">
           <Button size="sm" variant="ghost" onClick={onDone}>{M.done}</Button>
           <Button size="sm" variant="ghost" onClick={onClose} data-autofocus>{M.close}</Button>

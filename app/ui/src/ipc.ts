@@ -201,6 +201,23 @@ export type MemoryItem = {
 /** Items hold this project with global first, then other projects, each capped at 200; `counts` are the totals of each. */
 export type MemoryInbox = { items: MemoryItem[]; total: number; counts: { ours: number; others: number }; problems: ("kb" | "atman")[] };
 
+/** One approved, active record (J7 Rules, `memory_rules`). Text fields are the ledger's: plain text only. */
+export type MemoryRule = {
+  id: string;
+  store: string;
+  type: "rule" | "lesson" | "decision" | "delivery" | "pitfall";
+  title: string;
+  body: string;
+  paths: string[];
+  applies: "always" | "on_topic";
+  tier: "you" | "verified" | "approved_proposal";
+  edited_by_you: boolean;
+  approved_at: string;
+  /** Run in the record's own store folder; the view appends the newer record's id to `supersede`. */
+  commands: { retire: string; supersede: string };
+};
+export type MemoryRules = { rules: MemoryRule[]; total: number; store: string | null; problems: ("kb" | "global" | "too_large" | "global_too_large")[] };
+
 export type Relay = {
   action_id: string;
   run_id: string;
@@ -479,6 +496,10 @@ export const api = {
   kbSearch: (query: string, k: number, repo: string) => call<{ hits: unknown; code: number | null }>("kb_search", { query, k, repo }),
   /** J7 Memory inbox (AC-7.1.1): read-only. Approving happens in the owner's own terminal (AC-7.1.7). */
   memoryInbox: (repo: string) => call<MemoryInbox>("memory_inbox", { repo }),
+  /** J7 Rules (AC-7.2.1): read-only; Retire and Supersede happen in the owner's terminal (AC-7.2.2). */
+  memoryRules: (repo: string) => call<MemoryRules>("memory_rules", { repo }),
+  /** J7 Rules (AC-7.2.3): the read-only stale flag of at most 50 visible rules. */
+  memoryRulesStale: (repo: string, ids: string[]) => call<{ stale: Record<string, boolean> }>("memory_rules_stale", { repo, ids }),
   takeOver: (stream: string, on: boolean) => call<Json>("take_over", { stream, on }),
   /** The session and directory of each campaign this app started (absent: started elsewhere). */
   resumeTargets: () => call<{ targets: Record<string, ResumeTarget> }>("resume_targets"),
