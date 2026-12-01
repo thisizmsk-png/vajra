@@ -3281,6 +3281,7 @@ mod seat_env;
 pub mod seat_start;
 mod inbox;
 mod projects;
+mod import;
 pub mod files;
 #[cfg(test)]
 mod files_tests;

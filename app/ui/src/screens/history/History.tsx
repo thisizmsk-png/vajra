@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge, Button, Icon, Input, StatusDot, Text } from "../../../components/ui/base";
 import { runStatusKey } from "../../statusMap";
 import { ActionBar, Table } from "../../../components/ui/desktop";
-import type { Column } from "../../../components/ui/desktop";
+import type { Column, SortState } from "../../../components/ui/desktop";
 import { S } from "../../../strings";
 import { api, errorText, onChanged } from "../../ipc";
 import { Empty, LoadingRows, Problem, problemDetail } from "../states";
@@ -54,6 +54,13 @@ const COLUMNS = (open: (c: Campaign) => void, report: (c: Campaign) => void, ver
         {c.error ? <Badge status="danger">{S.history.unreadable}: {c.error}</Badge> : <span className="v-history__goal" title={c.goal}>{c.goal ?? ""}</span>}
         <button type="button" className="v-history__slug" title={c.slug} onClick={() => open(c)}>{c.slug}</button>
         {id && !c.slug.includes(id) && <span className="v-history__runid">{S.history.runId(id)}</span>}
+        {/* Where the Status and Updated columns are hidden (narrow window, or a report open) they read here instead. */}
+        {!c.error && (c.status || c.updated) && (
+          <span className="v-history__meta">
+            {c.status && <StatusDot status={runStatusKey(c.status)} label={S.history.state[c.status] ?? c.status} />}
+            {c.updated && <span title={c.updated}>{ago(c.updated)}</span>}
+          </span>
+        )}
       </div>
     );
   } },
@@ -94,6 +101,8 @@ export function History() {
   const [shown, setShown] = useState(false);
   const [view, setView] = useState<View | null>(null);
   const [res, setRes] = useState<Result>({ state: "idle" });
+  // The sort is held here so the narrow layout's "Sort by" and the header buttons drive one order.
+  const [sort, setSort] = useState<SortState>(null);
 
   const load = useCallback(() => {
     api.listCampaigns().then((r) => { setCamps(r.campaigns); setLoadErr(""); }, (e) => setLoadErr(problemDetail(e)));
@@ -137,6 +146,7 @@ export function History() {
     }
   };
 
+  const columns = COLUMNS((c) => go("run", { slug: c.slug }), (c) => void showReport(c), (c) => void verifyNow(c), (c) => runIds[c.slug]);
   return (
     <div className="v-screen v-history">
       <header className="v-screen__head" data-tauri-drag-region>
@@ -159,7 +169,19 @@ export function History() {
               </div>
             )}
             {camps && camps.length > 0 && (
-              <Table caption={S.history.campaigns} columns={COLUMNS((c) => go("run", { slug: c.slug }), (c) => void showReport(c), (c) => void verifyNow(c), (c) => runIds[c.slug])} rows={camps} rowKey={(c) => c.slug} />
+              <>
+                <div className="v-history__sort">
+                  <label htmlFor="v-history-sortby">{S.history.sortBy}</label>
+                  <select id="v-history-sortby" className="v-input" value={sort?.key ?? ""} onChange={(e) => setSort(e.target.value ? { key: e.target.value, dir: sort?.dir ?? 1 } : null)}>
+                    <option value="">{S.history.sortNone}</option>
+                    {columns.filter((c) => c.sort).map((c) => <option key={c.key} value={c.key}>{c.header}</option>)}
+                  </select>
+                  <Button size="sm" variant="ghost" disabled={!sort} aria-label={S.history.sortDir(sort?.dir === -1)} onClick={() => sort && setSort({ key: sort.key, dir: sort.dir === 1 ? -1 : 1 })}>
+                    {sort?.dir === -1 ? S.history.sortDesc : S.history.sortAsc}
+                  </Button>
+                </div>
+                <Table caption={S.history.campaigns} columns={columns} rows={camps} rowKey={(c) => c.slug} sort={sort} onSort={setSort} />
+              </>
             )}
           </section>
           <section aria-labelledby="v-history-search" className="v-panel v-history__search">

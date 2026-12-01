@@ -74,6 +74,8 @@ const COMMANDS: &[&str] = &[
     "app_info",
     "project_list",
     "project_discover",
+    "import_scan",
+    "import_confirm",
     "project_for_folder",
     "folder_is_git",
     "project_add",

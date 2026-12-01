@@ -4,8 +4,13 @@ import type { ReactNode } from "react";
 export type Column<R> = { key: string; header: string; sort?: (a: R, b: R) => number; cell: (row: R) => ReactNode; numeric?: boolean };
 
 /** A real `<table>`: header cells, `aria-sort` on the sorted column, optional expandable rows with `aria-expanded`. */
-export function Table<R>({ caption, columns, rows, rowKey, expand, rowLabel }: { caption: string; columns: ReadonlyArray<Column<R>>; rows: readonly R[]; rowKey: (r: R) => string; expand?: (r: R) => ReactNode; rowLabel?: (r: R) => string }) {
-  const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null);
+export type SortState = { key: string; dir: 1 | -1 } | null;
+/** The sort is the table's own unless the caller passes `sort` and `onSort`, which lets another control (a narrow-layout
+ * "Sort by") drive the same order the header buttons do. */
+export function Table<R>({ caption, columns, rows, rowKey, expand, rowLabel, sort: given, onSort }: { caption: string; columns: ReadonlyArray<Column<R>>; rows: readonly R[]; rowKey: (r: R) => string; expand?: (r: R) => ReactNode; rowLabel?: (r: R) => string; sort?: SortState; onSort?: (s: SortState) => void }) {
+  const [own, setOwn] = useState<SortState>(null);
+  const sort = onSort ? given ?? null : own;
+  const setSort = onSort ?? setOwn;
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const col = sort && columns.find((c) => c.key === sort.key);
   const cmp = col?.sort;

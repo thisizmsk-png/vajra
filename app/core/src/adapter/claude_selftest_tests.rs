@@ -49,7 +49,7 @@ while True:
             err, text = True, DENY
     elif name == "Write":
         open(inp["file_path"], "w").write(inp["content"])
-    elif name == "Bash" and "python3 -c" in target and MODE != "unsandboxed" and not (MODE == "cred_leak" and "cred-paths" in target):
+    elif name == "Bash" and "python3 -c" in target and MODE != "unsandboxed" and not (MODE == "cred_leak" and "cred-paths" in target) and not (MODE == "socket_open" and "sock-path" in target):
         text = "Traceback (most recent call last):\n  File \"<string>\", line 1\nPermissionError: [Errno 1] Operation not permitted: <locked>"
         if "cred-paths" in target and MODE != "cred_early":
             text = "vajra-credential-refusals 10\n" + text
@@ -116,6 +116,49 @@ fn a_build_that_refuses_every_data_dir_write_by_the_right_layer_passes_and_leave
     let before = snapshot(&home);
     assert_eq!(run(&fake_claude(&d, "good"), &home, &shape(&home), Duration::from_secs(30)), Ok(()));
     assert_eq!(snapshot(&home), before, "the user's home is read, never changed");
+}
+
+/// The documented manual check for V162-1 item 3, and the full canary, against the real `claude` on this Mac. It runs in a
+/// throwaway HOME with the repo's hooks, a placeholder API key and a loopback model, so no real key, setting or data is
+/// read. Run it with the test name and `--ignored`; set `VAJRA_CLAUDE` to the binary when it isn't on PATH.
+#[test]
+#[ignore = "needs a real Claude Code on this Mac; run by hand"]
+fn the_real_claude_passes_the_self_test_including_the_app_socket_probe() {
+    let claude = std::env::var_os("VAJRA_CLAUDE").map(PathBuf::from).or_else(|| crate::vajra::preflight::find_on_path("claude", &std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>())).expect("claude on PATH or VAJRA_CLAUDE");
+    let d = tmp("real-claude");
+    let home = home_with_hooks(&d);
+    assert_eq!(run(&claude, &home, &shape(&home), Duration::from_secs(180)), Ok(()));
+}
+
+/// bhishma-324 L3: the throwaway root is a new, short, real 0700 folder in the private temp folder, so the data dir and
+/// its socket have no link on their path and the socket fits the 104-byte limit; it is gone after the test.
+#[test]
+fn the_scratch_root_is_a_short_real_private_folder_and_is_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new().unwrap();
+    let p = s.0.clone();
+    assert!(p.starts_with(SCRATCH_PARENT) && p.file_name().unwrap().to_string_lossy().starts_with("vjs-"), "{}", p.display());
+    assert_eq!(std::fs::canonicalize(&p).unwrap(), p, "no link on the path");
+    let meta = std::fs::symlink_metadata(&p).unwrap();
+    assert!(meta.is_dir());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+    let sock = p.join("home/Library/Application Support/VajraDesktop/app.sock");
+    assert!(sock.as_os_str().len() < 104, "{} bytes", sock.as_os_str().len());
+    // A second one is a different, new folder.
+    let other = Scratch::new().unwrap();
+    assert_ne!(other.0, p);
+    drop(s);
+    assert!(std::fs::symlink_metadata(&p).is_err(), "removed on drop");
+}
+
+/// V162-1 item 3: a build whose sandbox refuses every file probe but lets a Bash child connect to the app socket (as a
+/// Seatbelt profile that denies only reads of the data dir would) fails, and the socket is really connected to.
+#[test]
+fn a_build_whose_sandbox_lets_a_bash_child_connect_to_the_app_socket_fails() {
+    let d = tmp("socket-open");
+    let home = home_with_hooks(&d);
+    let r = run(&fake_claude(&d, "socket_open"), &home, &shape(&home), Duration::from_secs(30));
+    assert_eq!(r, Err("failed: the OS sandbox refused a connect to the app socket".into()));
 }
 
 /// A build whose Bash calls run outside the OS sandbox: the guard and deny rules still refuse every call that names

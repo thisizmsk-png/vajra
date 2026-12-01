@@ -296,6 +296,16 @@ fn project_discover(app: State<'_, App>, extra: Option<Vec<String>>) -> Res {
 }
 
 #[tauri::command(async)]
+fn import_scan(app: State<'_, App>, extra: Option<Vec<String>>) -> Res {
+    app.import_scan(&extra.unwrap_or_default())
+}
+
+#[tauri::command(async)]
+fn import_confirm(app: State<'_, App>, items: Vec<serde_json::Value>) -> Res {
+    app.import_confirm(&items)
+}
+
+#[tauri::command(async)]
 fn project_list(app: State<'_, App>, include_archived: Option<bool>) -> Res {
     app.project_list(include_archived.unwrap_or(false))
 }
@@ -1064,6 +1074,8 @@ fn main() {
             project_for_folder,
             folder_is_git,
             project_discover,
+            import_scan,
+            import_confirm,
             project_add,
             project_rename,
             project_archive,
