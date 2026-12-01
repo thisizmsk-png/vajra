@@ -6024,7 +6024,7 @@ fn a_resumed_run_counts_its_original_max_in_flight() {
     assert_eq!(app.original_workers(SIDS[0], "c0"), 16);
     app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 12).unwrap();
     // 16 (the resumed run as started) + 12 is over the ceiling of 24; counted at the default 4 (4 + 12) it would not be.
-    assert!(16 + 12 > caps::WORKER_CEILING && caps::DEFAULT_RUN_WORKERS + 12 <= caps::WORKER_CEILING);
+    const { assert!(16 + 12 > caps::WORKER_CEILING && caps::DEFAULT_RUN_WORKERS + 12 <= caps::WORKER_CEILING) };
     let held = app.resume_run(SIDS[0], "c0", r[0].to_str().unwrap(), None).unwrap_err();
     assert_eq!((code(&held), held["reason"].as_str()), ("run_held", Some("workers_full")), "{held}");
     // A run recorded before this record existed, or one the guarded record does not vouch for, counts at the default.
