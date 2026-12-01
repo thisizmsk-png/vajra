@@ -162,6 +162,58 @@ describe("Home start envelope: the core's identity", () => {
   });
 });
 
+describe("Home short asks follow the selected folder", () => {
+  const A = "p_01JC3H0000000000000000000A";
+  const B = "p_01JC3H0000000000000000000B";
+  const stored = { schema: "vajra.project/1" as const, id: A, name: "A", root: "/src/a", created: null, archived: null, rev: 1, registered: true as const };
+
+  it.each([
+    ["typed", true], ["typed", false], ["picked", true], ["picked", false],
+  ] as const)("routes a %s folder to its own project (registered: %s)", async (source, registered) => {
+    const f = fakeIpc({ preflight: rows(true), list_campaigns: { campaigns: [] }, resume_targets: { targets: {} },
+      active_runs: { count: 0, runs: [] }, inbox: { count: 0, items: [] },
+      project_list: { projects: [stored], skipped: 0, truncated: false }, folder_is_git: { git: true },
+      project_for_folder: { project_id: registered ? B : UNSORTED_ID },
+      project_add: { outcome: "created", project: { ...stored, id: B, root: "/src/b" } },
+      ask_lead: { ask_id: "ask-b", stream: "lead-b", generation: 1 } });
+    setTransport(f.transport);
+    render(<ProjectsProvider><CurrentProject.Provider value={{ project: stored, campaigns: [], focus: null, runId: null }}><Home /></CurrentProject.Provider></ProjectsProvider>);
+    await screen.findByText(S.home.ready);
+    await waitFor(() => expect(f.calls.some((c) => c.cmd === "project_list")).toBe(true));
+    const readsBefore = f.calls.filter((c) => c.cmd === "project_list").length;
+    if (source === "typed") fill(S.home.repo, "/src/b");
+    else {
+      await act(async () => {
+        window.location.hash = `#/p/${A}/launch?repo=%2Fsrc%2Fb&pick=1`;
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      await waitFor(() => expect((screen.getByLabelText(S.home.repo) as HTMLInputElement).value).toBe("/src/b"));
+    }
+    fill(S.home.ask, "fix login");
+    fireEvent.click(screen.getByRole("button", { name: S.home.askDirector }));
+    await waitFor(() => expect(window.location.hash).toBe(`#/p/${B}/orch`));
+    expect(f.calls.find((c) => c.cmd === "project_for_folder")?.args).toEqual({ path: "/src/b" });
+    expect(f.calls.find((c) => c.cmd === "ask_lead")?.args).toEqual({ projectId: B, text: "fix login" });
+    expect(f.calls.filter((c) => c.cmd === "project_add").map((c) => c.args)).toEqual(registered ? [] : [{ path: "/src/b", confirmNested: false }]);
+    expect(f.calls.filter((c) => c.cmd === "project_list").length).toBe(readsBefore + (registered ? 0 : 1));
+    expect(f.calls.some((c) => c.cmd === "act_start_run")).toBe(false);
+  });
+
+  it("reuses the current registered root with whitespace and a trailing slash", async () => {
+    const f = fakeIpc({ preflight: rows(true), list_campaigns: { campaigns: [] }, resume_targets: { targets: {} },
+      folder_is_git: { git: true }, ask_lead: { ask_id: "ask-a", stream: "lead-a", generation: 1 } });
+    setTransport(f.transport);
+    render(<CurrentProject.Provider value={{ project: stored, campaigns: [], focus: null, runId: null }}><Home /></CurrentProject.Provider>);
+    await screen.findByText(S.home.ready);
+    fill(S.home.repo, " /src/a/ ");
+    fill(S.home.ask, "fix login");
+    fireEvent.click(screen.getByRole("button", { name: S.home.askDirector }));
+    await waitFor(() => expect(window.location.hash).toBe(`#/p/${A}/orch`));
+    expect(f.calls.find((c) => c.cmd === "ask_lead")?.args).toEqual({ projectId: A, text: "fix login" });
+    expect(f.calls.some((c) => c.cmd === "project_add" || c.cmd === "project_for_folder")).toBe(false);
+  });
+});
+
 describe("Home", () => {
   it("names the checks in plain words, and shows a check it has no name for as the core sent it", async () => {
     const pre = { rows: [

@@ -229,6 +229,85 @@ fn a_crash_after_placing_is_recovered_by_the_next_consented_run() {
     assert!(w.place().strays().is_empty(), "{:?}", w.place().strays());
 }
 
+/// The retry consent describes the state recovery leaves, rather than the interrupted placement.
+#[test]
+fn a_successful_crash_retry_restores_all_consented_extras() {
+    let w = World::new("crash-success", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+    let j = place.swap_in(&staged, &p.found).unwrap();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added: added.clone() }).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &p.shipped, &added).unwrap();
+    let retry = w.plan();
+    assert_eq!(adds(&retry), adds(&p), "recovery-owned additions must be included in consent");
+    assert_eq!(w.run(&retry).report.outcome, Outcome::Installed);
+    assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna");
+    assert_eq!(std::fs::read(w.agents().join("bhima.md")).unwrap(), b"# bhima");
+    assert_eq!(std::fs::read(w.skills().join("spec/SKILL.md")).unwrap(), b"# spec");
+    assert_eq!(std::fs::read(w.skills().join("testing/SKILL.md")).unwrap(), b"# testing");
+    assert!(place.journal().is_none());
+}
+
+#[test]
+fn crash_recovery_preserves_changed_skill_trees_and_reports_failure() {
+    for change in ["edit", "add", "remove", "link", "empty-dir"] {
+        let w = World::new(&format!("crash-changed-{change}"), GOOD);
+        let p = w.plan();
+        let place = w.place();
+        let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+        let j = place.swap_in(&staged, &p.found).unwrap();
+        let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+        place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added: added.clone() }).unwrap();
+        super::place(&place.claude, &place.skills, &place.work, place::uid(), &p.shipped, &added).unwrap();
+        let root = w.skills().join("spec");
+        match change {
+            "edit" => std::fs::write(root.join("SKILL.md"), "my edits").unwrap(),
+            "add" => std::fs::write(root.join("notes.md"), "my notes").unwrap(),
+            "remove" => std::fs::remove_file(root.join("SKILL.md")).unwrap(),
+            "link" => {
+                std::fs::remove_file(root.join("SKILL.md")).unwrap();
+                std::fs::write(w.root.join("outside"), "outside").unwrap();
+                std::os::unix::fs::symlink(w.root.join("outside"), root.join("SKILL.md")).unwrap();
+            }
+            "empty-dir" => std::fs::create_dir(root.join("notes")).unwrap(),
+            _ => unreachable!(),
+        }
+        let retry = w.plan();
+        assert!(!adds(&retry).1.contains(&"spec".to_string()), "a changed skill is not a recovery-owned addition");
+        let d = w.run(&retry);
+        assert_eq!((d.report.outcome, d.report.reason), (Outcome::Broken, Some("rollback_failed")), "{change}: {:?}", d.report);
+        assert!(place.journal().is_some(), "keep recovery evidence");
+        assert!(root.is_dir(), "{change}: preserve the changed directory");
+        match change {
+            "edit" => assert_eq!(std::fs::read(root.join("SKILL.md")).unwrap(), b"my edits"),
+            "add" => assert_eq!(std::fs::read(root.join("notes.md")).unwrap(), b"my notes"),
+            "remove" => assert!(!root.join("SKILL.md").exists()),
+            "link" => assert!(root.join("SKILL.md").is_symlink()),
+            "empty-dir" => assert!(root.join("notes").is_dir()),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn a_legacy_journal_cannot_authorise_removing_a_placed_skill_without_content_evidence() {
+    let w = World::new("legacy-journal", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &p.shipped, &added).unwrap();
+    let mut json = serde_json::to_value(&added).unwrap();
+    for skill in json["skills"].as_array_mut().unwrap() {
+        skill.as_object_mut().unwrap().remove("contents");
+    }
+    let legacy: Added = serde_json::from_value(json).unwrap();
+    assert!(!remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy));
+    assert_eq!(std::fs::read(w.skills().join("spec/SKILL.md")).unwrap(), b"# spec");
+    assert_eq!(std::fs::read(w.skills().join("testing/SKILL.md")).unwrap(), b"# testing");
+}
+
 /// A crash between staging and placing leaves the staged skills in the work area: recovery removes them too.
 #[test]
 fn a_crash_before_placing_leaves_no_staged_skill_behind() {

@@ -219,8 +219,12 @@ export function Home() {
       // The same refusal Start makes: a folder that is not a git repository never becomes a project from here.
       const g = await api.folderIsGit(cwd).then((v) => v?.git, () => undefined);
       if (g === false) throw { error: "not_a_git_repo", detail: S.folder.notGit };
-      const id = project?.registered ? project.id : (await api.projectAdd(cwd)).project.id;
-      if (!project?.registered) reloadProjects();
+      const sameRoot = project?.registered && project.root !== null && normRoot(project.root) === normRoot(cwd);
+      let id = sameRoot ? project.id : await storeProject(cwd);
+      if (id === UNSORTED_ID) {
+        id = (await api.projectAdd(cwd)).project.id;
+        reloadProjects();
+      }
       await api.askLeadForProject(id, d.ask.trim());
       writeDraft(askKey, "");
       go("orch", {}, id);

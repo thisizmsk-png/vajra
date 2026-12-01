@@ -124,7 +124,9 @@ pub fn plan(m: &Machine) -> Offer {
         Err(r) => return Offer::Manual(r),
     };
     let shipped = extras::shipped(&engine);
-    let Ok(adds) = extras::missing(place.claude.as_ref(), place.skills.as_ref(), m.uid, &shipped) else { return Offer::Manual("not_writable") };
+    let recovering = place.journal().filter(|j| j.phase != place::Phase::Committed);
+    let owned = recovering.as_ref().and_then(|j| j.before.as_ref()).map(|b| &b.added);
+    let Ok(adds) = extras::missing_after_recovery(place.claude.as_ref(), place.skills.as_ref(), m.uid, &shipped, owned) else { return Offer::Manual("not_writable") };
     let mut notes = vec!["no_hooks", "copies_workflows"];
     if !adds.agents.is_empty() || !adds.skills.is_empty() {
         notes.push("adds_agents_skills");

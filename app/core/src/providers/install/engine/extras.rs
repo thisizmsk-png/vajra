@@ -8,7 +8,7 @@
 //! - an agent is written with `O_EXCL` (never through a link) and removed again only while it is still a single
 //!   regular file with the bytes this install wrote (its sha256 is in the journal);
 //! - a skill is written into the private work area first, its folder identity goes into the journal, and only then is
-//!   it renamed into place with an exclusive rename. It is removed again only while that same folder is there.
+//!   it renamed into place with an exclusive rename. It is removed again only while that same folder and its original contents are there.
 //!
 //! What will be added is part of the plan's hash, so the consent names it. Both lists are saved in the journal before
 //! anything is placed, so a crash is recovered by the next consented run the same way a failure is undone.
@@ -147,6 +147,73 @@ pub struct StagedSkill {
     pub staged: String,
     pub dev: u64,
     pub ino: u64,
+    /// Exact relative names: None for directories, Some(sha256) for files. Older journals lack this evidence and
+    /// cannot authorise deleting a placed tree.
+    #[serde(default)]
+    pub contents: Option<BTreeMap<String, Option<String>>>,
+}
+
+/// Compare only recorded entries, never following a link or reading an unexpected file. Directory entries count
+/// too, so even an added empty directory means the user's tree must stay.
+fn skill_unchanged(parent: &Dir, name: &str, k: &StagedSkill) -> bool {
+    let Some(contents) = &k.contents else { return false };
+    let Ok(root) = parent.open_dir(name) else { return false };
+    if !root.stat().is_ok_and(|st| (st.dev, st.ino) == (k.dev, k.ino)) {
+        return false;
+    }
+    fn walk(dir: &Dir, prefix: &str, contents: &BTreeMap<String, Option<String>>, seen: &mut usize) -> bool {
+        let Ok(names) = dir.list() else { return false };
+        for name in names {
+            let path = format!("{prefix}{name}");
+            let Some(expected) = contents.get(&path) else { return false };
+            let Ok(Some(st)) = dir.stat_at(&name) else { return false };
+            *seen += 1;
+            match (st.kind, expected) {
+                (Kind::Dir, None) => {
+                    let Ok(child) = dir.open_dir(&name) else { return false };
+                    if !walk(&child, &format!("{path}/"), contents, seen) {
+                        return false;
+                    }
+                }
+                (Kind::File, Some(hash)) if st.nlink == 1 => {
+                    if !dir.read(&name, 16 << 20).is_ok_and(|bytes| sha256_hex(&bytes) == *hash) {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+    let mut seen = 0;
+    walk(&root, "", contents, &mut seen) && seen == contents.len()
+}
+
+/// Read-only plan for the state recovery will leave: unchanged journal-owned entries will be removed, so the new
+/// consent must include their replacement. Changed entries stay and are never treated as absent.
+pub fn missing_after_recovery(claude: Option<&Dir>, skills: Option<&Dir>, uid: u32, s: &Shipped, recovering: Option<&Added>) -> Result<Missing, Refused> {
+    let mut out = missing(claude, skills, uid, s)?;
+    if let Some(added) = recovering {
+        if let Some(AgentsDir::Ours(dir)) = claude.map(|c| agents_dir(c, uid)).transpose()? {
+            for (name, hash) in &added.agents {
+                if s.agents.contains_key(name) && dir.read(name, MAX_AGENT).is_ok_and(|bytes| sha256_hex(&bytes) == *hash) {
+                    out.agents.push(name.clone());
+                }
+            }
+        }
+        if let Some(dir) = skills {
+            for k in &added.skills {
+                if s.skills.contains_key(&k.name) && skill_unchanged(dir, &k.name, k) {
+                    out.skills.push(k.name.clone());
+                }
+            }
+        }
+    }
+    out.agents.sort();
+    out.agents.dedup();
+    out.skills.sort();
+    out.skills.dedup();
+    Ok(out)
 }
 
 impl Added {
@@ -172,7 +239,16 @@ pub fn stage(work: &Dir, s: &Shipped, m: &Missing) -> Result<Added, Refused> {
             let staged = format!("skill-{}", random_hex());
             let root = work.make_dir(&staged, 0o700).map_err(|_| Refused::Io)?;
             let st = root.stat().map_err(|_| Refused::Io)?;
-            added.skills.push(StagedSkill { name: name.clone(), staged: staged.clone(), dev: st.dev, ino: st.ino });
+            let mut contents = BTreeMap::new();
+            for f in files {
+                contents.insert(f.path.clone(), Some(sha256_hex(&f.bytes)));
+                let mut path = f.path.as_str();
+                while let Some((parent, _)) = path.rsplit_once('/') {
+                    contents.insert(parent.to_string(), None);
+                    path = parent;
+                }
+            }
+            added.skills.push(StagedSkill { name: name.clone(), staged: staged.clone(), dev: st.dev, ino: st.ino, contents: Some(contents) });
             for f in files {
                 let mut parts: Vec<&str> = f.path.split('/').collect();
                 let file = parts.pop().ok_or(Refused::Io)?;
@@ -254,8 +330,9 @@ pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, s: &Shipped, adde
 }
 
 /// Take away what `added` names, wherever the install got to: an agent only while it is a single regular file with
-/// the bytes that were written, a skill only while it is the staged folder (in place, or still in the work area).
-/// Anything else is someone else's by now and stays. False when a removal that was due could not be done.
+/// the bytes that were written, a placed skill only while its identity and every name and byte match staging.
+/// Anything else is someone else's by now and stays. False reports a changed placed tree or a failed removal; the
+/// caller keeps the journal and reports Broken instead of silently treating an incomplete recovery as success.
 pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) -> bool {
     let mut ok = true;
     if !added.agents.is_empty() {
@@ -277,6 +354,10 @@ pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) -
     for k in &added.skills {
         match skills.stat_at(&k.name) {
             Ok(Some(st)) if (st.dev, st.ino) == (k.dev, k.ino) => {
+                if !skill_unchanged(skills, &k.name, k) {
+                    ok = false;
+                    continue;
+                }
                 let gone = format!("rolled-back-{}", random_hex());
                 ok &= skills.rename(&k.name, work, &gone, Rename::Exclusive).is_ok() && work.remove_tree(&gone).is_ok();
             }
