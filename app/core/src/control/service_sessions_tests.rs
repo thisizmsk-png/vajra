@@ -334,7 +334,7 @@ fn open_proposals_are_capped_per_project() {
 fn a_decision_closes_a_proposal_unless_it_failed() {
     let (mut s, dir) = two();
     bound(&mut s);
-    for ask in ["first", "second"] {
+    for ask in ["the first ask", "the second ask"] {
         s.call_tool_for_project(PA, 1, "propose_run", &json!({"ask": ask})).unwrap();
     }
     let open = s.open_proposals(None).unwrap();

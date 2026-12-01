@@ -166,7 +166,10 @@ function Frame() {
   // Idempotent, so safe in render: it only follows what this render already decided.
   if (asked) inSetup.current = true;
   else if (!onLaunch) inSetup.current = false;
-  const welcoming = asked || (onLaunch && inSetup.current);
+  // While the facts are first read for a project whose setup has never finished, the launch view is setup with its
+  // steps "Checking", not an empty screen. It does not hold the view: a settled answer decides.
+  const reading = onLaunch && !!project?.registered && !everDone && !facts.settled;
+  const welcoming = asked || (onLaunch && inSetup.current) || reading;
   // Finished here once: remembered, so the next launch does not read the setup checks to learn the same thing.
   const doneNow = !!project?.registered && facts.settled && setupDone(setup);
   useEffect(() => { if (doneNow) rememberSetupDone(); }, [doneNow]);
@@ -175,10 +178,8 @@ function Frame() {
   const view = useMemo(() => ({ ...current, setup: setupNext !== null, setupNext }), [current, setupNext]);
   // The steps change while you are elsewhere (a sign-in finishing in its tab): keep reading on the same events.
   useRefreshOnReturn(needsYou && !welcoming);
-  // A first launch has no remembered project: until the list answers, show neither screen rather than flash the
-  // launcher. The same on the launch view while the setup facts are first read: Start, or setup, never one then the other.
-  const deciding = (P.state === "loading" && !remembered && (route.screen === "orch" || route.screen === "launch") && !route.params.new)
-    || (onLaunch && !!project?.registered && !everDone && !facts.settled && route.params.setup !== "1");
+  // A first launch has no remembered project: until the list answers, show neither screen rather than flash the launcher.
+  const deciding = P.state === "loading" && !remembered && (route.screen === "orch" || route.screen === "launch") && !route.params.new;
   // Settings has its own section list, so the project column steps aside there; the stored fold choice is untouched.
   // The fold button, ⌘B and the palette entry all need the column to be a choice here, so they share this one condition:
   // on Settings none of them is offered, and none can flip the stored choice behind the screen.
