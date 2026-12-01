@@ -552,6 +552,7 @@ export const S = {
     store: (scope: "here" | "global" | "other", name: string | null) =>
       scope === "global" ? "Every project (global)" : scope === "here" ? "This project" : name ? `Another project: ${name}` : "Another project",
     otherProject: "From another project. Approving it here still applies it to that project, not this one.",
+    sameIdElsewhere: "Another proposal has the same id, so a command from here could reach the wrong one. Approve or reject it from that project's own Memory view.",
     view: "Show proposals for",
     viewOurs: "This project and global",
     viewOthers: (n: number) => `Other projects (${n})`,

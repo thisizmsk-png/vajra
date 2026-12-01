@@ -168,6 +168,9 @@ export type MemoryItem = {
   scope: "here" | "global" | "other";
   /** For "other": the registered project whose store it is, when known; null when unknown. */
   store_name: string | null;
+  /** True when this kb id is also pending in another store: its commands are then bound to this record's store, or
+   *  withheld when the app can't bind them (another project's store). */
+  same_id_elsewhere?: boolean;
   type: "rule" | "lesson" | "decision" | "delivery" | "pitfall" | "route" | "skill" | "agent";
   title: string;
   body: string;

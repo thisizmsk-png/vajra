@@ -284,6 +284,42 @@ fn each_store_is_labelled_here_global_or_another_project_by_name() {
     assert_eq!(r["items"][4]["commands"]["forget"], Value::Null);
 }
 
+// PR 320 review: kb ids are unique only within a store, and approve and reject look in the current folder's store
+// first, then in the others in sorted order. An id pending in several stores is bound to the selected record's store
+// (this folder, or the root folder for global), or not offered at all for another project; a unique id is unchanged.
+#[test]
+fn an_id_pending_in_two_stores_is_bound_to_its_store_or_not_offered() {
+    let t = Tmp::new();
+    let kb = "python3 ~/.claude/skills/vajra/scripts/vajra_kb.py";
+    let mine = rec("kb-000001", STORE, "4", json!({"requested_applies": "always"}));
+    let recs = [
+        mine.clone(),
+        rec("kb-000001", "global", "3", json!({})),
+        rec("kb-000001", "aaaaaaaaaaaaaaaa", "2", json!({})),
+        rec("kb-000002", "aaaaaaaaaaaaaaaa", "1", json!({})),
+    ];
+    t.kb(&pending(&recs), &pending(&[mine]), 0);
+    let r = t.app().memory_inbox(&t.repo()).unwrap();
+    let items = r["items"].as_array().unwrap();
+    let find = |store: &str, id: &str| items.iter().find(|i| i["store"] == store && i["id"] == id).unwrap().clone();
+    let here = find(STORE, "kb-000001");
+    let cd = format!("cd {} && ", sh_quote(&t.repo()));
+    assert_eq!(here["commands"]["approve"], format!("{cd}{kb} approve kb-000001"));
+    assert_eq!(here["commands"]["approve_always"], format!("{cd}{kb} approve kb-000001 --always"));
+    assert_eq!(here["commands"]["reject"], format!("{cd}{kb} reject kb-000001"));
+    assert_eq!(here["same_id_elsewhere"], true);
+    let global = find("global", "kb-000001");
+    assert_eq!(global["commands"]["approve"], format!("cd '/' && {kb} approve kb-000001"));
+    assert_eq!(global["commands"]["reject"], format!("cd '/' && {kb} reject kb-000001"));
+    let other = find("aaaaaaaaaaaaaaaa", "kb-000001");
+    assert_eq!(other["commands"], json!({"approve": null, "approve_always": null, "reject": null, "forget": null}), "no folder the app can vouch for");
+    assert_eq!(other["same_id_elsewhere"], true);
+    // A unique id in another project's store keeps its plain commands: nothing else can match it.
+    let unique = find("aaaaaaaaaaaaaaaa", "kb-000002");
+    assert_eq!(unique["commands"]["approve"], format!("{kb} approve kb-000002"));
+    assert_eq!(unique["same_id_elsewhere"], false);
+}
+
 // PR 320 review: the newest 200 is per view, so other projects' records can't push this project's out of the list.
 #[test]
 fn the_cap_is_per_view_with_a_count_for_each() {

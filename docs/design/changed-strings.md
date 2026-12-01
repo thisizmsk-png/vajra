@@ -488,6 +488,7 @@ vajra-156 J7 Memory inbox (US-7.1).
 | Nothing proposed for this project / Proposals from other projects are under Other projects. | Memory, empty for this project while others have proposals | |
 | Newest {n} of {total} | list panel count | per view; the bare total when all are shown. "Proposals" as the panel title is gone, the view name replaces it |
 | Before you answer y, check that the text the terminal prints is this proposal. | sheet, under the run-it line | bhishma L1 on #320 |
+| Another proposal has the same id, so a command from here could reach the wrong one. Approve or reject it from that project's own Memory view. | detail note, another project's record whose id is also pending elsewhere | ids are unique only per store (PR 320 review); no Approve or Reject is offered then |
 | Open a project to see its memory / Memory belongs to a project's folder. Pick a project in the sidebar. | Memory, no project | |
 | Nothing proposed / Lessons from fix rounds, decisions and route suggestions appear here for you to approve. | Memory, empty | |
 | Could not read the proposals. / The knowledge ledger could not be read, so its proposals are missing. / Atman's proposals could not be read, so routes are missing. | Memory, failures | |

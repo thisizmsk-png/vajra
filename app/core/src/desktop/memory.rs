@@ -175,7 +175,8 @@ pub fn sh_quote(s: &str) -> String {
 /// The exact command the owner runs in their own terminal for `action` on an item (AC-7.1.7, POS-3.1). The engine's
 /// human gate asks them there; the app never runs it. `None` for an action this item can't take. `here`: the project
 /// folder, when the item is in that folder's own store. `forget` acts only on the store of the folder it runs in, so it
-/// is offered only then, starting with a `cd` there; `approve` and `reject` find the record in any store.
+/// is offered only then, starting with a `cd` there; `approve` and `reject` find the record in any store, current folder
+/// first, so `memory_inbox` binds them to the record's store when its id is pending in more than one store.
 pub fn command_for(action: &str, source: &str, id: &str, always: bool, here: Option<&str>) -> Option<String> {
     let kb = "python3 ~/.claude/skills/vajra/scripts/vajra_kb.py";
     let atman = "bash ~/.claude/skills/vajra/scripts/atman.sh";
@@ -236,6 +237,13 @@ impl App {
         // project's git common dir hashes to it (the engine's store id), else unnamed. A name never makes it "here".
         let names = self.store_names();
         let dir = repo.to_string_lossy().into_owned();
+        // kb ids are unique only within a store (PR 320 review). The engine's approve and reject look first in the store
+        // of the folder they run in, then in every other store in sorted order, so an id pending in two stores could
+        // act on the wrong one. Counted over every pending record, before the cap.
+        let mut uses: std::collections::HashMap<String, usize> = Default::default();
+        for it in items.iter().filter(|i| str_of(i, "source") == "kb") {
+            *uses.entry(str_of(it, "id").to_string()).or_default() += 1;
+        }
         for it in &mut items {
             let (src, id, store) = (str_of(it, "source").to_string(), str_of(it, "id").to_string(), str_of(it, "store").to_string());
             let mine = src == "kb" && own.contains(&(store.clone(), id.clone()));
@@ -243,10 +251,27 @@ impl App {
             it["own_store"] = json!(mine);
             it["scope"] = json!(scope);
             it["store_name"] = if scope == "other" { json!(names.get(&store)) } else { Value::Null };
+            // A unique id can only reach this record (or stop at an active record with the same id: the engine then
+            // refuses). A shared one is bound to its store by running where that store comes first: this folder for its
+            // own store, the root folder (outside git) for global. Another project's store has no folder the app can
+            // vouch for, so it gets no approve or reject here.
+            let shared = src == "kb" && uses.get(&id).copied().unwrap_or(0) > 1;
+            let bind_to = match scope {
+                "here" if !dir.chars().any(char::is_control) => Some(dir.as_str()),
+                "global" => Some("/"),
+                _ => None,
+            };
+            let at = |c: Option<String>| -> Option<String> {
+                if !shared {
+                    return c;
+                }
+                bind_to.and_then(|d| c.map(|c| format!("cd {} && {c}", sh_quote(d))))
+            };
+            it["same_id_elsewhere"] = json!(shared);
             it["commands"] = json!({
-                "approve": command_for("approve", &src, &id, false, None),
-                "approve_always": command_for("approve", &src, &id, true, None).filter(|_| src == "kb"),
-                "reject": command_for("reject", &src, &id, false, None),
+                "approve": at(command_for("approve", &src, &id, false, None)),
+                "approve_always": at(command_for("approve", &src, &id, true, None).filter(|_| src == "kb")),
+                "reject": at(command_for("reject", &src, &id, false, None)),
                 "forget": command_for("forget", &src, &id, false, mine.then_some(dir.as_str())),
             });
         }
