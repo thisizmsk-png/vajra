@@ -336,9 +336,11 @@ impl App {
         // The base side is sent only when the engine says it does not carry the key (`holds-key`, exit 0). A match, an
         // engine without the check, a timeout or any failure keeps it hidden: line marks only, as before.
         let shown = old.as_ref().map(|blob| self.files_base_shown(blob));
+        // Why the earlier content is hidden, as a code the UI words (its strings file), never a sentence from here.
         let notice = match shown {
-            Some(BaseCheck::HoldsKey) => Some("Earlier content is hidden: it holds the signing key."),
-            Some(BaseCheck::Unknown) => Some("Earlier content is hidden: the engine could not check it for the signing key."),
+            Some(BaseCheck::HoldsKey) => Some("holds_key"),
+            Some(BaseCheck::Unknown) => Some("unchecked"),
+            Some(BaseCheck::TooLarge) => Some("too_large"),
             Some(BaseCheck::Clear) | None => None,
         };
         let base_text = match (&old, shown) {
@@ -366,8 +368,9 @@ impl App {
 
     /// Ask the engine whether `blob` carries the HMAC key. Only a clean "no" (exit 0, not cut, in time) clears it.
     fn files_base_shown(&self, blob: &[u8]) -> BaseCheck {
+        // Over the engine's cap it is never asked, so the answer says so rather than "could not check".
         if blob.len() > crate::vajra::bridge::HOLDS_KEY_CAP {
-            return BaseCheck::Unknown;
+            return BaseCheck::TooLarge;
         }
         match self.bridge.run(&Request::HoldsKey { content: crate::vajra::bridge::Held::new(blob) }) {
             Ok(o) if !o.timed_out && !o.truncated && o.code == Some(0) => BaseCheck::Clear,
@@ -383,6 +386,8 @@ enum BaseCheck {
     Clear,
     HoldsKey,
     Unknown,
+    /// Over the engine's input cap: not asked, kept hidden.
+    TooLarge,
 }
 
 /// `git diff --name-status -z` output: `<status>\0<path>\0`, with renames and copies `<status>\0<old>\0<new>\0`.

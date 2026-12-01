@@ -41,11 +41,16 @@ export function deletedEntries(changes: ReadonlyMap<string, Change>): { children
   return { children, dirs };
 }
 
-export function FileTree({ projectId, worktree, showIgnored, filter, changes, selected, onOpen }: {
+/** Whether a refusal says the path is not there (the core's `not_found`). */
+const gone = (e: unknown) => !!e && typeof e === "object" && (e as { error?: unknown }).error === "not_found";
+
+export function FileTree({ projectId, worktree, showIgnored, filter, changes, selected, onOpen, refresh = 0 }: {
   projectId: string;
   worktree: string | null;
   showIgnored: boolean;
   filter: string;
+  /** Bumped to list every shown folder again (the panel's refresh). */
+  refresh?: number;
   /** Changed files by path, to mark them (and their folders). */
   changes: ReadonlyMap<string, Change>;
   selected: string | null;
@@ -68,19 +73,23 @@ export function FileTree({ projectId, worktree, showIgnored, filter, changes, se
     setFolders((m) => new Map(m).set(path, { state: "loading", entries: m.get(path)?.entries ?? [], truncated: false }));
     filesApi.list(projectId, worktree, path, showIgnored).then(
       (l) => g === gen.current && setFolders((m) => new Map(m).set(path, { state: "ok", entries: l.entries, truncated: l.truncated })),
-      // A folder that is gone from disk but holds deleted files is shown with those files alone.
-      () => g === gen.current && setFolders((m) => new Map(m).set(path, { state: ghostRef.current.dirs.has(path) ? "ok" : "error", entries: [], truncated: false })),
+      // A folder that is gone from disk (not found) but holds deleted files is shown with those files alone. Any other
+      // failure (outside the root, no permission) stays a failure, so the real error is not hidden.
+      (e) => g === gen.current && setFolders((m) => new Map(m).set(path, { state: gone(e) && ghostRef.current.dirs.has(path) ? "ok" : "error", entries: [], truncated: false })),
     );
   }, [projectId, worktree, showIgnored]);
 
-  // Another folder or the ignored toggle: start again from the root, keeping open folders open.
+  // Another folder, the ignored toggle or a refresh: start again from the root, keeping open folders open. A refresh
+  // keeps what is shown until the new listings arrive, so the tree does not flash.
+  const shownFor = useRef<unknown>(null);
   useEffect(() => {
     gen.current++;
-    setFolders(new Map());
+    if (shownFor.current !== load) setFolders(new Map());
+    shownFor.current = load;
     load("");
     open.forEach((p) => load(p));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [load]);
+  }, [load, refresh]);
 
   const toggle = (path: string, to: boolean) => {
     setOpen((s) => {
@@ -89,7 +98,8 @@ export function FileTree({ projectId, worktree, showIgnored, filter, changes, se
       else n.delete(path);
       return n;
     });
-    if (to && !folders.has(path)) load(path);
+    // A folder that never loaded, or whose listing failed, is (re)listed when opened.
+    if (to && (!folders.has(path) || folders.get(path)?.state === "error")) load(path);
   };
 
   const changedDirs = useMemo(() => {
