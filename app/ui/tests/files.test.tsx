@@ -399,6 +399,31 @@ describe("only registered projects can browse", () => {
   });
 });
 
+describe("the Files panel header", () => {
+  const panel = async (layout: "side" | "full", worktrees: unknown[]) => {
+    const ipc = fakeIpc({
+      files_roots: { root: "/src/api", worktrees },
+      files_list: { path: "", entries: [], truncated: false, skipped: 0 },
+      files_changed: { base: null, files: [], truncated: false },
+    });
+    setTransport(ipc.transport);
+    const { container } = render(<FilesFor project={{ id: "p_1", registered: true }} layout={layout} />);
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "files_roots")).toBe(true));
+    await act(async () => { await Promise.resolve(); });
+    return container;
+  };
+
+  it("is not drawn in the full view of a project with one root: it would be an empty band", async () => {
+    expect((await panel("full", [])).querySelector(".v-files__head")).toBeNull();
+  });
+
+  it("is drawn when it has controls: the full view with worker copies, and the side panel", async () => {
+    expect((await panel("full", [{ name: "w1", branch: "b", path: "/w1" }])).querySelector(".v-files__head")).not.toBeNull();
+    cleanup();
+    expect((await panel("side", [])).querySelector(".v-files__head")).not.toBeNull();
+  });
+});
+
 describe("code colours reach 4.5:1 in both themes", () => {
   const css = readFileSync(join(process.cwd(), "theme/tokens.css"), "utf8");
   const vars = (start: string) => {

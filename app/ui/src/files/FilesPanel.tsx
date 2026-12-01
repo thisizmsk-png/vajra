@@ -90,19 +90,22 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
 
   return (
     <section className={`v-files v-files--${layout}`} aria-label={S.files.panel}>
-      <div className="v-files__head">
-        {layout === "side" && <h2 className="v-files__title">{S.files.panel}</h2>}
-        {options.length > 1 && (
-          <select className="v-input v-files__root" aria-label={S.files.root} value={worktree ?? ""} onChange={(e) => setFilesRoot(e.target.value || null)}>
-            {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-        )}
-        {layout === "side" && (
-          <button type="button" className="v-icon-btn v-files__close" aria-label={S.frame.hideFiles} title={`${S.frame.hideFiles} (⌘E)`} onClick={() => setFilesPanel(false)}>
-            <Icon name="close" size={12} />
-          </button>
-        )}
-      </div>
+      {/* The header is only there when it has something in it: the full view of a project with one root has nothing. */}
+      {(layout === "side" || options.length > 1) && (
+        <div className="v-files__head">
+          {layout === "side" && <h2 className="v-files__title">{S.files.panel}</h2>}
+          {options.length > 1 && (
+            <select className="v-input v-files__root" aria-label={S.files.root} value={worktree ?? ""} onChange={(e) => setFilesRoot(e.target.value || null)}>
+              {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          )}
+          {layout === "side" && (
+            <button type="button" className="v-icon-btn v-files__close" aria-label={S.frame.hideFiles} title={`${S.frame.hideFiles} (⌘E)`} onClick={() => setFilesPanel(false)}>
+              <Icon name="close" size={12} />
+            </button>
+          )}
+        </div>
+      )}
       {err ? (
         <Problem title={S.files.loadFailed} detail={readProblem(err)} retry={retry} />
       ) : (

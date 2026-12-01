@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
@@ -272,6 +274,39 @@ describe("History report and integrity (S6)", () => {
   it("shows a read error as an alert", async () => {
     await open({ read_report: new Error("x") });
     expect(await screen.findByRole("alert")).toBeTruthy();
+  });
+});
+
+describe("History in a narrow window", () => {
+  it("keeps each run's state and time under its goal, where the hidden columns would have shown them", async () => {
+    setTransport(fakeIpc({ list_campaigns: camps }).transport);
+    render(<History />);
+    const table = await screen.findByRole("table");
+    const meta = table.querySelectorAll(".v-history__meta");
+    expect(meta.length).toBe(2); // the unreadable one has neither
+    expect(meta[0].textContent).toContain(S.history.state.done);
+    expect(meta[0].closest("td")).toBe(within(table).getByRole("button", { name: "b-camp" }).closest("td"));
+  });
+
+  it("has a Sort by select that reaches the columns the narrow layout hides, and flips direction", async () => {
+    setTransport(fakeIpc({ list_campaigns: camps }).transport);
+    render(<History />);
+    const table = await screen.findByRole("table");
+    // The unreadable run has no date, so it always leads an ascending date sort; compare the two readable ones.
+    const readable = () => within(table).getAllByRole("row").slice(1).map((r) => r.textContent ?? "").filter((t) => !t.includes("Unreadable"));
+    const by = screen.getByLabelText(S.history.sortBy) as HTMLSelectElement;
+    expect(within(by).getAllByRole("option").map((o) => o.textContent)).toContain(S.history.colUpdated);
+    fireEvent.change(by, { target: { value: "updated" } });
+    expect(readable()[0]).toContain("b-camp"); // 11-02 before 11-05, ascending
+    fireEvent.click(screen.getByRole("button", { name: S.history.sortDir(false) }));
+    expect(readable()[0]).toContain("a-camp");
+    expect(table.querySelector("th[aria-sort='descending']")?.textContent).toContain(S.history.colUpdated);
+  });
+
+  it("shows the meta line and Sort by where the columns are hidden", () => {
+    const css = readFileSync(resolve(__dirname, "../src/shell.css"), "utf8");
+    expect(css).toMatch(/\.v-history__meta \{ display: flex; \}/);
+    expect(css).toMatch(/\.v-history__sort \{ display: flex; \}/);
   });
 });
 

@@ -37,6 +37,17 @@ export function Board() {
   const seenRev = useRef<number | null>(null);
   const [active, setActive] = useState<string | null>(null);
   const refs = useRef(new Map<string, HTMLButtonElement>());
+  // Narrow content (under 880 px, by CSS) shows one lane at a time; `lane` is that lane. At full width every lane shows.
+  const [lane, setLane] = useState<Lane>("backlog");
+  // A card in a lane the narrow layout hides cannot take focus until the lane shows: focus it after the render.
+  const pendingFocus = useRef<string | null>(null);
+  useEffect(() => {
+    const k = pendingFocus.current;
+    if (k === null) return;
+    pendingFocus.current = null;
+    const el = refs.current.get(k);
+    if (el && document.activeElement !== el) el.focus();
+  });
 
   const load = useCallback(() => {
     if (!focus) return;
@@ -96,6 +107,8 @@ export function Board() {
     e.preventDefault();
     if (!next) return;
     setActive(next.key);
+    setLane(next.lane);
+    pendingFocus.current = next.key;
     refs.current.get(next.key)?.focus();
   };
   useCommands(focus ? [{ id: "needs-you", label: S.board.needsYouFilter, run: () => setOnlyYou((x) => !x) }] : []);
@@ -130,12 +143,25 @@ export function Board() {
       {err && <div className="v-board__state"><Problem title={S.board.failed} detail={err} retry={load} /></div>}
       {!err && !cards && <div className="v-board__state"><LoadingRows rows={4} label={S.states.loading} /></div>}
       {!err && cards && (
-        <div className="v-board__lanes">
-          {LANES.map((lane, li) => {
-            const list = columns[li];
-            const name = S.board.lanes[lane];
+        <div className="v-board__switch" role="group" aria-label={S.board.switchLane}>
+          {LANES.map((l, li) => {
+            const you = (cards ?? []).filter((c) => c.lane === l && c.needsYou).length;
             return (
-              <section key={lane} className="v-lane" role="region" aria-label={S.board.of(name, list.length)}>
+              <button key={l} type="button" className="v-board__tab" aria-pressed={lane === l} onClick={() => { setLane(l); if (columns[li][0]) setActive(columns[li][0].key); }}>
+                {S.board.lanes[l]}<span className="v-num">{columns[li].length}</span>
+                {you > 0 && <span className="v-board__tabyou">{S.board.laneNeedsYou(you)}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {!err && cards && (
+        <div className="v-board__lanes">
+          {LANES.map((l, li) => {
+            const list = columns[li];
+            const name = S.board.lanes[l];
+            return (
+              <section key={l} className="v-lane" role="region" data-current={lane === l || undefined} aria-label={S.board.of(name, list.length)}>
                 <h2 className="v-lane__h">{name}<span className="v-num">{list.length}</span></h2>
                 {list.length === 0 ? <p className="v-lane__none">{S.board.empty}</p> : (
                   <ul className="v-lane__list">
