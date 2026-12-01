@@ -257,6 +257,7 @@ export const S = {
       noLineSummary: "Not installed. This copy of Vajra can't install it",
       readyBody: "Engine scripts installed and the self-check passes.",
       intro: "Vajra's engine checks every task and writes the evidence. Installing it from here is not ready yet, so for now this step needs Terminal, once:",
+      introOrTerminal: "You can also install it yourself with Terminal, once:",
       steps: ["Open Terminal (in Applications, then Utilities).", "Paste this line and press Return.", "Switch back to this window. Vajra checks again by itself."],
       copy: "Copy",
       copied: "Copied",

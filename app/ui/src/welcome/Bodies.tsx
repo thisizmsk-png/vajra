@@ -216,7 +216,7 @@ export function AgentBody({ agents, tools, onInstallTools, reload, retry, error 
 
 /* ---- 3. Engine ------------------------------------------------------------------------------------------------------ */
 
-export function EngineBody({ engine }: { engine: SetupList["engine"] | null }) {
+export function EngineBody({ engine, reload }: { engine: SetupList["engine"] | null; reload?: () => Promise<void> }) {
   const [copy, setCopy] = useState("");
   if (engine?.installed) return <Text variant="body-sm" muted>{C.engine.readyBody}</Text>;
   if (!engine) return <Text variant="body-sm">{C.checking}</Text>;
@@ -230,7 +230,8 @@ export function EngineBody({ engine }: { engine: SetupList["engine"] | null }) {
   if (!engine.line) return <Text variant="body-sm">{engine.reason === "leftover_folder" ? C.engine.leftover : C.engine.noBundle}</Text>;
   return (
     <>
-      <Text variant="body-sm">{C.engine.intro}</Text>
+      {engine.one_click && reload && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => undefined} />}
+      <Text variant="body-sm">{engine.one_click ? C.engine.introOrTerminal : C.engine.intro}</Text>
       <ol className="v-wel__steps">{C.engine.steps.map((s) => <li key={s}>{s}</li>)}</ol>
       <div className="v-wel__codewrap">
         <pre className="v-wel__code" tabIndex={0} aria-label={C.engine.lines}>{engine.command}</pre>

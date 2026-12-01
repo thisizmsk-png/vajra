@@ -113,7 +113,7 @@ fn the_engine_scripts_row_is_detection_only_with_the_install_command() {
     assert_eq!(off.engine.command, "bash ~/.claude/skills/vajra/scripts/install.sh");
     assert!(list(&Fake::default(), true).engine.installed);
     assert_eq!(off.engine.state, "missing");
-    assert!(!off.engine.one_click, "the engine ships unverified, so no one-click install yet");
+    assert!(off.engine.one_click, "the engine is verified by the security review, so the row offers one click");
 }
 
 /// D7: a Broken engine mark shows as broken (and not installed) whatever the files say; an install in progress shows
