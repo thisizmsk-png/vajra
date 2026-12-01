@@ -67,9 +67,19 @@ export function openFileAt(path: string, line?: number, opts: { worktree?: strin
     tabs,
     active: key,
     worktree,
-    panel: opts.panel ?? true,
+    // While the full Files view is shown it shows the file, so the side panel is left as it was.
+    panel: opts.panel ?? (fullViews > 0 ? state.panel : true),
     reveal: line && line > 0 ? { key, line: Math.floor(line), seq: ++seq } : null,
   });
+}
+
+/** How many full Files views are mounted (the Files view registers itself); not state, so nothing re-renders on it. */
+let fullViews = 0;
+/** Called by the full Files view while it is shown; returns the call that unregisters it. */
+export function registerFullView(): () => void {
+  fullViews++;
+  let done = false;
+  return () => { if (!done) { done = true; fullViews--; } };
 }
 
 export function closeTab(key: string) {

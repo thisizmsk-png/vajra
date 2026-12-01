@@ -22,9 +22,16 @@ export type Changed = { base: string | null; files: Change[]; truncated: boolean
  * (until the engine-side key check ships), so `text` is the current file. `added` are current line numbers (1-based);
  * `removed` are `[after, count]`: `count` base lines were removed just after current line `after` (0 = before line 1).
  */
+/** The base side of a diff. `base_text` is sent only when the engine has checked it holds no signing key; otherwise it
+ * is hidden and `notice` says why, as a code (`holds_key`, `unchecked`, `too_large`). A file new since the base has no
+ * base side: not hidden, no text, no notice. */
+export type BaseSide =
+  | { base_hidden: false; base_text: string | null; notice: null }
+  | { base_hidden: true; base_text: null; notice: string };
+
 export type FileDiff =
-  | { path: string; kind: "text"; base: string; text: string; added: number[]; removed: [number, number][]; untracked: boolean; base_hidden: true; notice: string }
-  | { path: string; kind: "deleted"; base: string; base_hidden: true; notice: string }
+  | ({ path: string; kind: "text"; base: string; text: string; added: number[]; removed: [number, number][]; untracked: boolean } & BaseSide)
+  | ({ path: string; kind: "deleted"; base: string } & BaseSide)
   | { path: string; kind: "binary" }
   | { path: string; kind: "too_large"; cap: number };
 

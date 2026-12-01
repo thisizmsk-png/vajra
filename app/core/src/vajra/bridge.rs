@@ -71,18 +71,19 @@ pub use super::bridge_record::{CloseStatus, Feature, TaskStatus, fnv32};
 /// The most `holds-key` reads (the script's `HOLDS_KEY_CAP`); larger content is refused here, before anything runs.
 pub const HOLDS_KEY_CAP: usize = 1 << 20;
 
+/// The most a `holds-key` run may take. It sits on the diff request path, so a hung engine must not block the view for
+/// the full default timeout. It must also stay well under a minute: the script sweeps a copy left by a killed run once
+/// it is a minute old, which is safe only while no live run is that old.
+pub const HOLDS_KEY_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// File content on its way to the `holds-key` check: never shown by `Debug` (requests are logged) and wiped when dropped.
+/// Only this copy is wiped; the writer thread's buffer and the caller's blob are plain vectors (defence in depth only).
+#[derive(Clone)]
 pub struct Held(Vec<u8>);
 
 impl Held {
     pub fn new(bytes: &[u8]) -> Self {
         Self(bytes.to_vec())
-    }
-}
-
-impl Clone for Held {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
     }
 }
 
@@ -328,6 +329,14 @@ impl Bridge {
         })
     }
 
+    /// How long `req` may run: the bridge's timeout, but never longer than `HOLDS_KEY_TIMEOUT` for the key check.
+    pub fn timeout_for(&self, req: &Request) -> Duration {
+        match req {
+            Request::HoldsKey { .. } => self.timeout.min(HOLDS_KEY_TIMEOUT),
+            _ => self.timeout,
+        }
+    }
+
     pub fn run(&self, req: &Request) -> Result<Output, BridgeError> {
         let (program, argv, cwd) = self.plan(req)?;
         let stdin = match req {
@@ -356,7 +365,7 @@ impl Bridge {
             return run_process_env(&program, &argv, cwd.as_deref(), left, self.home.as_deref(), None, &env);
         }
         let grace = req.is_campaign_write().then_some(KILL_GRACE);
-        run_process_inner(&program, &argv, cwd.as_deref(), self.timeout, self.home.as_deref(), stdin, &[], bridge_path(), grace)
+        run_process_inner(&program, &argv, cwd.as_deref(), self.timeout_for(req), self.home.as_deref(), stdin, &[], bridge_path(), grace)
     }
 }
 

@@ -84,6 +84,10 @@ export const S = {
     openFileCut: "Only the first files are searched; the project has more.",
     loading: "Loading",
     loadFailed: "Could not list this folder.",
+    /** The change marks could not be read (git status failed): no mark means unknown, not clean. */
+    changesUnknown: "Change marks unknown: git status could not be read.",
+    changesRefresh: "Refresh change marks",
+    changesRefreshShort: "Refresh",
     empty: "This folder is empty.",
     noMatch: "No loaded file matches the filter.",
     truncated: "Only the first 5000 entries are listed.",
@@ -92,6 +96,7 @@ export const S = {
     noFile: "Open a file from the tree, or press ⌘P.",
     tabs: "Open files",
     closeTab: (name: string) => `Close ${name}`,
+    refresh: "Refresh files and changes",
     view: "View",
     modes: { rendered: "Rendered", source: "Source", formatted: "Formatted", summary: "Summary", changes: "Changes" },
     status: { M: "Modified", A: "Added", D: "Deleted", R: "Renamed" },
@@ -122,12 +127,31 @@ export const S = {
       summary: (added: number, removed: number) => `${added === 1 ? "1 line added or changed" : `${added} lines added or changed`}, ${removed === 1 ? "1 removed" : `${removed} removed`}.`,
       binary: "This binary file changed; the viewer shows changes to text only.",
       tooLarge: (cap: string) => `This file is over the ${cap} the changes view reads.`,
+      /** Which side of a change is shown, once the earlier content may be shown. */
+      side: "Show",
+      sides: { now: "Now, with changes", base: "At the base" },
+      baseLabel: (path: string) => `${path} at the base`,
+      deletedWas: "What it held at the base:",
+      /** Why the earlier content is hidden, by the code the core sends. */
+      notice: {
+        holds_key: "Earlier content is hidden: it holds the signing key.",
+        unchecked: "Earlier content is hidden: the engine could not check it for the signing key.",
+        too_large: "Earlier content is hidden: it is too large for the engine to check for the signing key.",
+      } as Record<string, string>,
+      noticeOther: "Earlier content is hidden.",
     },
     manifest: { name: "Name", version: "Version", description: "Description", edition: "Edition", scripts: "Scripts", deps: "Dependencies", devDeps: "Development dependencies", none: "None", unreadable: "This manifest could not be read; showing the source." },
     md: {
+      depthCut: "Nested too deep to show here; open the source view to read the rest.",
+      tooNested: "This file nests too deeply to render; its source is shown instead.",
+      renderFailed: "This file could not be rendered; its source is shown instead.",
+      taskDone: "Done",
+      taskOpen: "Not done",
       remoteImage: (alt: string) => (alt ? `Remote image not loaded: ${alt}` : "Remote image not loaded"),
       linkTitle: "Open this link in your browser?",
       linkBody: "It opens outside Vajra, in your default browser:",
+      linkMismatch: (text: string) => `The link's text says ${text}, but it goes to the address above.`,
+      linkLocal: "This address is on this computer or your local network. Opening it can reach a service running there.",
       linkOpen: "Open in browser",
       linkFailed: "The link could not be opened.",
       notLink: "Only web addresses open; this link is shown as text.",
@@ -355,6 +379,11 @@ export const S = {
   /** The project's Director-General conversation (FG-02, ADR-15 §2). Every label says Director-General (owner, 2026-11-08). */
   dg: {
     sandboxAskAgain: "Ask again",
+    showEarlier: "Show earlier messages",
+    earlierFailed: "Could not load earlier messages.",
+    newOutput: "New messages below",
+    /** Beside every message box: whose conversation a message goes into. */
+    steering: (project: string, run: string | null) => (run ? `Steering ${project}, run ${run}` : `Steering ${project}`),
     title: (project: string) => `Director-General, ${project}`,
     transcript: "Conversation with the Director-General",
     you: "You",
@@ -532,6 +561,9 @@ export const S = {
     noCampaignHint: "Start a run and its tasks appear here.",
     startRun: "Start a run",
     failed: "Could not read this board.",
+    /** One source of the board failed while the rest answered: its cards are the last read, or missing, never "none". */
+    evidenceFailed: (at: string | null) => (at ? `Checks could not be read. Done and criteria counts are from ${at}.` : "Checks could not be read. Done and criteria counts are unknown."),
+    inboxFailed: (at: string | null) => (at ? `The inbox could not be read. Plans and questions are from ${at}.` : "The inbox could not be read. Plans and questions waiting on you are unknown."),
     readOnly: "Read-only: cards move when the work and its checks do",
     of: (lane: string, n: number) => `${lane}, ${n === 1 ? "1 card" : `${n} cards`}`,
   },
@@ -684,6 +716,9 @@ export const S = {
     workersDone: (d: number, n: number) => `${d} of ${n} done`,
     noRun: "No run is active.",
     noRunHint: "Start a run from Home, or open a past run from History.",
+    chooseRun: "Which run?",
+    chooseRunHint: "More than one run is active here. Pick the one to watch and steer.",
+    chooseRunItem: (project: string | null, run: string) => (project ? `${project}: ${run}` : run),
     failed: "Could not read the workers.",
     unknownSignal: "No live updates",
     /** Why a node says "No live updates": the tooltip on its status, and a line in the summary. */

@@ -14,6 +14,12 @@ impl Service {
         self.ledger.break_for_test();
     }
 
+    /// Test only: the next `n` appends succeed and every later one fails; `None` heals the writer.
+    #[cfg(test)]
+    pub(crate) fn ledger_fail_after_for_test(&mut self, n: Option<u32>) {
+        self.ledger.fail_after_for_test(n);
+    }
+
     pub fn record_ask(&mut self, r: &AskRecord<'_>) -> Result<()> {
         let now = SystemTime::now();
         let mut a = self.new_action(Kind::Ask, Actor::Human, None, now)?;
