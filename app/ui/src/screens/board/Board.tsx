@@ -15,7 +15,7 @@ import { useProjectState } from "../../projects/state";
 import { useProjects } from "../../projects/store";
 import { useCommands } from "../../palette";
 import { useRoute } from "../../router";
-import { Empty, LoadingRows, Problem, problemDetail } from "../states";
+import { Empty, LoadingRows, Problem, clock, problemDetail } from "../states";
 import { ProviderLine } from "../ProviderLine";
 import { workerLine } from "../../workerProvider";
 
@@ -27,7 +27,11 @@ export function Board() {
   const { rev, failed: noRevision } = useProjectState(project?.id ?? null);
   const P = useProjects();
   const [, go] = useRoute();
-  const [rows, setRows] = useState<Parameters<typeof boardCards>[1] | null>(null);
+  // Each source keeps its own state: fresh, or failed with the last answer kept and when it came. A failed read is
+  // never an empty list (V06).
+  type Evidence = { rows: Parameters<typeof boardCards>[1]; at: Date | null; failed: boolean };
+  const [ev, setEv] = useState<Evidence | null>(null);
+  const [keptInbox, setKeptInbox] = useState<{ items: typeof P.inbox; at: Date } | null>(null);
   const [run, setRun] = useState<RunOverview | null>(null);
   const [err, setErr] = useState("");
   const [onlyYou, setOnlyYou] = useState(false);
@@ -57,19 +61,25 @@ export function Board() {
       if (mine !== seq.current) return;
       if (o.status === "rejected") { setErr(problemDetail(o.reason)); return; }
       setRun(o.value);
-      setRows(e.status === "fulfilled" && Array.isArray(e.value?.rows) ? e.value.rows : []);
+      if (e.status === "fulfilled" && Array.isArray(e.value?.rows)) setEv({ rows: e.value.rows, at: new Date(), failed: false });
+      else setEv((prev) => ({ rows: prev?.rows ?? [], at: prev?.at ?? null, failed: true }));
       setErr("");
     });
   }, [focus]);
   // The inbox is the store's copy: the store reads it on every change, so a second scan here bought nothing. Until the
-  // store's first read lands the board waits, so the needs-you cards never appear late. A failed read is an empty list.
+  // store's first read lands the board waits, so the needs-you cards never appear late. When the store's read failed
+  // its list is empty because it is unknown, so the last good list stands in for it.
+  useEffect(() => {
+    if (P.state === "ok" && !P.inboxFailed) setKeptInbox({ items: P.inbox, at: new Date() });
+  }, [P.state, P.inboxFailed, P.inbox]);
+  const inbox = P.inboxFailed ? keptInbox?.items ?? [] : P.inbox;
   const cards = useMemo<BoardCard[] | null>(
-    () => (run && rows && P.state !== "loading" ? boardCards(run, rows, P.inbox) : null),
-    [run, rows, P.state, P.inbox],
+    () => (run && ev && P.state !== "loading" ? boardCards(run, ev.rows, inbox) : null),
+    [run, ev, P.state, inbox],
   );
 
   // A new campaign, or leaving the board, retires whatever is still out.
-  useEffect(() => { setRows(null); setRun(null); setErr(""); return () => { seq.current++; }; }, [focus]);
+  useEffect(() => { setEv(null); setRun(null); setErr(""); return () => { seq.current++; }; }, [focus]);
   useEffect(load, [load]);
   // The project's revision is the one authority: heavy reads happen only when it moves (ADR-15 §4). Without a
   // revision (an older core) the raw change events drive the reload, as before.
@@ -145,6 +155,22 @@ export function Board() {
       <p role="status" className="v-sr">{waiting > 0 ? S.frame.needsYou(waiting) : ""}</p>
       {err && <div className="v-board__state"><Problem title={S.board.failed} detail={err} retry={load} /></div>}
       {!err && !cards && <div className="v-board__state"><LoadingRows rows={4} label={S.states.loading} /></div>}
+      {!err && cards && (ev?.failed || P.inboxFailed) && (
+        <div className="v-board__stale" role="status">
+          {ev?.failed && (
+            <p>
+              <span>{S.board.evidenceFailed(ev.at ? clock(ev.at) : null)}</span>
+              <Button size="sm" variant="ghost" onClick={load}>{S.states.retry}</Button>
+            </p>
+          )}
+          {P.inboxFailed && (
+            <p>
+              <span>{S.board.inboxFailed(keptInbox ? clock(keptInbox.at) : null)}</span>
+              <Button size="sm" variant="ghost" onClick={P.reload}>{S.states.retry}</Button>
+            </p>
+          )}
+        </div>
+      )}
       {!err && cards && (
         <div className="v-board__switch" role="group" aria-label={S.board.switchLane}>
           {LANES.map((l, li) => {
