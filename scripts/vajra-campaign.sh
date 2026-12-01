@@ -30,7 +30,8 @@
 #   vajra-campaign.sh holds-key < bytes
 #   vajra-campaign.sh unlock <slug> --if-stale
 #
-# Exit codes: 0 ok, 1 error, 2 usage, 3 signature/integrity failure.
+# Exit codes: 0 ok, 1 error, 2 usage, 3 signature/integrity failure. holds-key is the one exception: its 3 means "yes,
+# this content holds the key", an answer, not a failure (see cmd_holds_key).
 # Bash 3.2 compatible (macOS /bin/bash).
 
 set -uo pipefail
@@ -614,7 +615,9 @@ cmd_holds_key() {
     { [ -d "$hk_dir" ] && [ -x "$hk_dir" ]; } || die "holds-key: cannot search $hk_dir"
   done
   if [ "$hk_absent" -eq 1 ] || { [ ! -e "$KEY_FILE" ] && [ ! -L "$KEY_FILE" ]; }; then
-    size="$(head -c $((HOLDS_KEY_CAP + 1)) | wc -c | tr -d ' ')"
+    size="$(head -c $((HOLDS_KEY_CAP + 1)) | wc -c; st="${PIPESTATUS[*]}"; [ "$st" = "0 0" ])" \
+      || die "holds-key: cannot read the input"
+    size="${size//[[:space:]]/}"
     [ "$size" -le "$HOLDS_KEY_CAP" ] || { echo "holds-key: input over $HOLDS_KEY_CAP bytes" >&2; exit 2; }
     exit 0
   fi
@@ -653,6 +656,13 @@ cmd_holds_key() {
     { [ -n "$got" ] && [ "$size" = "$got" ]; } || die "holds-key: the copy is short"
     printf '%s\n' "$KEY" | LC_ALL=C grep -a -q -i -F -f - "$tmp2"; st="${PIPESTATUS[*]}"; rc="${st##* }"
     [ "${st%% *}" = 0 ] || die "holds-key: the check failed"
+  fi
+  # Positive control: before a "no match" becomes exit 0, the same grep must find the key in the key itself, so a grep
+  # that cannot match (broken, or swapped) is "could not check", never a "no". The key reaches grep only through pipes
+  # fed by builtins: no argv, and no temp file in the shared temp folder.
+  if [ "$rc" -eq 1 ]; then
+    printf '%s\n' "$KEY" | LC_ALL=C grep -a -q -i -F -f - <(printf '%s\n' "$KEY"); st="${PIPESTATUS[*]}"
+    [ "$st" = "0 0" ] || die "holds-key: the check failed"
   fi
   case "$rc" in 0) exit 3 ;; 1) exit 0 ;; *) die "holds-key: the check failed" ;; esac
 }
