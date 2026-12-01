@@ -1,0 +1,27 @@
+/* Import existing worktrees (US-1.4): a wider sheet; each repository lists its folders, with sessions indented under
+   each. Graphite tokens only. Status colour always comes with an icon and words (DESIGN.md). */
+.v-dialog.v-import { width: min(640px, calc(100vw - 32px)); max-width: min(640px, calc(100vw - 32px)); }
+.v-import__state { display: flex; align-items: center; gap: var(--space-sm); margin: var(--space-md) 0 0; color: var(--c-text-secondary); font: 400 13px/16px var(--font-ui); }
+.v-import__layout { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: var(--space-sm); margin-top: var(--space-md); padding: var(--space-sm) var(--space-md); border: 1px solid var(--c-border-strong); border-radius: var(--radius-md); background: var(--c-warn-tint); color: var(--c-text); font: 400 13px/16px var(--font-ui); }
+.v-import__layout > svg { margin-top: 1px; }
+.v-import__layout p { margin: var(--space-xs) 0 0; }
+.v-import__list { margin-top: var(--space-md); max-height: min(420px, 55vh); overflow: auto; border-top: 1px solid var(--c-border); }
+.v-import__repo { padding: var(--space-sm) 0; border-bottom: 1px solid var(--c-border); }
+.v-import__repo ul { list-style: none; margin: 0; padding: 0; }
+.v-import__repo-name { display: flex; align-items: baseline; gap: var(--space-sm); min-width: 0; margin: 0 0 var(--space-xs); font: 600 13px/16px var(--font-ui); color: var(--c-text); }
+.v-import__row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-sm); min-height: var(--row-h); padding: 2px var(--space-xs); border-radius: var(--radius-sm); }
+.v-import__row:hover { background: var(--c-surface); }
+.v-import__row--sub { padding-left: 24px; }
+.v-import__row input:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 1px; }
+.v-import__what { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-sm); min-width: 0; }
+.v-import__title { display: inline-flex; align-items: center; gap: var(--space-xs); font: 500 13px/16px var(--font-ui); color: var(--c-text); white-space: nowrap; }
+.v-import__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 12px/16px var(--font-ui); color: var(--c-text-secondary); }
+.v-import__meta { grid-column: 1 / -1; font: 400 12px/16px var(--font-ui); color: var(--c-text-muted); font-variant-numeric: tabular-nums; }
+.v-import__end { display: inline-flex; align-items: center; gap: var(--space-sm); }
+.v-import__tag, .v-import__ok, .v-import__bad, .v-import__count { display: inline-flex; align-items: center; gap: var(--space-xs); font: 500 12px/16px var(--font-ui); white-space: nowrap; }
+.v-import__tag, .v-import__count { color: var(--c-text-secondary); }
+.v-import__ok { color: var(--c-success); }
+.v-import__bad { color: var(--c-danger); white-space: normal; max-width: 220px; }
+.v-import__count { margin-right: auto; align-self: center; }
+.v-import__review { margin: var(--space-md) 0 0; padding: 0 0 0 var(--space-lg); max-height: 320px; overflow: auto; font: 400 13px/20px var(--font-ui); color: var(--c-text); }
+.v-import__note { margin: var(--space-sm) 0 0; min-height: 16px; font: 400 13px/16px var(--font-ui); color: var(--c-text-secondary); }

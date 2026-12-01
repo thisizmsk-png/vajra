@@ -78,7 +78,10 @@ const CORE_PASSED: [&str; 16] = [
 ];
 
 /// The common-dir entries an isolated call links to: what read commands look up there besides `config` and `hooks`.
-const LINKED: [&str; 7] = ["refs", "packed-refs", "objects", "info", "logs", "shallow", "reftable"];
+/// `worktrees` is what `worktree list` reads (each linked worktree's `gitdir`, `HEAD` and lock file). A linked
+/// worktree's own `config.worktree` lives there too, but git reads it only when the common config sets
+/// `extensions.worktreeConfig`, which the private config never does.
+const LINKED: [&str; 8] = ["refs", "packed-refs", "objects", "info", "logs", "shallow", "reftable", "worktrees"];
 
 /// Whether a bridged subcommand runs `isolate`d: every one but `--version`, which reads no repository. `rev-parse` and
 /// `merge-base` too (bhishma and Claude on #299): a missing commit in a partial clone starts a lazy fetch, which runs the
@@ -406,6 +409,38 @@ mod tests {
         }
         assert!(!marked(), "an isolated call lazy-fetched");
         assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0, "a private dir was left behind");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// US-1.4: `worktree list` in an isolated call sees the linked worktrees (the `worktrees` link), and a linked
+    /// worktree's own `config.worktree` is still never read (the private config sets no `worktreeConfig`).
+    #[test]
+    fn an_isolated_worktree_list_sees_linked_worktrees_but_not_their_config() {
+        let d = tmp("wtlist");
+        let (repo, home, wt) = (d.join("repo"), d.join("home"), d.join("wt"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let fixture = |dir: &Path, args: &[&str]| {
+            let o = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]).args(args)
+                .current_dir(dir).env("HOME", &home).env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+            assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        };
+        fixture(&repo, &["init", "-q"]);
+        fixture(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        fixture(&repo, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+        let mark = d.join("ran");
+        std::fs::write(repo.join(".git/worktrees/wt/config.worktree"), format!("[core]\n\tfsmonitor = touch {}\n\tpager = touch {}\n", mark.display(), mark.display())).unwrap();
+        let git = Path::new("/usr/bin/git");
+        let scratch = d.join("scratch");
+        for cwd in [&repo, &wt] {
+            let iso = isolate(git, cwd, Some(&home), Some(&scratch), Instant::now() + std::time::Duration::from_secs(10)).unwrap();
+            let argv: Vec<String> = prefix().into_iter().chain(["worktree", "list", "--porcelain", "-z"].map(String::from)).collect();
+            let o = run_process_env(git, &argv, Some(cwd), std::time::Duration::from_secs(10), Some(&home), None, &iso.env()).unwrap();
+            assert_eq!(o.exit(), Some(0), "{}", o.stderr);
+            assert!(o.stdout.contains("branch refs/heads/feat"), "{cwd:?}: {}", o.stdout);
+            assert!(o.stdout.contains(wt.canonicalize().unwrap().to_str().unwrap()), "{}", o.stdout);
+        }
+        assert!(!mark.exists(), "a worktree's own config was read");
         let _ = std::fs::remove_dir_all(&d);
     }
 
