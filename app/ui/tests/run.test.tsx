@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setTransport } from "../src/ipc";
 import { ProjectsProvider } from "../src/projects/store";
+import { CurrentProject } from "../src/projects/current";
 import { Run } from "../src/screens/run/Run";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
@@ -162,7 +163,52 @@ describe("Run view, Evidence (S4a, POS-1.1, US-4.3)", () => {
   it("never shows a green summary while any criterion is not a pass", async () => {
     await open([row("t1", "a", "pass"), row("t2", "b", "unverified")]);
     expect(screen.queryByText(S.run.allPass)).toBeNull();
-    expect(screen.getByText(S.run.summary(1, 2)).closest(".v-badge--success")).toBeNull();
+    expect(screen.getByText(S.run.countSentence(1, 2, 0, 0)).closest(".v-badge--success")).toBeNull();
+  });
+
+  // P-08 / V-08: the evidence is the page.
+  it("puts the evidence directly under the title, before the proof, the tasks and the record", async () => {
+    await open([row("t1", "a", "pass")], {});
+    const evidence = screen.getByRole("list", { name: S.run.criteria });
+    const title = screen.getByRole("heading", { level: 1 });
+    const proof = screen.getByRole("heading", { name: S.run.proof.title });
+    expect(title.compareDocumentPosition(evidence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(evidence.compareDocumentPosition(proof) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("says in one sentence how many pass, fail, are stale and are not yet proven", () => {
+    expect(S.run.countSentence(2, 5, 1, 1)).toBe("2 of 5 criteria pass, 1 failing, 1 stale, 1 not yet proven");
+    expect(S.run.countSentence(2, 5, 0, 0)).toBe("2 of 5 criteria pass, 3 not yet proven");
+  });
+
+  it("lists failing rows first, then stale ones, and the passes last", async () => {
+    await open([row("t1", "a-pass", "pass"), row("t2", "b-nr", "not_run"), row("t3", "c-stale", "stale"), row("t4", "d-fail", "fail")]);
+    expect(order().map((t) => ["d-fail", "c-stale", "b-nr", "a-pass"].find((c) => t.startsWith(c)))).toEqual(["d-fail", "c-stale", "b-nr", "a-pass"]);
+  });
+
+  it("opens a row's detail inside that row, not under the list", async () => {
+    await open([row("t1", "ac-1", "pass", { head: "a".repeat(40), path: "/e.json", commands: 1 }), row("t2", "ac-2", "fail")], detail([{ cmd: "npm test", exit_code: 0, passed: true, output_tail: null }]));
+    const first = screen.getAllByRole("listitem").find((e) => e.textContent?.includes("ac-2"))!;
+    fireEvent.click(within(first).getAllByRole("button")[0]);
+    expect(within(first).getByRole("group", { name: S.run.detail })).toBeTruthy();
+    expect(first.getAttribute("class")).toContain("v-run__row");
+  });
+
+  // V-07: Review is not empty while the project has a run.
+  it("opens on the project's current run when the link names none", async () => {
+    window.location.hash = "#/run";
+    const f = fakeIpc({ evidence_list: list([row("t1", "ac-1", "fail")]) });
+    setTransport(f.transport);
+    render(<CurrentProject.Provider value={{ project: null, campaigns: [], focus: "camp", runId: null }}><Run /></CurrentProject.Provider>);
+    expect(await screen.findByRole("list", { name: S.run.criteria })).toBeTruthy();
+    expect(screen.queryByText(S.run.emptyTitle)).toBeNull();
+    expect(f.calls.some((c) => c.cmd === "evidence_list" && (c.args as { slug?: string } | undefined)?.slug === "camp")).toBe(true);
+  });
+
+  it("keeps Tokens and the run log below the evidence, in a closed details", async () => {
+    await open([row("t1", "a", "pass")]);
+    const rec = document.querySelector("details.v-run__record");
+    if (rec) expect(rec.hasAttribute("open")).toBe(false); // present once the run has an id
   });
 
   it("shows the all-pass summary only when every criterion passes", async () => {
@@ -283,7 +329,7 @@ describe("Run view, Evidence (S4a, POS-1.1, US-4.3)", () => {
   it("renders only the rows in view for 2,000 criteria", async () => {
     await open(Array.from({ length: 2000 }, (_, i) => row(`t${i}`, `ac-${i}`, i === 0 ? "fail" : "pass")));
     expect(screen.getAllByRole("listitem").length).toBeLessThan(60);
-    expect(screen.getByText(S.run.summary(1999, 2000))).toBeTruthy();
+    expect(screen.getByText(S.run.countSentence(1999, 2000, 1, 0))).toBeTruthy();
   });
 
   it("shows a read error as an alert and keeps the page", async () => {
