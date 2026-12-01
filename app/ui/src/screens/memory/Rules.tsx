@@ -68,10 +68,11 @@ export function Rules({ root }: { root: string }) {
   const data = load.state === "ok" ? load.data : null;
   const visible = useMemo(() => (data ? data.rules.slice(0, shown) : []), [data, shown]);
 
-  // Only this project's own rules: `show` judges paths against this repository, and global rules have no repo.
+  // Only rows the engine can mark (`is_stale`): a path-scoped rule (a ledger fact) in this project's own ledger, since
+  // `show` judges paths against this repository and never marks a global record.
   useEffect(() => {
     if (!data?.store) return;
-    const ids = visible.filter((r) => r.store === data.store && !asked.current.has(r.id)).map((r) => r.id).slice(0, PAGE);
+    const ids = visible.filter((r) => r.store === data.store && r.type === "rule" && r.paths.length > 0 && !asked.current.has(r.id)).map((r) => r.id).slice(0, PAGE);
     if (ids.length === 0) return;
     for (const id of ids) asked.current.add(id);
     let live = true;

@@ -134,18 +134,20 @@ describe("Rules", () => {
   // AC-7.2.3
   it("marks stale rules from the read-only flag, asking only for this project's visible rules, once until refresh", async () => {
     const many = Array.from({ length: PAGE + 3 }, (_, i) => rule(`kb-${i.toString(16).padStart(6, "0")}`));
-    const ipc = await open(list([...many, rule("kb-00ffff", { store: "global" })]), (ids) => Object.fromEntries(ids.map((i) => [i, i === "kb-000002"])));
+    const others = [rule("kb-00ffff", { store: "global" }), rule("kb-00fffe", { type: "decision" }), rule("kb-00fffd", { paths: [] })];
+    const ipc = await open(list([...others, ...many]), (ids) => Object.fromEntries(ids.map((i) => [i, i === "kb-000002"])));
     await waitFor(() => expect(screen.getAllByText(R.stale)).toHaveLength(1));
     const asks = () => ipc.calls.filter((c) => c.cmd === "memory_rules_stale");
     expect(asks()).toHaveLength(1);
     const ids = asks()[0].args!.ids as string[];
-    expect(ids).toHaveLength(PAGE);
-    expect(ids).not.toContain("kb-00ffff");
+    // The first page holds the three that can't be stale and 47 that can.
+    expect(ids).toHaveLength(PAGE - 3);
+    for (const no of ["kb-00ffff", "kb-00fffe", "kb-00fffd"]) expect(ids).not.toContain(no);
     expect(asks()[0].args!.repo).toBe(ROOT);
     // More rows ask only for the new ones; nothing already known is asked again.
-    fireEvent.click(screen.getByRole("button", { name: R.more(4) }));
+    fireEvent.click(screen.getByRole("button", { name: R.more(6) }));
     await waitFor(() => expect(asks()).toHaveLength(2));
-    expect(asks()[1].args!.ids).toEqual(["kb-000032", "kb-000033", "kb-000034"]);
+    expect(asks()[1].args!.ids).toEqual(["kb-00002f", "kb-000030", "kb-000031", "kb-000032", "kb-000033", "kb-000034"]);
     const row = screen.getByText("rule kb-000002").closest("li")!;
     expect(within(row).getByText(R.staleWhy)).toBeTruthy();
   });
