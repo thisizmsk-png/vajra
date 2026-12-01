@@ -5,47 +5,95 @@
 /** Nesting past this is shown as source, never lexed. Matches the renderer's own cap (`MAX_DEPTH` in Markdown). */
 export const MAX_NESTING = 24;
 
-/** The deepest nesting any line opens: blockquote markers (`>`, spaces between allowed) plus list levels by indent
- * (every 2 columns of leading space before a list marker, tabs as 4), counted on the raw text in one pass. Inline
- * marks also nest, so a line of many emphasis openers counts too (pairs of `*` or `_`, and `[` for links). */
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+const RULE = /^ {0,3}([*_-])(?:[ \t]*\1){2,}[ \t]*$/;
+const space = (c: string | undefined) => c === undefined || /\s/.test(c);
+
+/** The deepest nesting in `text`: blockquote markers plus list levels by indent (every 2 columns before a marker, tabs
+ * as 4) at the start of a line, plus the inline spans open at once (emphasis and links). An inline span counts only
+ * while it is open: a closing mark pops it, so many bold phrases side by side stay at depth one. Code spans, fenced
+ * code and thematic breaks (`***`) are text, not nesting. Inline spans run over a paragraph and reset at a blank line. */
 export function nestingDepth(text: string): number {
   let max = 0;
+  let fence = "";
+  // Open inline spans in this paragraph: the mark that opened each (`[`, `*` or `_`) and how many levels it adds.
+  let open: Array<{ mark: string; weight: number }> = [];
+  let inline = 0;
   let start = 0;
   while (start <= text.length) {
     let end = text.indexOf("\n", start);
     if (end < 0) end = text.length;
-    let i = start;
+    const line = text.slice(start, end);
+    start = end + 1;
+
+    const f = FENCE.exec(line);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length) fence = "";
+      continue;
+    }
+    if (f) { fence = f[1]; continue; }
+    if (!line.trim()) { open = []; inline = 0; continue; }
+
+    let i = 0;
     let col = 0;
     let quotes = 0;
-    // Leading indentation and `>` markers, in any mix.
-    for (; i < end; i++) {
-      const c = text.charCodeAt(i);
+    for (; i < line.length; i++) {
+      const c = line.charCodeAt(i);
       if (c === 32) col++;
       else if (c === 9) col += 4;
       else if (c === 62) quotes++;
       else break;
     }
-    let depth = quotes;
-    const ch = text[i];
-    if ((ch === "-" || ch === "*" || ch === "+" || (ch >= "0" && ch <= "9")) && col > 0) depth += Math.floor(col / 2);
-    // Inline openers on the line: a run of the same mark counts once per pair, brackets once each.
-    let marks = 0;
-    let run = 0;
-    let prev = "";
-    for (let j = i; j < end; j++) {
-      const m = text[j];
-      if (m === "[") marks++;
-      if (m === "*" || m === "_") run = m === prev ? run + 1 : 1;
-      else run = 0;
-      if (run === 2) { marks++; run = 0; }
-      prev = m;
+    const lead = line[i];
+    const block = quotes + ((lead === "-" || lead === "*" || lead === "+" || (lead >= "0" && lead <= "9")) && col > 0 ? Math.floor(col / 2) : 0);
+
+    if (!RULE.test(line.slice(i))) {
+      for (let j = i; j < line.length; j++) {
+        const c = line[j];
+        if (c === "\\") { j++; continue; }
+        if (c === "`") {
+          // A code span: skip to the closing run of the same length; an unclosed run is literal.
+          let k = j;
+          while (line[k] === "`") k++;
+          const run = line.slice(j, k);
+          const close = line.indexOf(run, k);
+          j = close >= 0 ? close + run.length - 1 : k - 1;
+          continue;
+        }
+        if (c === "[") { open.push({ mark: "[", weight: 1 }); inline++; continue; }
+        if (c === "]") {
+          const at = open.map((o) => o.mark).lastIndexOf("[");
+          if (at >= 0) { for (const o of open.splice(at)) inline -= o.weight; }
+          continue;
+        }
+        if (c === "*" || c === "_") {
+          let k = j;
+          while (line[k] === c) k++;
+          const before = line[j - 1];
+          const after = line[k];
+          const opens = !space(after);
+          const closes = !space(before);
+          // `_` inside a word (snake_case) is literal, as in CommonMark.
+          const literal = c === "_" && opens && closes;
+          if (!literal) {
+            const at = closes ? open.map((o) => o.mark).lastIndexOf(c) : -1;
+            if (at >= 0) {
+              for (const o of open.splice(at)) inline -= o.weight;
+            } else if (opens) {
+              const weight = Math.min(2, k - j);
+              open.push({ mark: c, weight });
+              inline += weight;
+            }
+          }
+          if (inline + block > max) max = inline + block;
+          j = k - 1;
+          continue;
+        }
+        if (inline + block > max) max = inline + block;
+      }
     }
-    depth = Math.max(depth, marks);
-    if (depth > max) {
-      max = depth;
-      if (max > MAX_NESTING) return max;
-    }
-    start = end + 1;
+    if (block + inline > max) max = block + inline;
+    if (max > MAX_NESTING) return max;
   }
   return max;
 }

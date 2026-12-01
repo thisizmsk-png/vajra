@@ -672,6 +672,28 @@ describe("a Markdown file that nests too deeply or fails to render", () => {
     expect(tooNested(`${">".repeat(MAX_NESTING + 1)} x`)).toBe(true);
   });
 
+  it("counts inline spans open at once, not how many there are; code, fences and dividers are text", () => {
+    // Thirteen bold phrases side by side, and many links on one line: depth one.
+    expect(nestingDepth(Array.from({ length: 13 }, (_, i) => `**bold ${i}**`).join(" and "))).toBe(2);
+    expect(nestingDepth(Array.from({ length: 30 }, (_, i) => `[l${i}](u${i})`).join(" "))).toBe(1);
+    // Dividers, a code span full of stars, a fenced block full of quotes, snake_case words.
+    expect(nestingDepth(`${"*".repeat(50)}\n\n${"- ".repeat(20)}-\n\n${"_ ".repeat(30)}`)).toBe(0);
+    expect(nestingDepth(`a \`${"*a ".repeat(40)}\` b`)).toBe(0);
+    expect(nestingDepth(`\`\`\`\n${">".repeat(200)}\n${"[".repeat(200)}\n\`\`\`\nafter`)).toBe(0);
+    expect(nestingDepth(Array.from({ length: 40 }, (_, i) => `snake_case_${i}`).join(" "))).toBe(0);
+    // Real nesting still counts: emphasis inside emphasis, links inside links.
+    expect(nestingDepth(`${"*a ".repeat(30)}x${" b*".repeat(30)}`)).toBe(30);
+    expect(nestingDepth(`${"[".repeat(30)}x${"]".repeat(30)}`)).toBe(30);
+    // A blank line ends the paragraph: unclosed openers do not carry over.
+    expect(nestingDepth(Array.from({ length: 40 }, () => "[x").join("\n\n"))).toBe(1);
+  });
+
+  it("an ordinary document of many bold phrases and dividers still renders", async () => {
+    view(`# Notes\n\n${Array.from({ length: 20 }, (_, i) => `**item ${i}**`).join(" · ")}\n\n${"*".repeat(50)}\n\n[docs](https://example.com)\n`);
+    expect(await screen.findByRole("heading", { name: "Notes" })).toBeTruthy();
+    expect(screen.queryByText(S.files.md.tooNested)).toBeNull();
+  });
+
   it("a file of a few hundred thousand > shows its source, never crashing the window", async () => {
     view(`${">".repeat(300_000)} deep\n`);
     expect(await screen.findByText(S.files.md.tooNested)).toBeTruthy();
