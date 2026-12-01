@@ -186,11 +186,36 @@ describe("Run view, Evidence (S4a, POS-1.1, US-4.3)", () => {
         { cmd: "tsc --noEmit", exit_code: 0, passed: true, output_tail: null },
       ], "verifier: two tests red"),
     );
-    fireEvent.click(within(screen.getByRole("listitem")).getByRole("button"));
+    fireEvent.click(within(screen.getByRole("listitem")).getAllByRole("button")[0]);
     const d = await screen.findByRole("group", { name: S.run.detail });
     await waitFor(() => expect(d.textContent).toContain("npm test"));
     for (const t of ["aaaaaaa", "/camp/evidence/e.json", "tests red", "t2", S.run.exit(1), S.run.exit(0), "tsc --noEmit", "FAIL src/a.test.ts", "verifier: two tests red"]) expect(d.textContent).toContain(t);
     expect(f.calls.find((c) => c.cmd === "evidence_detail")?.args).toEqual({ slug: "camp", taskId: "t2" });
+  });
+
+  // AC-4.3.1: a pass lists its command, exit 0, evidence path and commit in the row itself, with no click.
+  it("a passing row shows command, exit 0, evidence file and commit without opening it, and copies the full commit", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const head = "0123456789abcdef0123456789abcdef01234567";
+    await open(
+      [row("t2", "ac-2", "pass", { head, path: "/camp/evidence/e.json", commands: 2 })],
+      detail([{ cmd: "npm test", exit_code: 0, passed: true, output_tail: "long output" }, { cmd: "tsc", exit_code: 0, passed: true, output_tail: null }]),
+    );
+    const li = screen.getByRole("listitem");
+    await waitFor(() => expect(li.textContent).toContain("npm test"));
+    for (const t of [S.run.exit(0), "/camp/evidence/e.json", head.slice(0, 7), S.run.moreCommands(1)]) expect(li.textContent).toContain(t);
+    expect(li.textContent).not.toContain("long output"); // long output stays in the details
+    fireEvent.click(within(li).getByRole("button", { name: S.run.copyCommitOf("ac-2") }));
+    expect(writeText).toHaveBeenCalledWith(head);
+    expect(screen.queryByRole("group", { name: S.run.detail })).toBeNull();
+  });
+
+  it("pins an evidence row to the list's width, so its proof line cannot push the Pass badge out of view", () => {
+    // The virtual list sizes a row to its content (max-content); jsdom cannot measure it, so the rule is held at its source.
+    const css = readFileSync(resolve(__dirname, "../src/shell.css"), "utf8");
+    expect(css).toContain(".v-vrow:has(> :is(.v-run__task, .v-run__row)) { width: 100%; }");
+    expect(css).toMatch(/\.v-run__proof \{[^}]*overflow: hidden/);
   });
 
   it("shows who wrote the criterion's task and copies the literal command", async () => {
@@ -200,7 +225,7 @@ describe("Run view, Evidence (S4a, POS-1.1, US-4.3)", () => {
       [row("t2", "ac-2", "fail", { head: "a".repeat(40), path: "/camp/evidence/e.json", owner: "bhima" })],
       detail([{ cmd: "pytest -k large", exit_code: 1, passed: false, output_tail: null }]),
     );
-    fireEvent.click(within(screen.getByRole("listitem")).getByRole("button"));
+    fireEvent.click(within(screen.getByRole("listitem")).getAllByRole("button")[0]);
     const d = await screen.findByRole("group", { name: S.run.detail });
     expect(d.textContent).toContain("bhima");
     fireEvent.click(await within(d).findByRole("button", { name: S.crew.copy(S.run.copyWhat) }));
@@ -219,7 +244,7 @@ describe("Run view, Evidence (S4a, POS-1.1, US-4.3)", () => {
     setTransport(f.transport);
     render(<Run />);
     await screen.findAllByRole("listitem");
-    fireEvent.click(within(screen.getAllByRole("listitem").find((e) => e.textContent?.includes("ac-a"))!).getByRole("button"));
+    fireEvent.click(within(screen.getAllByRole("listitem").find((e) => e.textContent?.includes("ac-a"))!).getAllByRole("button")[0]);
     await waitFor(() => expect(screen.getByRole("group", { name: S.run.detail }).textContent).toContain("ac-a"));
     await waitFor(() => expect(screen.getAllByRole("listitem")[0].textContent).toContain("ac-b"), { timeout: 4000 });
     expect(screen.getByRole("group", { name: S.run.detail }).textContent).toContain("ac-a");
@@ -231,7 +256,7 @@ describe("Run view, Evidence (S4a, POS-1.1, US-4.3)", () => {
       [row("t2", "ac-2", "fail", { head: "a".repeat(40), path: "/camp/evidence/e.json", commands: 1 })],
       detail([{ cmd: "<img src=x onerror=alert(1)>", exit_code: 2, passed: false, output_tail: "<script>window.__pwned=1</script>" }]),
     );
-    fireEvent.click(within(screen.getByRole("listitem")).getByRole("button"));
+    fireEvent.click(within(screen.getByRole("listitem")).getAllByRole("button")[0]);
     const d = await screen.findByRole("group", { name: S.run.detail });
     await waitFor(() => expect(d.textContent).toContain("<script>window.__pwned=1</script>"));
     expect(d.querySelector("script, img")).toBeNull();
@@ -240,18 +265,18 @@ describe("Run view, Evidence (S4a, POS-1.1, US-4.3)", () => {
 
   it("says so when the commands cannot be read or the evidence file is too large", async () => {
     await open([row("t2", "ac-2", "fail", { head: "a".repeat(40), path: "/camp/evidence/e.json" })], { evidence_detail: new Error("boom") });
-    fireEvent.click(within(screen.getByRole("listitem")).getByRole("button"));
+    fireEvent.click(within(screen.getByRole("listitem")).getAllByRole("button")[0]);
     expect((await screen.findByRole("group", { name: S.run.detail })).textContent).toContain("");
     await waitFor(() => expect(screen.getByRole("group", { name: S.run.detail }).textContent).toContain(S.run.detailFailed));
     cleanup();
     await open([row("t2", "ac-2", "fail", { head: "a".repeat(40), path: "/camp/evidence/e.json" })], detail([], null, true));
-    fireEvent.click(within(screen.getByRole("listitem")).getByRole("button"));
+    fireEvent.click(within(screen.getByRole("listitem")).getAllByRole("button")[0]);
     await waitFor(() => expect(screen.getByRole("group", { name: S.run.detail }).textContent).toContain(S.run.detailTruncated));
   });
 
   it("a criterion without evidence says no evidence, never pass", async () => {
     await open([row("t1", "ac-1", "not_run")]);
-    fireEvent.click(within(screen.getByRole("listitem")).getByRole("button"));
+    fireEvent.click(within(screen.getByRole("listitem")).getAllByRole("button")[0]);
     expect((await screen.findByRole("group", { name: S.run.detail })).textContent).toContain(S.run.noEvidence);
   });
 

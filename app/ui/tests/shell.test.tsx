@@ -326,6 +326,19 @@ describe("Shell B frame (FG-03)", () => {
     await waitFor(() => expect(ipc.calls.filter((c) => c.cmd === "project_list").length).toBeGreaterThan(1));
   });
 
+  it("offers Import existing worktrees beside Add project and in the palette, and scans only when chosen (US-1.4)", async () => {
+    const scan = { repos: [], layout: { git: "recognised", transcripts: "recognised" }, truncated: false };
+    boot("#/orch?new=1", { list_campaigns: { campaigns: [] }, resume_targets: { targets: {} }, active_runs: { count: 0, runs: [] }, inbox: { count: 0, items: [] }, project_discover: { found: [], truncated: false }, import_scan: scan });
+    const btn = await screen.findByRole("button", { name: S.frame.importer.open });
+    expect(btn.previousElementSibling?.textContent).toBe(S.frame.addProject);
+    expect(ipc.calls.some((c) => c.cmd === "import_scan")).toBe(false);
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: S.palette.title });
+    fireEvent.click(within(dialog).getByRole("option", { name: new RegExp(S.frame.importer.open) }));
+    expect(await screen.findByRole("dialog", { name: S.frame.importer.title })).toBeTruthy();
+    await waitFor(() => expect(ipc.calls.filter((c) => c.cmd === "import_scan")).toHaveLength(1));
+  });
+
   it("shows no offer when nothing is found", async () => {
     boot("#/orch?new=1", { list_campaigns: { campaigns: [] }, resume_targets: { targets: {} }, active_runs: { count: 0, runs: [] }, inbox: { count: 0, items: [] }, project_discover: { found: [], truncated: false } });
     await screen.findByRole("heading", { name: S.home.start });
