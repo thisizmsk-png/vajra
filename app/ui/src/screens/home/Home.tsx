@@ -17,7 +17,8 @@ import { FolderField } from "../FolderField";
 import { useNotGit } from "../useNotGit";
 import { PreflightList } from "../PreflightList";
 import { ProviderControls, limitText, useProviders } from "../ProviderControls";
-import { toInput, validate } from "./validate";
+import { isShortAsk, toInput, validate } from "./validate";
+import { readDraft, writeDraft } from "../../drafts";
 import type { Draft } from "./validate";
 
 /** `down` is a call the core never answered, as opposed to one it answered with an error. */
@@ -96,7 +97,9 @@ export function Home() {
     : targets;
   const retryCamps = allCamps.state === "error" ? reloadCamps : reloadTargets;
   const campsFailed = allCamps.state === "error" ? S.home.campaignsFailed : S.home.targetsFailed;
-  const [d, setD] = useState<Draft>({ repo: route.params.repo || project?.root || "", ask: "", base: "HEAD", rounds: "3", maxInFlight: "4" });
+  // The ask is kept while you look at another screen (by project): Board and back does not empty it.
+  const askKey = `start:${project?.id ?? ""}`;
+  const [d, setD] = useState<Draft>(() => ({ repo: route.params.repo || project?.root || "", ask: readDraft(askKey), base: "HEAD", rounds: "3", maxInFlight: "4" }));
   // A folder picked by the title bar's Add project arrives as a route param, also when this screen is already open.
   const pickedRepo = route.params.repo;
   // `pick` is a fresh value for every pick, so choosing the same folder again, after the field was edited, still applies.
@@ -121,6 +124,7 @@ export function Home() {
     if (k === "rounds" || k === "maxInFlight") defaultsFor.current = scope;
     // The "Add this folder" offer names the folder Start refused: a different folder in the field is a new question.
     if (k === "repo" && v.trim() !== addPath) setAddPath("");
+    if (k === "ask") writeDraft(askKey, v);
     setD((x) => ({ ...x, [k]: v }));
   };
   const errs = validate(d);
@@ -152,6 +156,7 @@ export function Home() {
     setFail("");
     try {
       const r = await begin();
+      writeDraft(askKey, "");
       go("run", { slug: r.campaign, id: r.run_id, stream: r.stream });
     } catch (e) {
       setFail(problemDetail(e));
@@ -195,7 +200,35 @@ export function Home() {
     if (r.receipt?.state === "done" && r.result) return r.result;
     throw r.error ?? { error: r.receipt?.reason ?? "failed", detail: r.receipt?.detail ?? undefined };
   };
+  // No minimum on what you type. An ask too short for the engine to act on ("fix login") is never sent to it: it goes
+  // to the Director-General, who drafts the run (title, plan, acceptance criteria) for you to start. A folder that is
+  // not a project yet becomes one first, as starting a run in it would make it.
+  const short = isShortAsk(d.ask);
+  const askDirector = async () => {
+    if (inFlight.current) return;
+    const cwd = d.repo.trim();
+    if (!cwd) { setShown(true); return; }
+    inFlight.current = true;
+    setBusy("start");
+    setFail("");
+    try {
+      // The same refusal Start makes: a folder that is not a git repository never becomes a project from here.
+      const g = await api.folderIsGit(cwd).then((v) => v?.git, () => undefined);
+      if (g === false) throw { error: "not_a_git_repo", detail: S.folder.notGit };
+      const id = project?.registered ? project.id : (await api.projectAdd(cwd)).project.id;
+      if (!project?.registered) reloadProjects();
+      await api.askLeadForProject(id, d.ask.trim());
+      writeDraft(askKey, "");
+      go("orch", {}, id);
+    } catch (e) {
+      setFail(problemDetail(e));
+    } finally {
+      setBusy(null);
+      inFlight.current = false;
+    }
+  };
   const start = () => {
+    if (short) return void askDirector();
     setShown(true);
     if (Object.keys(errs).length === 0 && ready) void launch("start", startViaReceipt);
   };
@@ -219,7 +252,6 @@ export function Home() {
 
   useCommands([{ id: "recheck", label: S.home.preflightRetry, run: recheck }]);
 
-  const failing = pre.state === "ok" ? pre.data.rows.filter((r) => !r.ok).length : 0;
   const checksBlock = pre.state === "ok" && !pre.data.start_enabled;
   // A core that does not answer fails every read on this screen for one reason. The checks panel says it once, with
   // the retry; the preferences line would say it again in other words.
@@ -230,7 +262,11 @@ export function Home() {
   const campsDown = coreDown && camps.state === "error" && camps.down;
   const retryAll = () => { recheck(); reloadCamps(); reloadTargets(); reloadProjects(); };
   // An empty ask is also said beside Start (the ask box can be scrolled out of sight), not only on the box.
-  const why = notGit ? S.folder.startNeedsRepo : checksBlock ? S.home.startNeedsChecks(failing) : pre.state === "error" ? S.home.startNeedsAnswer : shown && errs.ask ? errs.ask : "";
+  // The one thing in the way, in words, with the button that fixes it. Every check, pass or fail, with its version and
+  // location, is behind Details: nobody has to read nine rows to learn that one of them needs a click.
+  const blocker = pre.state === "ok" && !pre.data.start_enabled ? pre.data.rows.find((r) => !r.ok && !r.advisory) ?? null : null;
+  const blockerText = blocker ? S.home.blocker[blocker.name] ?? S.home.blockerOther(S.home.checkNames[blocker.name] ?? blocker.name) : "";
+  const why = notGit ? S.folder.startNeedsRepo : short ? "" : checksBlock ? S.home.startNeedsSetup : pre.state === "error" ? S.home.startNeedsAnswer : shown && errs.ask ? errs.ask : "";
   const repoName = basename(d.repo);
 
   return (
@@ -253,7 +289,8 @@ export function Home() {
             onSubmit={(e) => { e.preventDefault(); start(); }}
             onKeyDown={(e) => { if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); if (!e.repeat) start(); } }}>
             <div className="v-launch__ask">
-              <Input type="textarea" rows={3} label={S.home.ask} placeholder={S.home.ask} value={d.ask} onChange={set("ask")} error={err("ask")} />
+              <Input type="textarea" rows={3} label={S.home.ask} placeholder={S.home.ask} value={d.ask} onChange={set("ask")} error={err("ask")}
+                hint={short ? S.home.shortAskHint : undefined} />
             </div>
             <div className="v-launch__row">
               <div className="v-launch__repo"><FolderField label={S.home.repo} hint={S.home.repoHint} value={d.repo} onChange={set("repo")} error={err("repo") ?? (notGit ? S.folder.notGit : undefined)} /></div>
@@ -272,9 +309,10 @@ export function Home() {
               </details>
               {/* A disabled button with no reason is a dead end: the checks that block it are further down the page. */}
               {why && <p id="v-launch-why" className="v-launch__why">{why}</p>}
-              <Button variant="primary" onClick={start} disabled={!ready} busy={busy === "start"} aria-keyshortcuts={ariaShortcut(START_KEYS)}
+              {/* A short ask is the Director-General's to draft, which needs none of the Start checks to pass. */}
+              <Button variant="primary" onClick={start} disabled={short ? notGit : !ready} busy={busy === "start"} aria-keyshortcuts={ariaShortcut(START_KEYS)}
                 aria-describedby={why ? "v-launch-why" : undefined}>
-                {busy === "start" ? S.home.starting : S.home.startButton}
+                {short ? S.home.askDirector : busy === "start" ? S.home.starting : S.home.startButton}
                 <Kbd keys={START_KEYS} decorative />
               </Button>
             </div>
@@ -293,15 +331,21 @@ export function Home() {
               ? <Problem title={S.home.coreDown} detail={pre.state === "error" ? pre.text : projectsError} retry={retryAll} />
               : pre.state === "error" && <Problem title={S.home.preflightFailed} detail={pre.text} retry={recheck} />}
             {pre.state === "ok" && (
-              <details open={failing > 0}>
-                <summary className="v-home__checksum">
-                  <StatusDot status={!pre.data.start_enabled ? "fail" : failing ? "blocked" : "pass"} label={S.home.checksSummary(pre.data.rows.length - failing, pre.data.rows.length)} />
-                  <span className="v-home__checksall">{S.home.checksAll}</span>
-                </summary>
-                <PreflightList rows={pre.data.rows} />
-              </details>
+              <>
+                <div className="v-home__state">
+                  {blocker
+                    ? <StatusDot status="blocked" label={blockerText} />
+                    : <StatusDot status="pass" label={S.home.ready} />}
+                  {/* Setup has the fix for every one of these as a button (sign in, install, turn on). */}
+                  {blocker && <Button size="sm" variant="primary" onClick={() => go("launch", { setup: "1" })}>{S.home.fixInSetup}</Button>}
+                </div>
+                <details className="v-home__details">
+                  <summary className="v-home__checksum"><span className="v-home__checksall">{S.home.details}</span></summary>
+                  <PreflightList rows={pre.data.rows} />
+                  <CheckedAt at={checkedAt} />
+                </details>
+              </>
             )}
-            <CheckedAt at={checkedAt} />
           </section>
 
           <section className="v-panel v-home__runs" aria-labelledby="v-home-camps">

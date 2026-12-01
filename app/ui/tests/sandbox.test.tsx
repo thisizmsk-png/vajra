@@ -8,7 +8,7 @@ import { setTransport } from "../src/ipc";
 import { diffLines, parseSandboxPlan, parseSandboxResult } from "../src/sandboxContract";
 import { SandboxPanel, SandboxSheet, sandboxState } from "../src/screens/settings/SandboxSheet";
 import { failure } from "../src/screens/orch/dgApi";
-import { sandboxRow } from "../src/welcome/model";
+import { derive } from "../src/welcome/model";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
 
@@ -81,9 +81,13 @@ describe("state of the sandbox", () => {
     expect(sandboxState(off.ok ? off.value : null)).toBe("off");
     expect(sandboxState({ kind: "manual", code: "engine_missing" })).toBe("needsEngine");
     expect(sandboxState(null)).toBe("unknown");
-    // Welcome: recommended, never a failing check, so Start run is never blocked by it.
-    expect(sandboxRow("off").kind).toBe("warn");
-    expect(sandboxRow("on").kind).toBe("pass");
+    // Setup's safety step: off needs you (the Director-General cannot be asked without it), on is ready, and before
+    // the engine is in it waits for the engine rather than being a blocker of its own.
+    const engine = { installed: true, command: "", state: "installed" as const, one_click: true, reason: null, line: null, agents_missing: 0 };
+    const at = (sandbox: "on" | "off" | "needsEngine") => derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [], engine, sandbox }).steps.safety;
+    expect([at("off").kind, at("off").ready]).toEqual(["warn", false]);
+    expect([at("on").kind, at("on").ready]).toEqual(["pass", true]);
+    expect([at("needsEngine").kind, at("needsEngine").ready]).toEqual(["todo", false]);
   });
 });
 
@@ -124,8 +128,9 @@ describe("the sandbox sheet", () => {
   });
 
   it("never sends the user to another app or says cloud", () => {
-    const all = JSON.stringify(S.sandbox) + JSON.stringify(S.welcome.sandbox);
-    expect(all).not.toMatch(/\/sandbox|cloud sandbox|Claude Code|enable-sandbox/i);
+    const all = JSON.stringify(S.sandbox) + JSON.stringify({ ...S.welcome.safety, guardDetails: "" });
+    // The owner's "what is a cloud sandbox": the word does not appear at all, not even to deny it.
+    expect(all).not.toMatch(/\/sandbox|cloud|Claude Code|enable-sandbox/i);
   });
 
   it("says the old file was put back when the doctor check fails", async () => {

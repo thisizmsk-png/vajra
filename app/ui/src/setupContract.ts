@@ -39,7 +39,9 @@ const ENGINE_REASONS: readonly EngineReason[] = ["leftover_folder", "no_bundled_
 export type EngineLine = "bundled" | "skills_copy";
 const ENGINE_LINES: readonly EngineLine[] = ["bundled", "skills_copy"];
 /** `command` is empty, and `line` null, when there is no line to paste. A command is kept only with a known `line`. */
-export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null; line: EngineLine | null }
+/** `agents_missing`: how many of the agents the installed engine's workflows call are not in Claude Code's agents folder
+ *  (the engine install adds them). Null when the core did not say (no engine installed, or an older core). */
+export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null; line: EngineLine | null; agents_missing: number | null }
 export interface SetupList { rows: SetupRow[]; engine: EngineRow }
 
 type O = Record<string, unknown>;
@@ -82,7 +84,8 @@ export function parseSetupList(v: unknown): ParseResult<SetupList> {
   // A line whose kind isn't known is never shown: the small print under it could not say what it does.
   const line = v.engine.command !== "" && ENGINE_LINES.includes(v.engine.line as EngineLine) ? (v.engine.line as EngineLine) : null;
   const reason = ENGINE_REASONS.includes(v.engine.reason as EngineReason) && state !== "installed" ? (v.engine.reason as EngineReason) : null;
-  const engine: EngineRow = { installed: v.engine.installed && state === "installed", command: line ? v.engine.command : "", state, one_click: (known || v.engine.state === undefined) && state !== "installing" && v.engine.one_click === true, reason, line };
+  const engine: EngineRow = { installed: v.engine.installed && state === "installed", command: line ? v.engine.command : "", state, one_click: (known || v.engine.state === undefined) && state !== "installing" && v.engine.one_click === true, reason, line,
+    agents_missing: Number.isInteger(v.engine.agents_missing) && (v.engine.agents_missing as number) >= 0 ? (v.engine.agents_missing as number) : null };
   return { ok: true, value: { rows, engine } };
 }
 
@@ -106,7 +109,9 @@ export interface SetupPlan {
   /** The engine install's pinned facts (method `engine_bundle`), shown on its sheet. Null for a harness plan. */
   engine: EnginePin | null;
 }
-export interface EnginePin { case: string; old_version: string | null; tgz_sha256: string; build: string; workflows: string[]; differs: number | null }
+/** `agents` and `skills`: the bundled agent files and skill folders this install adds (the ones with nothing of that
+ *  name there now). Empty from a core that does not send them. */
+export interface EnginePin { case: string; old_version: string | null; tgz_sha256: string; build: string; workflows: string[]; differs: number | null; agents: string[]; skills: string[] }
 export type PlanAnswer = { kind: "plan"; plan: SetupPlan } | { kind: "manual"; code: string };
 
 const texts = (v: unknown, n: number, max = 4096): string[] | null =>
@@ -151,8 +156,12 @@ function enginePin(v: unknown): EnginePin | null {
   const old = optText(v.old_version, 64);
   const workflows = Array.isArray(v.workflows) && v.workflows.length === 0 ? [] : texts(v.workflows, 32, 128);
   const differs = v.differs === null || v.differs === undefined ? null : Number.isInteger(v.differs) && (v.differs as number) >= 0 ? (v.differs as number) : undefined;
-  if (old === undefined || !workflows || differs === undefined) return null;
-  return { case: v.case as string, old_version: old, tgz_sha256: v.tgz_sha256, build: v.build, workflows, differs };
+  // A name list that is present but malformed refuses the plan: the sheet never shows less than what was consented.
+  const names = (x: unknown): string[] | null => (x === undefined || (Array.isArray(x) && x.length === 0) ? [] : texts(x, 256, 128));
+  const agents = names(v.agents);
+  const skills = names(v.skills);
+  if (old === undefined || !workflows || differs === undefined || !agents || !skills) return null;
+  return { case: v.case as string, old_version: old, tgz_sha256: v.tgz_sha256, build: v.build, workflows, differs, agents, skills };
 }
 
 export function parseSetupPlan(v: unknown): ParseResult<PlanAnswer> {

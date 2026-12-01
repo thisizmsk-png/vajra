@@ -64,7 +64,11 @@ const tauri: Transport = {
 
 let transport: Transport = tauri;
 /** Tests install a fake; pass nothing to restore the real transport. */
-export const setTransport = (t?: Transport) => void (transport = t ?? tauri);
+export const setTransport = (t?: Transport) => { transport = t ?? tauri; resets.forEach((fn) => fn()); };
+/** State kept across screens that came from the core (the setup facts) is dropped when the core is swapped: another
+ *  transport is another machine as far as a kept answer goes. */
+const resets = new Set<() => void>();
+export const onTransportReset = (fn: () => void) => void resets.add(fn);
 
 const call = <T>(cmd: string, args?: Record<string, unknown>) => transport.call(cmd, args) as Promise<T>;
 /** For a feature's own command module (files/api.ts): the same transport, so `setTransport(fake)` covers it. */

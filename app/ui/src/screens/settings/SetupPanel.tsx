@@ -106,17 +106,30 @@ function EngineFacts({ p }: { p: SetupPlan }) {
       {e.differs !== null && <><dt>{C.engineField.differs}</dt><dd>{C.engineDiffers(e.differs)}</dd></>}
       <dt>{C.engineField.bundle}</dt><dd><code className="v-prov__path">{e.tgz_sha256}</code></dd>
       {e.workflows.length > 0 && <><dt>{C.engineField.workflows}</dt><dd><code className="v-prov__path">{e.workflows.join(", ")}</code></dd></>}
+      {e.agents.length > 0 && <><dt>{C.engineField.agents}</dt><dd><code className="v-prov__path">{e.agents.join(", ")}</code></dd></>}
+      {e.skills.length > 0 && <><dt>{C.engineField.skills}</dt><dd><code className="v-prov__path">{e.skills.join(", ")}</code></dd></>}
     </>
   );
 }
 
 /** ADR-17 17b: the one-click sheet. Shows the exact command and everything it binds; Install asks the core for a
  * consent token on that plan's hash and runs with it. The token lives only in this click's local. */
-export function OneClick({ row, reload, opened }: { row: Target; reload: () => Promise<void>; opened: () => void }) {
+/** `guided` (the setup flow): the plan is read as soon as the sheet shows (reading it changes nothing), so installing is
+ * one click; the sheet says in a sentence what will be added, and the exact command, hash and file lists are under
+ * Details, there before the click. `label` names the button. Settings leaves both out and shows everything. */
+export function OneClick({ row, reload, opened, guided = false, label }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const titleId = useId();
   const out = useOutput(`setup-${row.id}`, s.at === "running");
   const eng = row.engine === true;
+  const auto = useRef(false);
+  useEffect(() => {
+    if (!guided || auto.current) return;
+    auto.current = true;
+    plan();
+  // Once, when the guided sheet first shows.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [guided]);
   const plan = () => {
     opened();
     setS({ at: "planning" });
@@ -147,9 +160,7 @@ export function OneClick({ row, reload, opened }: { row: Target; reload: () => P
   const p = s.plan;
   const verb = eng ? C.engineVerb[p.engine?.case ?? "fresh"] ?? C.engineVerb.fresh : row.state === "broken" ? C.repair(row.name) : C.install(row.name);
   const notes = eng ? C.engineNote : C.note;
-  return (
-    <section className="v-setup__sheet" aria-labelledby={titleId}>
-      <h4 id={titleId} className="v-prov__title">{eng ? C.engineSheetTitle : C.sheetTitle(row.name)}</h4>
+  const facts = (
       <dl className="v-prov__facts">
         <dt>{C.field.command}</dt><dd><code className="v-prov__path">{p.command.join(" ")}</code></dd>
         <dt>{C.field.source}</dt><dd>{p.source}</dd>
@@ -176,7 +187,45 @@ export function OneClick({ row, reload, opened }: { row: Target; reload: () => P
         {p.deps.length > 0 && <><dt>{C.field.deps}</dt><dd>{p.deps.join(", ")}</dd></>}
         {p.needs_admin && <><dt>{C.field.admin}</dt><dd><code className="v-prov__path">{p.needs_admin.path}</code></dd></>}
       </dl>
-      {p.notes.map((n) => notes[n] && <Text key={n} variant="body-sm" muted>{notes[n]}</Text>)}
+  );
+  const noteLines = p.notes.map((n) => notes[n] && <Text key={n} variant="body-sm" muted>{notes[n]}</Text>);
+  const progress = (
+    <>
+      {s.at === "running" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.running}</Text></p>}
+      {s.at === "done" && <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[s.report.outcome] ?? C.outcome.broken}</Text></p>}
+      {s.at === "done" && s.report.backup && <Text variant="body-sm" muted>{C.engineBackup(s.report.backup)}</Text>}
+    </>
+  );
+  if (guided) {
+    const e = p.engine;
+    return (
+      <div className="v-setup__guided">
+        {s.at === "plan" && !p.needs_admin && (
+          <div className="v-setup__actions">
+            <Button size="sm" variant="primary" onClick={() => install(p)} data-autofocus>{label ?? verb}</Button>
+            {e && <Text as="span" variant="body-sm" muted>{C.guidedAdds(e.agents.length, e.skills.length)}</Text>}
+          </div>
+        )}
+        {p.needs_admin && <Text variant="body-sm">{C.admin[p.needs_admin.reason] ?? C.admin.not_writable}</Text>}
+        {progress}
+        <details className="v-wel__details">
+          <summary>{S.welcome.details}</summary>
+          <div className="v-wel__detailsbody">
+            {facts}
+            {noteLines}
+            {(s.at === "running" || s.at === "done") && out.lines.length > 0 && (
+              <pre className="v-setup__output" aria-label={C.output(row.name)}>{out.lines.join("\n")}</pre>
+            )}
+          </div>
+        </details>
+      </div>
+    );
+  }
+  return (
+    <section className="v-setup__sheet" aria-labelledby={titleId}>
+      <h4 id={titleId} className="v-prov__title">{eng ? C.engineSheetTitle : C.sheetTitle(row.name)}</h4>
+      {facts}
+      {noteLines}
       {eng && s.at === "plan" && <Text variant="body-sm" muted>{C.engineRestart}</Text>}
       {p.needs_admin && <Text variant="body-sm">{C.admin[p.needs_admin.reason] ?? C.admin.not_writable}</Text>}
       {s.at === "plan" && !p.needs_admin && (

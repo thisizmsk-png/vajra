@@ -40,7 +40,7 @@ describe("fixture mode (dev ?fixture)", () => {
   it("has a first run whose checks stop a start, so that state can be looked at", async () => {
     installFixture("blocked");
     render(<Home />);
-    expect(await screen.findByText(S.home.startNeedsChecks(1))).toBeTruthy();
+    expect(await screen.findByText(S.home.startNeedsSetup)).toBeTruthy();
     expect(screen.getByRole("button", { name: S.home.startButton }).getAttribute("aria-disabled")).toBe("true");
   });
 });

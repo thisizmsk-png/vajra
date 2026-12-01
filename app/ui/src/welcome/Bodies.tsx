@@ -1,42 +1,55 @@
-// The open bodies of the three setup rows: the project folder, the agent and the engine. Each takes what it shows and what a
-// click does; none of them calls the core itself, so the welcome owns every read and write.
+// The open bodies of the five setup steps. Each is one sentence on what the step is and why, with its action first;
+// versions, locations and the Terminal way are under Details. None of them keeps what it was told: every fact comes in
+// as a prop, so opening a step again shows it as it is now.
 import { useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
-import { Button, Input, StatusDot, Text } from "../../components/ui/base";
+import type { KeyboardEvent, ReactNode } from "react";
+import { Button, Input, Text } from "../../components/ui/base";
 import { S } from "../../strings";
 import { api } from "../ipc";
 import { OneClick, Steps } from "../screens/settings/SetupPanel";
-import { ProviderIcon } from "../screens/ProviderIcon";
+import { SandboxSheet } from "../screens/settings/SandboxSheet";
 import { Problem } from "../screens/states";
 import { openSignIn } from "../terminal/TerminalDock";
-import type { SetupList, SetupRow } from "../setupContract";
-import type { AgentInfo, Picked, Read, Repo, Repos, Tools } from "./model";
-import { agentReady, agentSignedIn, agentSignedOut, agentUnsure, reason } from "./model";
-import type { CheckKind } from "./CheckRow";
+import type { EngineRow } from "../setupContract";
+import type { AgentInfo, Picked, Read, Repo, Repos, Sandbox, Tools } from "./model";
+import { agentSignedIn, agentSignedOut, agentUnsure, CLAUDE, reason } from "./model";
 
 const C = S.welcome;
+
+/** The small disclosure every step uses for what an engineer may want to see and nobody has to read. */
+export function Details({ children, label = C.details }: { children: ReactNode; label?: string }) {
+  return (
+    <details className="v-wel__details">
+      <summary>{label}</summary>
+      <div className="v-wel__detailsbody">{children}</div>
+    </details>
+  );
+}
+
+const Fact = ({ name, value }: { name: string; value: string }) => (
+  <><dt>{name}</dt><dd><code className="v-prov__path">{value}</code></dd></>
+);
 
 /* ---- 1. Project folder --------------------------------------------------------------------------------------------- */
 
 export interface FolderProps {
   repos: Repos;
   picked: Picked;
-  /** Adding a project is a write: it waits for the person's pick. `others` are added too when the box is ticked. */
-  onUse: (root: string, others: Repo[]) => void;
+  /** Adding a project is a write: it waits for the person's pick. */
+  onUse: (root: string) => void;
   busy: boolean;
   error: string;
   onLookAgain: () => void;
 }
 
 export function FolderBody({ repos, picked, onUse, busy, error, onLookAgain }: FolderProps) {
-  const [also, setAlso] = useState(false);
   const [path, setPath] = useState("");
   const [pickFail, setPickFail] = useState(false);
   const choose = async () => {
     setPickFail(false);
     try {
       const p = await api.chooseFolder(C.folder.chooseTitle, picked?.root);
-      if (p) onUse(p, []);
+      if (p) onUse(p);
     } catch {
       setPickFail(true);
     }
@@ -52,201 +65,192 @@ export function FolderBody({ repos, picked, onUse, busy, error, onLookAgain }: F
     all[(at + dir + all.length) % all.length]?.focus();
   };
   const found = repos.at === "found" ? repos : null;
-  const others = found ? found.list.filter((r) => r.root !== picked?.root) : [];
-  const picker = (
-    <div className="v-wel__row">
-      <Button size="sm" onClick={() => void choose()} disabled={busy} data-autofocus={!found || undefined}>{found ? C.folder.chooseAnother : C.folder.choose}</Button>
-    </div>
-  );
   const paste = (
-    <form className="v-wel__paste" onSubmit={(e) => { e.preventDefault(); if (path.trim()) onUse(path.trim(), []); }}>
-      <span className="v-wel__orpaste" aria-hidden="true">{C.folder.pastePath}</span>
+    <form className="v-wel__paste" onSubmit={(e) => { e.preventDefault(); if (path.trim()) onUse(path.trim()); }}>
       <div className="v-wel__path"><Input label={C.folder.pathLabel} placeholder={C.folder.pathPlaceholder} value={path} onChange={setPath} /></div>
       <Button size="sm" type="submit" disabled={busy || !path.trim()}>{C.folder.usePath}</Button>
     </form>
   );
   return (
     <>
-      {repos.at === "loading" && <div role="status"><Text variant="body-sm">{C.folder.looking}</Text></div>}
       {found && (
-        <>
-          <Text variant="body-sm">{C.folder.foundHint(found.list.length)}</Text>
-          <div className="v-wel__repos" role="radiogroup" aria-label={C.folder.repos} ref={radios} onKeyDown={move}>
-            {found.list.map((r, i) => {
-              const on = picked?.root === r.root;
-              const tab = on || (!picked && i === 0);
-              return (
-                <button key={r.root} type="button" role="radio" aria-checked={on} tabIndex={tab ? 0 : -1} className="v-wel__repo" disabled={busy}
-                  data-autofocus={tab || undefined} onClick={() => onUse(r.root, also ? found.list.filter((x) => x.root !== r.root) : [])}>
-                  <span className="v-wel__radio" aria-hidden="true" />
-                  <span className="v-wel__name">{r.name}</span>
-                  <span className="v-wel__rpath">{r.root}</span>
-                  {r.worktrees > 0 && <span className="v-wel__wt">{C.folder.worktrees(r.worktrees)}</span>}
-                </button>
-              );
-            })}
-          </div>
-          {found.truncated && <Text variant="body-sm" muted>{C.folder.truncated}</Text>}
-          <div className="v-wel__row v-wel__row--split">
-            {(others.length > 0 || (!picked && found.list.length > 1)) && (
-              <label className="v-wel__also">
-                <input type="checkbox" checked={also} onChange={(e) => setAlso(e.target.checked)} />
-                <span>{C.folder.alsoAdd(Math.max(found.list.length - 1, 1))}</span>
-              </label>
-            )}
-            {picker}
-          </div>
-        </>
-      )}
-      {repos.at === "none" && (
-        <>
-          <Text variant="body-sm">{C.folder.noneBody}</Text>
-          {picker}
-          {paste}
-          <Text variant="body-sm" muted>{C.folder.noneNeed}</Text>
-        </>
+        <div className="v-wel__repos" role="radiogroup" aria-label={C.folder.repos} ref={radios} onKeyDown={move}>
+          {found.list.map((r: Repo, i) => {
+            const on = picked?.root === r.root;
+            const tab = on || (!picked && i === 0);
+            return (
+              <button key={r.root} type="button" role="radio" aria-checked={on} tabIndex={tab ? 0 : -1} className="v-wel__repo" disabled={busy}
+                data-autofocus={tab || undefined} onClick={() => onUse(r.root)}>
+                <span className="v-wel__radio" aria-hidden="true" />
+                <span className="v-wel__name">{r.name}</span>
+                <span className="v-wel__rpath">{r.root}</span>
+                {r.worktrees > 0 && <span className="v-wel__wt">{C.folder.worktrees(r.worktrees)}</span>}
+              </button>
+            );
+          })}
+        </div>
       )}
       {repos.at === "failed" && (
-        <>
-          <div className="v-wel__notice" role="alert">
-            <Text variant="label">{C.folder.failedTitle}</Text>
-            <Text variant="body-sm">{C.folder.failedBody(repos.detail)}</Text>
-          </div>
-          <div className="v-wel__row">
-            <Button size="sm" onClick={() => void choose()} disabled={busy} data-autofocus>{C.folder.choose}</Button>
-            <Button size="sm" variant="ghost" onClick={onLookAgain}>{C.folder.again}</Button>
-            <Text variant="body-sm" muted>{C.folder.failedHint}</Text>
-          </div>
-          {paste}
-        </>
+        <div className="v-wel__notice" role="alert">
+          <Text variant="label">{C.folder.failedTitle}</Text>
+          <Text variant="body-sm">{C.folder.failedBody(repos.detail)}</Text>
+        </div>
       )}
+      <div className="v-wel__row">
+        <Button size="sm" variant={found || picked ? "secondary" : "primary"} onClick={() => void choose()} disabled={busy} data-autofocus={(!found && repos.at !== "loading") || undefined}>
+          {found || picked ? C.folder.chooseAnother : C.folder.choose}
+        </Button>
+        {repos.at === "failed" && <Button size="sm" variant="ghost" onClick={onLookAgain}>{C.folder.again}</Button>}
+        {repos.at === "loading" && <span role="status" className="v-text v-text--body-sm v-text--muted">{C.folder.looking}</span>}
+      </div>
+      <Text variant="body-sm" muted>{C.folder.why}</Text>
+      {found?.truncated && <Text variant="body-sm" muted>{C.folder.truncated}</Text>}
       {pickFail && <div role="alert"><Text variant="body-sm">{C.folder.pickFailed}</Text></div>}
       {error && <div role="alert"><Text variant="body-sm">{error}</Text></div>}
+      <Details label={picked ? C.details : C.folder.pastePath}>
+        {picked && <dl className="v-prov__facts"><Fact name={C.folder.location} value={picked.root} /></dl>}
+        {paste}
+      </Details>
     </>
   );
 }
 
-/* ---- 2. Agent ------------------------------------------------------------------------------------------------------- */
+/* ---- 2. Claude Code ------------------------------------------------------------------------------------------------- */
 
-interface AgentLine { kind: CheckKind; word: string }
-function lineOf(a: AgentInfo): AgentLine {
-  if (agentSignedIn(a)) return { kind: "pass", word: C.agent.state.signed_in };
-  if (agentSignedOut(a)) return { kind: "warn", word: C.agent.state.signed_out };
-  if (agentUnsure(a)) return { kind: "warn", word: C.agent.state.cannot_tell };
-  if (a.row.state === "broken") return { kind: "fail", word: S.setup.state.broken };
-  return { kind: "todo", word: C.agent.state.not_installed };
-}
-const DOT = { pass: "pass", warn: "needs_approval", todo: "pending", fail: "fail" } as const;
-
-export interface AgentProps {
+export interface ClaudeProps {
   agents: Read<AgentInfo[]>;
   tools: Tools;
   onInstallTools: () => Promise<string>;
   reload: () => Promise<void>;
-  retry: () => void;
   error: string;
 }
 
-export function AgentBody({ agents, tools, onInstallTools, reload, retry, error }: AgentProps) {
+export function ClaudeBody({ agents, tools, onInstallTools, reload, error }: ClaudeProps) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  const [more, setMore] = useState<string | null>(null);
-  const signedOut = Array.isArray(agents) && agents.some(agentSignedOut);
-  const install = () => {
+  const installTools = () => {
     setBusy(true);
-    onInstallTools().then(setNote, (e) => setNote(reason(e) || C.agent.toolsFailed)).finally(() => setBusy(false));
+    onInstallTools().then(setNote, (e) => setNote(reason(e) || C.claude.toolsFailed)).finally(() => setBusy(false));
   };
-  return (
-    <>
-      {tools === "missing" && (
-        <>
-          <div className="v-wel__line">
-            <StatusDot status="pending" label={S.welcome.word.todo} />
-            <span className="v-wel__grow">{C.agent.toolsName}</span>
-            <Button size="sm" onClick={install} busy={busy} data-autofocus>{C.agent.toolsInstall}</Button>
-          </div>
-          <Text variant="body-sm" muted>{C.agent.toolsHelp}</Text>
-          <div role="status" className="v-wel__live">{note && <Text variant="body-sm">{note}</Text>}</div>
-          <hr className="v-wel__sep" />
-        </>
-      )}
-      {agents === "loading" && <Text variant="body-sm">{C.checking}</Text>}
-      {agents === "failed" && <Problem title={C.agent.failed} detail={error} retry={retry} />}
-      {Array.isArray(agents) && (
-        <>
-          <Text variant="body-sm" muted>{signedOut ? C.agent.signInHelp : agents.some(agentReady) ? "" : C.agent.needOne}</Text>
-          <ul className="v-wel__agents">
-            {agents.map((a) => {
-              const l = lineOf(a);
-              const installed = a.row.state === "installed";
-              const off = !installed;
-              return (
-                <li key={a.row.id}>
-                  <div className="v-wel__line">
-                    <span className="v-wel__mark"><ProviderIcon family={a.row.id} /></span>
-                    <span className="v-wel__aname">{a.row.name}</span>
-                    <span className="v-wel__astate"><StatusDot status={DOT[l.kind]} label={l.word} /></span>
-                    <span className="v-wel__grow v-wel__ver">{a.row.version}</span>
-                    {agentSignedOut(a) && a.row.can_sign_in && (
-                      <Button size="sm" data-autofocus onClick={() => openSignIn({ id: a.row.id, label: S.welcome.agent.signInTab(a.row.name) })}>{C.agent.signIn(a.row.name)}</Button>
-                    )}
-                    {off && (
-                      <Button size="sm" variant={a.row.one_click ? "secondary" : "ghost"} aria-expanded={more === a.row.id}
-                        data-autofocus={(!signedOut && tools !== "missing" && !agents.some(agentReady) && a.row.one_click) || undefined}
-                        onClick={() => setMore(more === a.row.id ? null : a.row.id)}>
-                        {a.row.one_click ? S.welcome.agent.install(a.row.name) : C.agent.yourself}
-                      </Button>
-                    )}
-                  </div>
-                  {off && more === a.row.id && (
-                    <div className="v-wel__more">
-                      {a.row.one_click && <OneClick row={a.row} reload={reload} opened={() => undefined} />}
-                      {!a.row.one_click && <Steps row={a.row} />}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </>
-      )}
-    </>
+  if (tools === "missing") {
+    return (
+      <>
+        <div className="v-wel__row"><Button size="sm" variant="primary" onClick={installTools} busy={busy} data-autofocus>{C.claude.toolsInstall}</Button></div>
+        <Text variant="body-sm" muted>{C.claude.toolsWhy}</Text>
+        <div role="status" className="v-wel__live">{note && <Text variant="body-sm">{note}</Text>}</div>
+      </>
+    );
+  }
+  if (agents === "loading") return <Text variant="body-sm" muted>{C.checking}</Text>;
+  if (agents === "failed") return <Problem title={C.claude.failed} detail={error} retry={() => void reload()} />;
+  const me = agents.find((a) => a.row.id === CLAUDE);
+  const row = me?.row;
+  const facts = row && (row.version || row.path) ? (
+    <Details>
+      <dl className="v-prov__facts">
+        {row.version && <Fact name={C.claude.version} value={row.version} />}
+        {row.path && <Fact name={C.claude.location} value={row.path} />}
+      </dl>
+    </Details>
+  ) : null;
+  const signIn = (primary: boolean) => row && row.can_sign_in && (
+    <div className="v-wel__row">
+      <Button size="sm" variant={primary ? "primary" : "secondary"} data-autofocus={primary || undefined}
+        onClick={() => openSignIn({ id: row.id, label: C.claude.signInTab(row.name) })}>{C.claude.signIn}</Button>
+    </div>
   );
+  if (!me || !row || row.state !== "installed") {
+    // One click where its source passed the security review; otherwise its maker's own steps, which are under Details.
+    if (row?.one_click) {
+      return (
+        <>
+          <OneClick row={row} reload={reload} opened={() => undefined} guided label={C.claude.install} />
+          <Text variant="body-sm" muted>{C.claude.installWhy}</Text>
+        </>
+      );
+    }
+    return (
+      <>
+        <Text variant="body-sm">{C.claude.yourselfWhy}</Text>
+        {row && <Details label={S.setup.vendorSteps(row.name)}><Steps row={row} /></Details>}
+      </>
+    );
+  }
+  if (agentSignedIn(me)) return <><Text variant="body-sm" muted>{C.claude.readyWhy}</Text>{facts}</>;
+  if (agentUnsure(me)) return <>{signIn(false)}<Text variant="body-sm" muted>{C.claude.unsureWhy}</Text>{facts}</>;
+  return <>{signIn(agentSignedOut(me))}<Text variant="body-sm" muted>{C.claude.signInWhy}</Text>{facts}</>;
 }
 
 /* ---- 3. Engine ------------------------------------------------------------------------------------------------------ */
 
-export function EngineBody({ engine, reload }: { engine: SetupList["engine"] | null; reload?: () => Promise<void> }) {
+/** The Terminal way, for a build that cannot install the engine itself. Under Details: nobody is asked to type it. */
+function TerminalLine({ engine }: { engine: EngineRow }) {
   const [copy, setCopy] = useState("");
-  const [opened, setOpened] = useState(false);
-  // Once the sheet is opened it stays mounted, whatever a refresh reports (installing, installed, no line), so its
-  // output, outcome and restart guidance survive until the user leaves the step.
-  const sheet = reload && engine && (engine.one_click || opened)
-    ? <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} />
-    : null;
-  if (engine?.installed) return <>{sheet}{!sheet && <Text variant="body-sm" muted>{C.engine.readyBody}</Text>}</>;
-  if (!engine) return <Text variant="body-sm">{C.checking}</Text>;
+  if (!engine.line) return null;
   const doCopy = () => {
     const w = navigator.clipboard?.writeText(engine.command);
     if (!w) return setCopy(C.engine.copyFailed);
     w.then(() => setCopy(C.engine.copied), () => setCopy(C.engine.copyFailed));
   };
-  // Walkthrough F2: no line that would work (a leftover folder, or no checked engine copy in this app) is a plain
-  // message, never a line that can only fail.
-  if (!engine.line) return <>{sheet}<Text variant="body-sm">{engine.reason === "leftover_folder" ? C.engine.leftover : C.engine.noBundle}</Text></>;
   return (
-    <>
-      {sheet}
-      <Text variant="body-sm">{engine.one_click ? C.engine.introOrTerminal : C.engine.intro}</Text>
+    <Details label={C.engine.yourself}>
       <ol className="v-wel__steps">{C.engine.steps.map((s) => <li key={s}>{s}</li>)}</ol>
       <div className="v-wel__codewrap">
         <pre className="v-wel__code" tabIndex={0} aria-label={C.engine.lines}>{engine.command}</pre>
-        <Button size="sm" onClick={doCopy} data-autofocus>{C.engine.copy}</Button>
+        <Button size="sm" onClick={doCopy}>{C.engine.copy}</Button>
       </div>
       <div role="status" className="v-wel__live">{copy && <Text variant="body-sm">{copy}</Text>}</div>
       <Text variant="body-sm" muted>{C.engine.changes[engine.line]}</Text>
+    </Details>
+  );
+}
+
+/** `label`: the install button's words (the agents step reuses this body to add what is missing). */
+export function EngineBody({ engine, reload, why = C.engine.why, label }: { engine: EngineRow | null; reload: () => Promise<void>; why?: string; label?: string }) {
+  // Once the sheet has shown it stays, whatever a refresh reports, so its outcome is still there after the install.
+  const [opened, setOpened] = useState(false);
+  if (!engine) return <Text variant="body-sm" muted>{C.checking}</Text>;
+  const offer = engine.one_click || opened;
+  return (
+    <>
+      {offer && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} guided label={label} />}
+      {!offer && !engine.installed && !engine.line && <Text variant="body-sm">{engine.reason === "leftover_folder" ? C.engine.leftover : C.engine.noBundle}</Text>}
+      {!offer && !engine.installed && engine.line && <Text variant="body-sm">{C.engine.cannotInstall}</Text>}
+      <Text variant="body-sm" muted>{why}</Text>
+      {!engine.installed && !offer && <TerminalLine engine={engine} />}
     </>
   );
 }
 
-export type { SetupRow };
+/* ---- 4. Safety ------------------------------------------------------------------------------------------------------ */
+
+/** `guardOff`: the sandbox is on and the Start checks say Vajra's own guard is not registered. `line` is the Terminal
+ *  way to turn it on, the only way there is today, kept under Details. */
+export function SafetyBody({ sandbox, guardOff, line, reload }: { sandbox: Read<Sandbox>; guardOff: boolean; line: string; reload: () => Promise<void> }) {
+  if (sandbox === "loading") return <Text variant="body-sm" muted>{C.checking}</Text>;
+  if (sandbox === "on") {
+    return (
+      <>
+        <Text variant="body-sm" muted>{guardOff ? C.safety.guardWhy : C.safety.onWhy}</Text>
+        {guardOff && line && <Details label={C.safety.guardDetails}><pre className="v-wel__code" tabIndex={0} aria-label={C.engine.lines}>{line}</pre></Details>}
+      </>
+    );
+  }
+  // The sheet reads the exact change at once (reading changes nothing) and shows it with its Apply button.
+  return (
+    <>
+      {sandbox !== "needsEngine" && <SandboxSheet start reload={reload} autoFocus />}
+      <Text variant="body-sm" muted>{C.safety.why}</Text>
+    </>
+  );
+}
+
+/* ---- 5. Agents ------------------------------------------------------------------------------------------------------ */
+
+export function AgentsBody({ engine, reload }: { engine: EngineRow | null; reload: () => Promise<void> }) {
+  if (!engine) return <Text variant="body-sm" muted>{C.checking}</Text>;
+  const missing = engine.installed && (engine.agents_missing ?? 0) > 0;
+  if (!missing) return <Text variant="body-sm" muted>{C.agents.why}</Text>;
+  // The same consented install as the engine step: it adds what is absent and replaces nothing.
+  return <EngineBody engine={engine} reload={reload} why={C.agents.missingWhy} label={C.agents.add} />;
+}

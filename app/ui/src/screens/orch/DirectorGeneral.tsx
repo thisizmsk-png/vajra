@@ -7,7 +7,7 @@
 // Director-General is the project's lead chat agent before any run exists, so a registered project is asked by its id,
 // run or none. Only a folder the core has no project for yet needs a run of it; with neither, the view links to the
 // launcher.
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode, UIEvent } from "react";
 import { Badge, Button, Card, Icon, StatusDot, Text } from "../../../components/ui/base";
 import { S } from "../../../strings";
@@ -253,6 +253,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
   ] : []);
 
   const launch = project ? toHash("launch", {}, project.id) : "#/launch";
+  const setupHref = project ? toHash("launch", { setup: "1" }, project.id) : "#/launch";
   // No project yet (first run): there is no Director-General to talk to; the launcher is how a project begins.
   if (!project && !embedded) return <Home />;
   const name = project?.name ?? "";
@@ -298,7 +299,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
         <div className="v-dgv__col" ref={col}>
           {embedded && <p className="v-subagents__lede">{S.dg.leadIs}</p>}
           {embedded?.intro}
-          {!embedded && ctx.setup && <SetupStep href={launch} />}
+          {!embedded && ctx.setup && <SetupStep href={setupHref} next={ctx.setupNext ?? "other"} />}
           {agents && <SubAgentList agents={agents} />}
           <div role="log" aria-label={S.dg.transcript} aria-live="polite" className="v-dgv__log">
             {shown.length === 0 && !showEcho && st && (
@@ -310,13 +311,14 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
           </div>
           {needsSandbox && <SandboxOffer onOn={() => { setNeedsSandbox(false); setAskErr(""); }} />}
           {!embedded && <Relays target={callTarget} tick={lines.length + (busy ? 1 : 0)} />}
-          <Proposals items={proposals} target={target} />
+          <Proposals items={proposals} target={target} setupHref={ctx.setup ? setupHref : undefined} />
           <div aria-hidden="true" />
         </div>
       </div>
 
       <Composer id={embedded ? "lead-ask" : "dg-ask"} label={S.dg.ask} placeholder={embedded ? S.dg.askLeadPlaceholder : S.dg.askPlaceholder}
-        field={field} available={available} canAsk={canAsk} cancellable={busy && !!askId} sending={sending} askErr={askErr} onSend={onSend} onCancel={onCancel} />
+        field={field} available={available} canAsk={canAsk} cancellable={busy && !!askId} sending={sending} askErr={askErr} onSend={onSend} onCancel={onCancel}
+        draftKey={`${embedded ? "lead" : "dg"}:${dgKey}`} key={`${embedded ? "lead" : "dg"}:${dgKey}`} />
     </section>
   );
 }
@@ -361,17 +363,14 @@ export function SubAgentCard({ agent, verb, text, onOpen, href }: { agent: SubAg
     : <a className="v-subagent" href={href}>{body}</a>;
 }
 
-/** Before the first run: the setup checklist is one step beside the chat, never a screen in place of it. It links to
- *  the checklist; the Director-General does not start anything (only Start run does, from there). */
-function SetupStep({ href }: { href: string }) {
+/** While setup is unfinished: one line naming the step that needs you, and the way to it. Beside the chat, never in
+ *  place of it. A run can't start until setup is done; asking and getting a proposal work now. */
+function SetupStep({ href, next }: { href: string; next: string }) {
   return (
-    <Card className="v-dgv__setup">
-      <section aria-label={S.dg.setup.title}>
-        <Text as="h2" variant="label">{S.dg.setup.title}</Text>
-        <Text variant="body-sm" muted>{S.dg.setup.body}</Text>
-        <a className="v-dgv__link v-dgv__setup-go" href={href}>{S.dg.setup.open}</a>
-      </section>
-    </Card>
+    <p className="v-dgv__setup" role="status">
+      <span>{S.dg.setup.next[next] ?? S.dg.setup.next.other}</span>
+      <a className="v-dgv__link" href={href}>{S.dg.setup.open}</a>
+    </p>
   );
 }
 
@@ -486,12 +485,13 @@ function RelayCard({ item, onSettled }: { item: Relay; onSettled: () => void }) 
   );
 }
 
-function Proposals({ items, target }: { items: InboxItem[]; target: Target }) {
+/** `setupHref`: setup is unfinished, so Start is held and the card links to the step that needs you. */
+function Proposals({ items, target, setupHref }: { items: InboxItem[]; target: Target; setupHref?: string }) {
   if (items.length === 0) return null;
   return (
     <section className="v-props" aria-label={S.dg.proposals}>
       <p className="v-props__lede">{S.dg.proposalLede}</p>
-      {items.map((p) => <ProposalCard key={p.id} item={p} target={target} />)}
+      {items.map((p) => <ProposalCard key={p.id} item={p} target={target} setupHref={setupHref} />)}
     </section>
   );
 }
@@ -511,7 +511,8 @@ function threadLine(workers: unknown): string | null {
   return n === 0 ? null : S.dg.threadCount(n, [...by].map(([r, c]) => `${c} ${r}`).join(", "));
 }
 
-function ProposalCard({ item, target }: { item: InboxItem; target: Target }) {
+function ProposalCard({ item, target, setupHref }: { item: InboxItem; target: Target; setupHref?: string }) {
+  const whyId = useId();
   const [out, setOut] = useState<Outcome | null>(null);
   // One action id per click. After an unknown outcome the same click is retried with the same id, so the core answers
   // it once (it may already have started); any settled answer retires the id.
@@ -555,8 +556,10 @@ function ProposalCard({ item, target }: { item: InboxItem; target: Target }) {
       )}
       <footer className="v-prop__foot">
         <p role="status" className={out ? `v-prop__out v-prop__out--${out.kind}` : "v-prop__out"}>{out?.text ?? ""}</p>
+        {/* A held Start says why, with the way to fix it: never a dead button. */}
+        {setupHref && !out && <span id={whyId} className="v-prop__hold">{S.dg.startNeedsSetup} <a className="v-dgv__link" href={setupHref}>{S.dg.setup.open}</a></span>}
         <Button size="sm" variant="ghost" disabled={pending || settled} onClick={() => void act("dismiss")}>{S.dg.dismiss}</Button>
-        <Button size="sm" variant="primary" disabled={pending || settled} onClick={() => void act("start")}>{S.dg.start}</Button>
+        <Button size="sm" variant="primary" disabled={pending || settled || !!setupHref} aria-describedby={setupHref && !out ? whyId : undefined} onClick={() => void act("start")}>{S.dg.start}</Button>
       </footer>
     </article>
   );

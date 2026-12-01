@@ -16,8 +16,11 @@ import { ProjectTabs, stateText } from "./shell/ProjectTabs";
 import { ProjectColumn } from "./shell/ProjectColumn";
 import { FindRepos } from "./shell/FindRepos";
 
-// Only a first launch needs the welcome, so it is its own chunk: the idle shell never loads it.
+// Only unfinished setup needs the setup view, so it is its own chunk: the idle shell never loads it.
 const Welcome = lazy(() => import("./welcome/Welcome").then((m) => ({ default: m.Welcome })));
+import { rememberSetupDone, setupWasDone, useFacts, useRefreshOnReturn } from "./welcome/facts";
+import { setupDone, setupModel, setupNeedsYou } from "./welcome/setup";
+import { savedFolder } from "./projects/current";
 import { ViewTabs, inboxBadge } from "./shell/ViewTabs";
 import type { WorkerTab } from "./shell/ViewTabs";
 import { Inspector } from "./shell/Inspector";
@@ -142,20 +145,40 @@ function Frame() {
 
   const goProject = (id: string) => go(PORTABLE.has(route.screen) ? route.screen : "orch", route.screen === "settings" ? route.params : {}, id);
   const openSettings = (params: Record<string, string> = {}) => go("settings", params, pid);
-  // First launch: setup is unfinished until the first run starts. It is decided once, when the project list first
-  // answers, so adding the first project inside it does not end it. Settings and the launcher ("Add project") still open
-  // normally on top.
-  const [welcome, setWelcome] = useState<boolean | null>(null);
-  useEffect(() => { if (welcome === null && P.state === "ok") setWelcome(P.projects.length === 0); }, [welcome, P.state, P.projects.length]);
-  // The first render after the list answers already knows; waiting for the effect would flash the launcher first.
-  const firstRun = welcome ?? (P.state === "ok" && P.projects.length === 0);
-  // The welcome checklist takes the whole screen only while there is no project to talk about. Once a project is open,
-  // the Director-General's chat is the project's top view and the checklist is a step it links to (the setup view),
-  // never a replacement for it: the tab, the column's card and Settings' way back all land on the chat.
-  const welcoming = firstRun && !route.params.new && (route.screen === "launch" || (route.screen === "orch" && !project));
-  const view = useMemo(() => ({ ...current, setup: firstRun && !!project?.registered }), [current, firstRun, project]);
-  // A first launch has no remembered project: until the list answers, show neither screen rather than flash the launcher.
-  const deciding = welcome === null && P.state === "loading" && !remembered && (route.screen === "orch" || route.screen === "launch") && !route.params.new;
+  // Whether setup is unfinished is read from what is true now (the saved project, and the setup facts kept for the
+  // session), never decided once per launch from "the project list was empty". That one-time guess is why the same
+  // unfinished setup was the setup screen on first launch and a different form after a restart, and why coming back
+  // from another tab began again. Settings and the launcher for a new folder ("Add project") still open on top.
+  const noProjects = P.state === "ok" && P.projects.length === 0;
+  // Once setup has finished on this Mac it is not read again at launch; the Start screen names anything that breaks.
+  const everDone = useMemo(() => setupWasDone(), []);
+  const facts = useFacts(P.state === "ok" && (noProjects || !everDone));
+  const setup = useMemo(() => setupModel(facts, savedFolder(project)), [facts, project]);
+  // A step clearly needs you. Only a settled, clear answer says so: a check that could not be read never sends anyone
+  // to setup and never claims setup is unfinished.
+  const needsYou = !!project?.registered && !everDone && facts.settled && setupNeedsYou(setup);
+  // The setup view: the whole screen while there is no project, the launch view while a step needs you, and whenever
+  // it is asked for by name (`setup=1`: the Start screen's and the chat's "Continue setup"). Once it is showing it
+  // stays until you leave it, so finishing the last step shows "Ready" there instead of swapping the screen under you.
+  const inSetup = useRef(false);
+  const onLaunch = route.screen === "launch" && !route.params.new;
+  const asked = !route.params.new && ((route.screen === "orch" && !project && noProjects) || (onLaunch && (noProjects || route.params.setup === "1" || needsYou)));
+  // Idempotent, so safe in render: it only follows what this render already decided.
+  if (asked) inSetup.current = true;
+  else if (!onLaunch) inSetup.current = false;
+  const welcoming = asked || (onLaunch && inSetup.current);
+  // Finished here once: remembered, so the next launch does not read the setup checks to learn the same thing.
+  const doneNow = !!project?.registered && facts.settled && setupDone(setup);
+  useEffect(() => { if (doneNow) rememberSetupDone(); }, [doneNow]);
+  // In a project, the Director-General's chat stays the top view; while a step needs you it carries one line naming it.
+  const setupNext = needsYou ? setup.first ?? "other" : null;
+  const view = useMemo(() => ({ ...current, setup: setupNext !== null, setupNext }), [current, setupNext]);
+  // The steps change while you are elsewhere (a sign-in finishing in its tab): keep reading on the same events.
+  useRefreshOnReturn(needsYou && !welcoming);
+  // A first launch has no remembered project: until the list answers, show neither screen rather than flash the
+  // launcher. The same on the launch view while the setup facts are first read: Start, or setup, never one then the other.
+  const deciding = (P.state === "loading" && !remembered && (route.screen === "orch" || route.screen === "launch") && !route.params.new)
+    || (onLaunch && !!project?.registered && !everDone && !facts.settled && route.params.setup !== "1");
   // Settings has its own section list, so the project column steps aside there; the stored fold choice is untouched.
   // The fold button, ⌘B and the palette entry all need the column to be a choice here, so they share this one condition:
   // on Settings none of them is offered, and none can flip the stored choice behind the screen.
@@ -262,7 +285,7 @@ function Frame() {
               <main className="v-shell__main" id="v-main" tabIndex={-1} ref={main}>
                 <ErrorBoundary resetKey={`${pid}|${toHash(route.screen, route.params)}`}>
                   {deciding ? null : welcoming
-                    ? <Suspense fallback={null}><Welcome onAdded={P.reload} onStarted={() => setWelcome(false)} /></Suspense>
+                    ? <Suspense fallback={null}><Welcome onAdded={P.reload} /></Suspense>
                     : <Screen key={route.screen === "orch" ? pid ?? "new" : undefined} />}
                 </ErrorBoundary>
               </main>
