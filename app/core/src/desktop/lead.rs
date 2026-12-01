@@ -35,9 +35,8 @@ use crate::sessions::user_env;
 use crate::vajra::bridge::Request;
 use crate::vajra::preflight::find_on_path;
 
-/// What the human sees when the doctor reports the OS sandbox (with its denyWrite on the app dir) as not active. One
-/// line: why, and what to do.
-pub(super) const SANDBOX_NEEDED: &str = "Asking the Director-General needs the Claude Code sandbox. Run /sandbox in Claude Code, then retry.";
+#[cfg(test)]
+pub(super) use crate::control::lead::SANDBOX_NEEDED;
 /// `read_only` detail for a run loaded from the index whose directory the app has no record of.
 const NO_TRUSTED_CWD: &str = "the app has no trusted record of this run's directory (it was not asked about before the restart)";
 /// File name of the run's directory inside `<data>/control/lead/<run_id>/`.
@@ -145,6 +144,11 @@ impl LeadState {
             #[cfg(test)]
             before_ask_lock: Mutex::new(None),
         }
+    }
+
+    /// Drop the cached doctor verdict: the next ask runs the doctor again (after the sandbox settings change).
+    pub(super) fn forget_doctor(&self) {
+        *lock(&self.doctor) = None;
     }
 
     /// Was a `claude` binary found (the resume check's "is the provider installed")? Resolves it like `bin` does.
@@ -1497,7 +1501,7 @@ impl App {
         if !std::fs::metadata(&script).is_ok_and(|m| m.is_file()) {
             return Err(miss("pre-tool-use.sh is missing"));
         }
-        self.doctor_ok().map_err(miss)?;
+        self.doctor_ok()?;
         let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
         if get("HOME").is_none_or(|h| h.is_empty()) {
             return Err(miss("HOME is not set for the Director-General"));
@@ -1512,7 +1516,7 @@ impl App {
     /// `vajra-doctor.sh` must pass, and it must report the OS sandbox with its denyWrite on the app dir as active.
     /// Without the sandbox the worker guard is the only thing keeping a worker out of the files the Lead trusts
     /// (its settings, MCP config and session mapping), so the Lead is unavailable rather than half-protected.
-    fn doctor_ok(&self) -> Result<(), &'static str> {
+    fn doctor_ok(&self) -> Result<(), LeadError> {
         let mut cache = lock(&self.lead.doctor);
         if let Some((at, true)) = *cache {
             if at.elapsed() < DOCTOR_TTL {
@@ -1521,9 +1525,9 @@ impl App {
         }
         let out = self.bridge.run(&Request::Doctor).ok().filter(|o| o.exit() == Some(0));
         let verdict = match out {
-            None => Err("vajra doctor does not pass"),
-            Some(o) if o.stdout.lines().any(|l| l.starts_with("PASS") && l.contains("denyWrite active")) => Ok(()),
-            Some(_) => Err(SANDBOX_NEEDED),
+            None => Err(LeadError::GuardMissing("vajra doctor does not pass".into())),
+            Some(o) if crate::providers::install::sandbox::rule_active(&o.stdout) => Ok(()),
+            Some(_) => Err(LeadError::SandboxOff),
         };
         *cache = Some((Instant::now(), verdict.is_ok()));
         verdict

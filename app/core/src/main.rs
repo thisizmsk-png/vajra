@@ -592,6 +592,25 @@ fn setup_run(app: State<'_, App>, id: String, token: String) -> Res {
     app.setup_run(&id, &token)
 }
 
+/// AC-3.4.10: the exact change that turns on Claude Code's OS sandbox with the engine's policy, as a list of changes.
+/// Read only. Main window only: the app manifest guards it and only the main window's capability allows it.
+#[tauri::command(async)]
+fn sandbox_plan(app: State<'_, App>) -> Res {
+    app.sandbox_plan()
+}
+
+/// The user's Apply click on the sandbox plan whose hash is `hash`: a single-use consent token. Main window only.
+#[tauri::command(async)]
+fn sandbox_consent(app: State<'_, App>, hash: String) -> Res {
+    app.sandbox_consent(&hash)
+}
+
+/// Apply the consented sandbox change: backup, atomic merge, doctor, rollback on failure. Main window only.
+#[tauri::command(async)]
+fn sandbox_apply(app: State<'_, App>, token: String) -> Res {
+    app.sandbox_apply(&token)
+}
+
 /// A CLI's own sign-in in a user terminal tab. The UI names a catalog harness id, never a program; the core builds the
 /// argv from the compiled catalog and the binary detection found.
 #[tauri::command(async)]
@@ -1009,6 +1028,9 @@ fn main() {
             setup_plan,
             setup_consent,
             setup_run,
+            sandbox_plan,
+            sandbox_consent,
+            sandbox_apply,
             provider_key_saved,
             provider_key_save,
             provider_key_replace,

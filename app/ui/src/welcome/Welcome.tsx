@@ -14,10 +14,11 @@ import { useSavedFolder } from "../projects/current";
 import { useRoute } from "../router";
 import { toInput } from "../screens/home/validate";
 import { useSetup } from "../screens/settings/SetupPanel";
+import { SandboxSheet, sandboxState, useSandboxPlan } from "../screens/settings/SandboxSheet";
 import { onSignInEnded } from "../terminal/TerminalDock";
 import { AgentBody, EngineBody, FolderBody } from "./Bodies";
 import { CheckList, CheckRow } from "./CheckRow";
-import { derive, reason, STARTABLE } from "./model";
+import { derive, reason, sandboxRow, STARTABLE } from "./model";
 import type { AgentInfo, Picked, Read, Repo, Repos, Tools } from "./model";
 import "./welcome.css";
 
@@ -76,14 +77,17 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
     api.preflight().then((p) => alive.current && setPre(p), () => alive.current && setPre(null));
   }, []);
   const { reload: reloadSetup } = setup;
+  const sandbox = useSandboxPlan();
+  const { reload: reloadSandbox } = sandbox;
   const recheck = useCallback(async () => {
     if (rechecking.current) return;
     rechecking.current = true;
     readChecks();
     readProviders();
     await reloadSetup();
+    void reloadSandbox();
     rechecking.current = false;
-  }, [readChecks, readProviders, reloadSetup]);
+  }, [readChecks, readProviders, reloadSetup, reloadSandbox]);
 
   useEffect(() => { scan(); readChecks(); readProviders(); }, [scan, readChecks, readProviders]);
 
@@ -98,6 +102,10 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
   }, [setup.list, setup.error, provs]);
   const engineRead: Read<boolean> = setup.error ? "failed" : setup.list ? setup.list.engine.installed : "loading";
   const tools = toolsOf(pre);
+  // The policy comes with the engine: read the sandbox again once the engine turns up.
+  const engineIn = engineRead === true;
+  useEffect(() => { if (engineIn) void reloadSandbox(); }, [engineIn, reloadSandbox]);
+  const sbx = sandboxRow(sandboxState(sandbox.answer));
   const m = derive({ repos, picked, tools, agents, engine: engineRead, engineLine: setup.list ? setup.list.engine.line !== null : undefined, notGit });
 
   // Coming back to the window, or a sign-in tab closing, is when a check can have changed. An event, not a timer.
@@ -203,10 +211,16 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
               <CheckRow n={3} title={C.engine.title} kind={m.engine.kind} word={m.engine.word} summary={m.engine.summary} open={open === 3} onToggle={() => toggle(3)}>
                 <EngineBody engine={setup.list?.engine ?? null} reload={reloadSetup} />
               </CheckRow>
+              {/* Recommended, not required: a run starts without it; the Director-General needs it. Toggled as 5, so the
+                  "every check is ready" state (first = 4) never opens it by itself. */}
+              <CheckRow n={4} title={C.sandbox.title} kind={sbx.kind} word={sbx.word} summary={sbx.summary} open={open === 5} onToggle={() => toggle(5)}>
+                <Text variant="body-sm" muted>{sbx.on ? C.sandbox.onBody : C.sandbox.body}</Text>
+                {!sbx.on && engineIn && <SandboxSheet done={() => void reloadSandbox()} autoFocus />}
+              </CheckRow>
             </CheckList>
           </div>
           <section className="v-wel__ask" aria-labelledby="v-wel-ask">
-            <h2 id="v-wel-ask" className="v-wel__askh"><span className="v-chk__n" aria-hidden="true">4</span>{C.ask.title}</h2>
+            <h2 id="v-wel-ask" className="v-wel__askh"><span className="v-chk__n" aria-hidden="true">5</span>{C.ask.title}</h2>
             <Input type="textarea" rows={3} label={C.ask.label} value={ask} onChange={(v) => { setAsk(v); setAskErr(""); }} error={askErr || undefined}
               hint={`${C.ask.hint}${picked ? ` ${C.ask.runsIn(picked.name)}` : ""}`} />
             {fail && <div role="alert" className="v-launch__fail"><Text variant="body-sm">{fail}</Text></div>}

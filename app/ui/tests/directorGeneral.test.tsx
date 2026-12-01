@@ -112,6 +112,37 @@ describe("Director-General conversation", () => {
     expect((composer() as HTMLTextAreaElement).value).toBe("Again?");
   });
 
+  it("Given the OS sandbox is off, When I ask, Then Turn on the sandbox opens the reviewed change, and after it passes I can ask again", async () => {
+    const plan = { schema: "vajra.sandbox_plan/1", busy: false, plan: { settings: "/Users/me/.claude/settings.json", policy: "/Users/me/.claude/skills/vajra/config/sandbox.json", exists: true, changes: [{ path: "sandbox.filesystem.denyWrite", op: "append", after: "~/Library/Application Support/VajraDesktop" }], hash: "cd".repeat(32) } };
+    const { f } = mount({
+      ask_lead: () => { throw { error: "lead_guard_missing", detail: "Asking the Director-General needs Claude Code's OS sandbox.", action: "enable_sandbox" }; },
+      sandbox_plan: plan,
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: { outcome: "applied", reason: null, backup: null, doctor: { active: true, lines: [] } },
+    });
+    await screen.findByRole("log", { name: S.dg.transcript });
+    fireEvent.change(composer(), { target: { value: "Plan the next run" } });
+    fireEvent.click(screen.getByRole("button", { name: S.dg.send }));
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.turnOn }));
+    // The exact change is shown before anything is written.
+    expect((await screen.findByLabelText(S.sandbox.diffLabel)).textContent).toContain("VajraDesktop");
+    expect(f.calls.some((c) => c.cmd === "sandbox_apply")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: S.sandbox.apply }));
+    expect(await screen.findByText(S.sandbox.outcome.applied)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: S.dg.sandboxAskAgain }));
+    expect(screen.queryByRole("button", { name: S.sandbox.turnOn })).toBeNull();
+    expect((composer() as HTMLTextAreaElement).value).toBe("Plan the next run");
+  });
+
+  it("Given another guard refusal, Then no sandbox action is offered", async () => {
+    mount({ ask_lead: () => { throw { error: "lead_guard_missing", detail: "pre-tool-use.sh is missing" }; } });
+    await screen.findByRole("log", { name: S.dg.transcript });
+    fireEvent.change(composer(), { target: { value: "Hi" } });
+    fireEvent.click(screen.getByRole("button", { name: S.dg.send }));
+    expect(await screen.findByText(/pre-tool-use.sh is missing/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: S.sandbox.turnOn })).toBeNull();
+  });
+
   it("New conversation starts the next generation on an empty transcript, and is off while it is thinking", async () => {
     const { f } = mount({ new_conversation: { project_id: "p_X", generation: 4, stream: "orchestrator-p_X-g4" } });
     await screen.findByRole("log", { name: S.dg.transcript });
