@@ -949,10 +949,14 @@ impl App {
         use crate::adapter::profiles::{LeadVerdict, codex_lead_verdict_among};
         let pending: Vec<(String, LeadCheck)> = lock(&self.lead_checks).iter().map(|(s, c)| (s.clone(), c.clone())).collect();
         // ADR-15 D5a: the markers of the other live plain Codex Leads, whose own session files may sit in the same
-        // project. A Lead that ended drops out, so its marker no longer excuses any file.
+        // project. A Lead that ended keeps its marker while any read-back is still pending (PR 326 review): a pending
+        // Lead's window can still list the ended sibling's session file, and without its marker that file would read as
+        // unmarked and end a healthy Lead. Once no check is pending, ended Leads drop out and excuse no file.
         let markers: Vec<(String, PathBuf)> = {
             let mut m = lock(&self.lead_markers);
-            m.retain(|s, _| self.sup.is_running(s).unwrap_or(false));
+            if pending.is_empty() {
+                m.retain(|s, _| self.sup.is_running(s).unwrap_or(false));
+            }
             m.iter().map(|(s, p)| (s.clone(), p.clone())).collect()
         };
         for (stream, c) in pending {

@@ -6540,6 +6540,38 @@ fn lead_ended(app: &App, stream: &str) -> bool {
 
 const LEAD_SANDBOX: &str = r#"{"type":"workspace-write","network_access":false,"exclude_tmpdir_env_var":true,"exclude_slash_tmp":true}"#;
 
+/// PR 326 review (ADR-15 D5a): two plain Codex Leads in one project, and the sibling B is stopped before A's first turn
+/// is read back. B's marked session file is still in A's window; it must stay excused, so A runs on.
+#[test]
+fn a_stopped_sibling_codex_lead_never_ends_a_pending_one() {
+    let t = Tmp::outside_temp();
+    let (app, a, ca) = codex_lead(&t);
+    let input = RunInput { ask: "a second test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some("codex".into()) };
+    let r = app.start_run(input, &t.0.join("repo").to_string_lossy()).unwrap();
+    let b = r["stream"].as_str().unwrap().to_string();
+    assert_ne!(a, b);
+    let cb = lock(&app.lead_checks).get(&b).cloned().expect("the sibling registers its own read-back");
+    assert_ne!(ca.marker, cb.marker, "each Lead has its own marker");
+    // B's first turn lands (marked by B's marker only), then B is stopped before A's turn shows.
+    lead_rollout(&t, &cb, "sibling", LEAD_SANDBOX, &lead_entries(&cb));
+    app.sup.kill(&b).unwrap();
+    assert!(lead_ended(&app, &b));
+    app.check_codex_leads();
+    assert!(app.sup.is_running(&a).unwrap(), "a stopped sibling's file never ends a healthy Lead");
+    assert!(lock(&app.lead_checks).contains_key(&a), "A still waits for its own first turn");
+    // A's own turn then shows its profile in force: A runs on through its re-checks.
+    lead_rollout(&t, &ca, "ours", LEAD_SANDBOX, &lead_entries(&ca));
+    for _ in 0..=crate::desktop::LEAD_RECHECKS {
+        app.check_codex_leads();
+        assert!(app.sup.is_running(&a).unwrap(), "A's profile is in force");
+    }
+    assert!(!lock(&app.lead_checks).contains_key(&a));
+    // No check is pending now, so the ended sibling's marker drops out and excuses nothing more.
+    app.check_codex_leads();
+    assert!(!lock(&app.lead_markers).contains_key(&b));
+    app.sup.kill(&a).unwrap();
+}
+
 /// #241 re-check L2: after Applied, an unmarked first turn in the project that shows up on a re-check pass ends the Lead
 /// (a forged marked file can't buy the real unmarked one time once it lands).
 #[test]
