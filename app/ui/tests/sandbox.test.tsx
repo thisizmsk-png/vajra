@@ -278,6 +278,14 @@ describe("Settings > Providers > OS sandbox", () => {
     expect(within(panel).getByText(C.outcome.broken)).toBeTruthy();
   });
 
+  it("says the owner's edit was kept when the settings file changed during the check", async () => {
+    sheet({ sandbox_plan: PLAN, sandbox_consent: { token: "t".repeat(32) }, sandbox_apply: { outcome: "broken", reason: "settings_changed", backup: "/b.json", doctor: { active: false, hooks: false, lines: [] } } });
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    fireEvent.click(await screen.findByRole("button", { name: C.apply }));
+    expect(await screen.findByText(C.settingsChanged)).toBeTruthy();
+    expect(screen.getByText(C.outcome.broken)).toBeTruthy();
+  });
+
   it("keeps the apply's result readable after the refreshed state reads On", async () => {
     let applied = false;
     setTransport(fakeIpc({

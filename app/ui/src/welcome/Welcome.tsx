@@ -218,7 +218,7 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
               <CheckRow n={4} title={C.sandbox.title} kind={sbx.kind} word={sbx.word} summary={sbx.summary} open={open === 5} onToggle={() => toggle(5)}>
                 <Text variant="body-sm" muted>{sbx.on ? C.sandbox.onBody : C.sandbox.body}</Text>
                 {sandbox.recovered && <Recovered r={sandbox.recovered} />}
-                {(!sbx.on || sbxApplied) && engineIn && <SandboxSheet done={() => { setSbxApplied(true); void reloadSandbox(); }} autoFocus />}
+                {(!sbx.on || sbxApplied) && engineIn && <SandboxSheet done={(r) => { setSbxApplied(true); void sandbox.afterApply(r); }} autoFocus />}
               </CheckRow>
             </CheckList>
           </div>

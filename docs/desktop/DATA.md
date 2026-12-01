@@ -130,8 +130,9 @@ recomputes the plan and needs the same hash, refuses while a run, session, Direc
 terminal is live, copies the old file to `<data>/sandbox-backups/settings-<ms>.json` (0600), writes a journal
 (`<data>/sandbox-backups/pending.json`), writes the merge atomically, reads it back and runs `vajra-doctor.sh`. It keeps
 the change only if the doctor confirms every block it changed: the denyWrite rule active for the sandbox, every hook
-registration a PASS with the guard failing closed for the hooks. Otherwise it puts the old bytes back, or, when there was
-no file, removes the file only if it still holds what the apply wrote. A crash after the write leaves the journal; the
+registration a PASS with the guard failing closed for the hooks. Otherwise it reads the file again and, only if it still
+holds exactly what the apply wrote, puts the old bytes back (or removes it, when there was no file). A file edited while
+the doctor ran is kept as it is and reported `broken` with reason `settings_changed` and the backup to restore by hand. A crash after the write leaves the journal; the
 next plan or apply finishes it by the doctor's verdict (keep, or restore from the backup checked against the journal's
 hash) and the sheet shows how. One audit line records the outcome, the blocks and the number of changes. The three
 commands (`sandbox_plan`, `sandbox_consent`, `sandbox_apply`) are main-window only; no MCP tool or control message

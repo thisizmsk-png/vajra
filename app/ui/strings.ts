@@ -1326,6 +1326,7 @@ export const S = {
     } as Record<string, string>,
     warningOther: "One of your sandbox settings stays as it is and weakens the sandbox.",
     recovered: "The last change was interrupted before Vajra could check it. It has now been finished:",
+    settingsChanged: "Your settings file was edited while Vajra was checking, so Vajra kept your edit instead of putting the old file back. Review your settings, or restore the copy below.",
     newFile: "New file",
     changes: (n: number) => (n === 1 ? "1 change" : `${n} changes`),
     diffLabel: "Changes to your agent settings file",

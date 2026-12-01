@@ -359,7 +359,8 @@ fn hooks_turned_off_globally_are_a_change_and_never_read_as_on() {
         std::fs::write(h.settings(), serde_json::to_vec(&v).unwrap()).unwrap();
         both()
     });
-    assert_eq!((r.outcome, r.reason), ("rolled_back", Some("doctor_failed")));
+    // Not confirmed; the file was changed during the check, so it is kept as it is, never reported On.
+    assert_eq!((r.outcome, r.reason), ("broken", Some("settings_changed")));
     let d = r.doctor.unwrap();
     assert!(d.active && !d.hooks);
     assert!(d.lines.last().unwrap().contains(HOOKS_OFF));
@@ -518,8 +519,52 @@ fn a_rollback_with_no_earlier_file_keeps_a_file_someone_else_wrote_meanwhile() {
         std::fs::write(&settings, "{\"theirs\": true}").unwrap();
         neither()
     });
-    assert_eq!((r.outcome, r.reason), ("rolled_back", Some("doctor_failed")));
+    // Theirs is kept; the change wasn't confirmed undone, so it is not reported as rolled back.
+    assert_eq!((r.outcome, r.reason), ("broken", Some("settings_changed")));
     assert_eq!(std::fs::read_to_string(h.settings()).unwrap(), "{\"theirs\": true}");
+}
+
+/// codex-327: with an earlier file too, an edit made while the doctor ran is kept, never written over by the backup.
+#[test]
+fn a_rollback_keeps_an_edit_made_to_an_existing_file_while_the_doctor_ran() {
+    let h = Home::new();
+    h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let settings = h.settings();
+    let r = apply(&h.home(), &h.data(), &p, 1, &|| {
+        std::fs::write(&settings, "{\"synced\": 2}").unwrap();
+        neither()
+    });
+    assert_eq!((r.outcome, r.reason), ("broken", Some("settings_changed")));
+    assert_eq!(std::fs::read_to_string(h.settings()).unwrap(), "{\"synced\": 2}");
+    assert!(r.backup.is_some(), "the backup is named so the owner can restore by hand");
+    // The edit only put the old file back: that is the old state, so it is rolled back.
+    let h = Home::new();
+    let old = h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let (settings, o) = (h.settings(), old.clone());
+    let r = apply(&h.home(), &h.data(), &p, 1, &|| {
+        std::fs::write(&settings, &o).unwrap();
+        neither()
+    });
+    assert_eq!(r.outcome, "rolled_back");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), old);
+}
+
+/// codex-327: recovery re-reads the file right before restoring; an edit made while its doctor ran is kept.
+#[test]
+fn a_recovery_keeps_an_edit_made_while_its_doctor_ran() {
+    let h = Home::new();
+    crashed(&h, Some(&json!({"model": "a"})));
+    let settings = h.settings();
+    let r = recover(&h.home(), &h.data(), &|| {
+        std::fs::write(&settings, "{\"owner\": \"edit\"}").unwrap();
+        neither()
+    })
+    .unwrap();
+    assert_eq!((r.outcome, r.reason), ("broken", Some("settings_changed")));
+    assert_eq!(std::fs::read_to_string(h.settings()).unwrap(), "{\"owner\": \"edit\"}");
+    assert!(!h.journal().exists());
 }
 
 #[test]

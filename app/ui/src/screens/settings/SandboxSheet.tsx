@@ -35,7 +35,13 @@ export function useSandboxPlan(on = true) {
       : { answer: null, error: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable, recovered: prev.recovered });
   }, (e) => setS((prev) => ({ answer: null, error: problemDetail(e), recovered: prev.recovered }))), []);
   useEffect(() => { if (on) void reload(); }, [on, reload]);
-  return { ...s, reload };
+  /** After an apply from this screen: a successful one supersedes a retained recovery failure (codex-327); any other
+   *  keeps it. Then the plan is read again. */
+  const afterApply = useCallback((r: SandboxResult): Promise<void> => {
+    if (r.outcome === "applied") setS((prev) => ({ ...prev, recovered: null }));
+    return reload();
+  }, [reload]);
+  return { ...s, reload, afterApply };
 }
 
 /** On when the policy is already merged (no changes left); a manual answer for a missing engine is its own state. */
@@ -133,6 +139,7 @@ export function Recovered({ r }: { r: SandboxResult }) {
     <div role="status">
       <Text variant="body-sm" muted>{C.recovered}</Text>
       <Text variant="body-sm">{C.outcome[r.outcome] ?? C.outcome.broken}</Text>
+      {r.reason === "settings_changed" && <Text variant="body-sm">{C.settingsChanged}</Text>}
       {r.backup && r.outcome !== "applied" && <Text variant="body-sm" muted>{C.backup(r.backup)}</Text>}
     </div>
   );
@@ -142,6 +149,7 @@ function Result({ r }: { r: SandboxResult }) {
   return (
     <>
       <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[r.outcome] ?? C.outcome.broken}</Text></p>
+      {r.reason === "settings_changed" && <Text variant="body-sm">{C.settingsChanged}</Text>}
       {r.doctor && r.doctor.lines.length > 0 && (
         <pre className="v-setup__output" aria-label={C.doctorLines}>{r.doctor.lines.join("\n")}</pre>
       )}
@@ -170,7 +178,7 @@ export function SandboxPanel() {
         {/* No second retry box on the page: "Review the change" below reads the plan again. */}
         {sb.error && <Text variant="body-sm" muted>{`${C.failed} ${sb.error}`}</Text>}
         {sb.recovered && <Recovered r={sb.recovered} />}
-        {(state !== "on" || applied) && <SandboxSheet done={() => { setApplied(true); void sb.reload(); }} />}
+        {(state !== "on" || applied) && <SandboxSheet done={(r) => { setApplied(true); void sb.afterApply(r); }} />}
       </div>
     </section>
   );

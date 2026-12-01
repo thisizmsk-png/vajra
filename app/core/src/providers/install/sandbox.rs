@@ -570,19 +570,48 @@ fn clear_journal(data: &Path) {
 /// Put the old state back: the old bytes, or no file when there was none. With no earlier file, only a file holding
 /// exactly what this apply wrote is removed (bhishma L3): one the owner's own tools wrote since is left alone, as is
 /// a link. True when the old state is confirmed or what is there isn't this apply's.
-fn restore(home: &Path, before: Option<&[u8]>, written: &[u8]) -> bool {
+fn restore(home: &Path, before: Option<&[u8]>, written: &[u8]) -> Restored {
     let dir = home.join(".claude");
     let path = home.join(SETTINGS);
-    match before {
+    // Read right before putting anything back: only a regular file still holding exactly what this apply wrote is
+    // replaced or removed. The old state already there is done; anything else (the owner's or a sync tool's edit made
+    // while the doctor ran, a deletion, a link) is theirs and kept (codex-327).
+    let now = match std::fs::symlink_metadata(&path) {
+        Err(_) => None,
+        Ok(m) if m.file_type().is_file() => fsx::read_nofollow_capped(&path, SETTINGS_CAP).ok(),
+        Ok(_) => return Restored::Kept,
+    };
+    if now.as_deref() == before {
+        return Restored::Back;
+    }
+    if now.as_deref() != Some(written) {
+        return Restored::Kept;
+    }
+    let ok = match before {
         Some(b) => fsx::write_atomic(&dir, "settings.json", b).is_ok() && std::fs::read(&path).is_ok_and(|now| now == b),
-        None => match std::fs::symlink_metadata(&path) {
-            Err(_) => true,
-            Ok(m) if m.file_type().is_file() && fsx::read_nofollow_capped(&path, SETTINGS_CAP).is_ok_and(|b| b == written) => {
-                let _ = std::fs::remove_file(&path);
-                std::fs::symlink_metadata(&path).is_err()
-            }
-            Ok(_) => true,
-        },
+        None => std::fs::remove_file(&path).is_ok() && std::fs::symlink_metadata(&path).is_err(),
+    };
+    if ok { Restored::Back } else { Restored::Failed }
+}
+
+/// How a rollback ended.
+#[derive(Debug, PartialEq)]
+enum Restored {
+    /// The old state is there.
+    Back,
+    /// The file changed since this apply wrote it, so it was left as it is.
+    Kept,
+    /// Putting the old state back failed.
+    Failed,
+}
+
+/// The outcome and reason a rollback gives: a file kept because someone changed it is not undone (`broken`, with the
+/// backup to restore from by hand), never reported as rolled back.
+fn rolled(r: Restored, reason: &'static str) -> (&'static str, &'static str) {
+    match r {
+        Restored::Back => ("rolled_back", reason),
+        Restored::Kept => ("broken", "settings_changed"),
+        Restored::Failed => ("broken", reason),
     }
 }
 
@@ -629,9 +658,9 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
         }
         ("doctor_failed", Some(d))
     };
-    let back = restore(home, prep.before.as_deref(), &prep.after);
+    let (outcome, reason) = rolled(restore(home, prep.before.as_deref(), &prep.after), reason);
     clear_journal(data);
-    done(if back { "rolled_back" } else { "broken" }, Some(reason), &saved, d)
+    done(outcome, Some(reason), &saved, d)
 }
 
 /// Finish an apply a crash cut short (bhishma L3). No journal: `None`. When the settings file no longer holds what
@@ -663,9 +692,13 @@ pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<
         (Some(want), Some(p)) => fsx::read_nofollow_capped(p, SETTINGS_CAP).ok().filter(|b| sha(b) == *want).map(Some).ok_or(()),
         (Some(_), None) => Err(()),
     };
-    let back = before.is_ok_and(|b| restore(home, b.as_deref(), &now));
+    // `restore` reads the file again first: an edit made while the doctor ran is kept, never written over.
+    let (outcome, reason) = match before {
+        Ok(b) => rolled(restore(home, b.as_deref(), &now), "recovered"),
+        Err(()) => ("broken", "recovered"),
+    };
     clear_journal(data);
-    Some(Applied { outcome: if back { "rolled_back" } else { "broken" }, reason: Some("recovered"), backup: shown, doctor: Some(d) })
+    Some(Applied { outcome, reason: Some(reason), backup: shown, doctor: Some(d) })
 }
 
 #[cfg(test)]
