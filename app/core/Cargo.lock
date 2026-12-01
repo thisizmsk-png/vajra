@@ -3772,6 +3772,7 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-foundation",
+ "png 0.18.1",
  "portable-pty",
  "serde",
  "serde_json",
