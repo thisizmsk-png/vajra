@@ -167,6 +167,7 @@ fn a_director_general_sees_and_steers_only_its_own_projects_runs() {
     s.set_project(A, PA).unwrap();
     s.set_project(B, PB).unwrap();
     s.set_generation(PA, 1).unwrap();
+    s.begin_owner_turn(PA, "01JD0000000000000000000000");
     let list = s.call_tool_for_project(PA, 1, "list_workers", &json!({})).unwrap();
     let names: Vec<&str> = list["workers"].as_array().unwrap().iter().map(|w| w["worker"].as_str().unwrap()).collect();
     assert_eq!(names, vec!["aaaa0000aaaa0000a"]);
@@ -248,6 +249,7 @@ fn a_director_general_with_no_live_run_sees_no_workers_and_never_falls_back_to_a
     let (mut s, dir) = two();
     // Neither session belongs to PA: the scope is empty, not "every session".
     s.set_generation(PA, 1).unwrap();
+    s.begin_owner_turn(PA, "01JD0000000000000000000000");
     assert!(s.call_tool_for_project(PA, 1, "list_workers", &json!({})).unwrap()["workers"].as_array().unwrap().is_empty());
     assert!(matches!(s.call_tool_for_project(PA, 1, "message_worker", &json!({"worker": "aaaa0000aaaa0000a", "text": "x"})), Err(ControlError::ControlDisabled)));
     assert_eq!(count(&dir, A, "queue") + count(&dir, B, "queue"), 0);

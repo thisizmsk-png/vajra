@@ -120,11 +120,6 @@ fn ids_are_unique() {
 }
 
 #[test]
-fn the_engine_ships_unverified_until_the_security_review_signs_off() {
-    assert!(!bundled().engine_scripts.verified(), "the engine install stays off until bhishma signs off the D7 PR");
-}
-
-#[test]
 fn the_engine_verified_fields_are_all_or_none() {
     let with = |fields: &str| entry(NPM, "").replace(r#""manual_command":"bash install.sh""#, &format!(r#""manual_command":"bash install.sh",{fields}"#));
     let by = r#""source_verified_by":"bhishma""#;
@@ -136,7 +131,8 @@ fn the_engine_verified_fields_are_all_or_none() {
     let full = parse(&with(&format!("{by},{on},{r}"))).expect("all three set");
     assert!(full.engine_scripts.verified());
     assert!(parse(&with(&format!(r#"{by},"source_verified_on":"12-11-2026",{r}"#))).is_err(), "a date is YYYY-MM-DD");
-    assert!(parse(&with(&format!(r#"{by},{on},"verification_ref":"http://x/1""#))).is_err(), "the ref is https");
+    assert!(parse(&with(&format!(r#"{by},{on},"verification_ref":""#))).is_err(), "the ref is not empty");
+    assert!(parse(&with(&format!(r#"{by},{on},"verification_ref":"a\nb""#))).is_err(), "the ref is one printable line");
     assert!(!parse(&entry(NPM, "")).unwrap().engine_scripts.verified(), "absent fields read as unverified");
 }
 
@@ -177,4 +173,35 @@ fn the_binary_must_be_a_plain_name_listed_in_allowed_binaries() {
     }
     let unlisted = entry(NPM, "").replace(r#""allowed_binaries":["x"]"#, r#""allowed_binaries":["node"]"#);
     assert!(parse(&unlisted).is_err());
+}
+
+#[test]
+fn the_engine_ships_verified_by_the_security_review() {
+    let es = &bundled().engine_scripts;
+    assert!(es.verified());
+    assert_eq!(es.source_verified_by.as_deref(), Some("bhishma"));
+    assert_eq!(es.source_verified_on.as_deref(), Some("2026-12-01"));
+}
+
+/// The hash after `<file> sha256 ` in the review's line.
+fn reviewed_hash(r: &str, file: &str) -> String {
+    let after = r.split_once(&format!("{file} sha256 ")).unwrap_or_else(|| panic!("verification_ref names no sha256 for {file}")).1;
+    after.chars().take(64).collect()
+}
+
+/// bhishma L2: the installer and the check hook the app bundles must be byte for byte what the security review signed.
+#[test]
+fn the_engine_installer_and_check_hook_match_the_reviewed_hashes() {
+    use sha2::{Digest, Sha256};
+    let r = bundled().engine_scripts.verification_ref.clone().expect("the engine is verified");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for file in ["scripts/install.sh", "hooks/session-start.sh"] {
+        let bytes = std::fs::read(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let got: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            got,
+            reviewed_hash(&r, file),
+            "{file} changed since the security review: a security re-review is needed (bhishma), then update verification_ref in the harness catalog"
+        );
+    }
 }

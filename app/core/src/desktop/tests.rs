@@ -828,7 +828,7 @@ fn the_claude_launch_argv_carries_the_run_id_the_core_picked() {
     let sid = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
     let argv = argv::build_run_argv_at(&input, &"a".repeat(32), minute, sid).unwrap();
     assert_eq!(argv[..3], ["claude", "--session-id", sid]);
-    let json: Value = serde_json::from_str(argv[3].strip_prefix("/vajra-deliver ").unwrap()).unwrap();
+    let json: Value = serde_json::from_str(argv.last().unwrap().strip_prefix("/vajra-deliver ").unwrap()).unwrap();
     assert_eq!(json["run_id"], run_id.as_str(), "the argv's run id is the picked one, not the clock's");
     assert_eq!(format!("deliver-{}", json["run_id"].as_str().unwrap()), campaign, "and names the same campaign");
     assert!(json.get("campaign").is_none(), "a fresh run lets the workflow name it deliver-<run_id>");
@@ -978,6 +978,77 @@ fn the_core_tails_a_runs_own_run_lead_redacted_and_apart_from_its_workers() {
     // The crew tree names the stream, so the UI never builds it.
     let tree = app.crew("c", "20261105-1230").unwrap();
     assert_eq!(tree["lead_stream"], format!("rl-{sid}"), "{tree}");
+    app.sup.kill(&stream).unwrap();
+}
+
+/// bhishma on #300, L2: after an app restart the run's own redactor is empty, and the session's control nonce comes back
+/// from its nonce file only. A resume then rotates it; the rotated-out nonce is still in the Run lead's transcript (its
+/// slash command and every workflow input before the resume), so it stays redacted in the rl- stream and in the
+/// Director-General's view of the Run lead.
+#[test]
+fn a_run_lead_keeps_its_pre_resume_nonce_redacted_after_a_restart() {
+    let t = Tmp::new();
+    let app = t.app();
+    let sid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let cwd = t.0.join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    let (_, first) = seed_worker(&t, &cwd, sid);
+    let lead = t.home().join(".claude/projects").join(project_slug(&cwd)).join(format!("{sid}.jsonl"));
+    fs::write(&lead, format!("{}\n", first.replace("Run these Bash commands", "LEAD-MARKER run these Bash commands"))).unwrap();
+    // The app restarted: the session comes back from its nonce file, and nothing else remembers that nonce.
+    let old = lock(&app.control).start_session(sid, "20261105-1230").unwrap().to_string();
+    let new = lock(&app.control).resume_session(sid).unwrap().to_string();
+    assert_ne!(old, new);
+    let stream = format!("run-{sid}");
+    app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: cwd.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: cwd.clone(), nonces: Redactor::default() });
+    append_echo(&lead, &first, &format!("{old} {new}"));
+    app.refresh_workers();
+    let text = lock(&app.control).inspect_run_lead(Actor::Lead, "20261105-1230", 50).unwrap().to_string();
+    assert!(text.contains("LEAD-MARKER"), "{text}");
+    assert!(!text.contains(&old) && !text.contains(&new), "{text}");
+    let rl = app.bus.tail(&format!("rl-{sid}"), 0, MAX_PAGE);
+    assert!(rl.lines.iter().any(|l| l.text.contains("LEAD-MARKER")));
+    assert!(rl.lines.iter().all(|l| !l.text.contains(&old) && !l.text.contains(&new)), "{:?}", rl.lines);
+    app.sup.kill(&stream).unwrap();
+}
+
+/// bhishma on #300, L1: a Run lead transcript replaced by a symlink is never followed, even to a file the general
+/// allowlist permits (the app data folder holds every session's nonce file). Nothing from it reaches the rl- stream or
+/// the Director-General's view.
+#[test]
+fn a_run_lead_transcript_that_is_a_symlink_into_app_data_is_refused() {
+    let t = Tmp::new();
+    let app = t.app();
+    let sid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let cwd = t.0.join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    let (_, _) = seed_worker(&t, &cwd, sid);
+    // A secret-looking file under the app data folder, which the general allowlist permits.
+    let secret = app.data.join("control").join("planted-secret.txt");
+    fs::create_dir_all(secret.parent().unwrap()).unwrap();
+    fs::write(&secret, "SECRET-TOKEN-0123456789abcdef\n").unwrap();
+    let lead = t.home().join(".claude/projects").join(project_slug(&cwd)).join(format!("{sid}.jsonl"));
+    let _ = fs::remove_file(&lead);
+    std::os::unix::fs::symlink(&secret, &lead).unwrap();
+    let stream = format!("run-{sid}");
+    app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: cwd.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: cwd.clone(), nonces: Redactor::default() });
+    lock(&app.control).start_session(sid, "20261105-1230").unwrap();
+    app.refresh_workers();
+    let rl = app.bus.tail(&format!("rl-{sid}"), 0, MAX_PAGE);
+    assert!(rl.lines.iter().all(|l| !l.text.contains("SECRET-TOKEN")), "{:?}", rl.lines);
+    let i = lock(&app.control).inspect_run_lead(Actor::Lead, "20261105-1230", 50).unwrap();
+    assert!(!i.to_string().contains("SECRET-TOKEN"), "{i}");
+    // The narrow open refuses it directly too; a symlink to a projects-subtree file is refused the same way.
+    let allow = app.allow().unwrap();
+    assert!(allow.open_transcript(&lead).is_err());
+    let other = t.home().join(".claude/projects").join(project_slug(&cwd)).join("other.jsonl");
+    fs::write(&other, "{}\n").unwrap();
+    let link2 = t.home().join(".claude/projects").join(project_slug(&cwd)).join("link2.jsonl");
+    std::os::unix::fs::symlink(&other, &link2).unwrap();
+    assert!(allow.open_transcript(&link2).is_err());
+    assert!(allow.open_transcript(&other).is_ok(), "a plain transcript still opens");
     app.sup.kill(&stream).unwrap();
 }
 
@@ -3879,6 +3950,9 @@ fn a_launched_run_belongs_to_its_projects_director_general() {
         let idle = test_project(&t.0.join("data"), &t.home(), &t.0.join("gamma"));
         svc.set_generation(&idle, 1).unwrap();
         svc.set_generation("k_00000000000000000000000000000000", 1).unwrap();
+        for p in [pa.as_str(), idle.as_str(), "k_00000000000000000000000000000000"] {
+            svc.begin_owner_turn(p, "01JD0000000000000000000000");
+        }
         // Alpha's Director-General has a live session in scope (an unknown worker is "not found"); a project with no
         // live run has none at all (control is off for it), so nothing falls back to every session.
         let msg = json!({"worker": "nobody", "text": "x"});
@@ -5852,23 +5926,25 @@ fn one_click_setup_offers_nothing_for_an_unverified_source_and_runs_nothing() {
     assert!(!format!("{:?}", app.consents).contains(&token));
 }
 
-/// D7, bhishma C7: until the catalog verifies the engine install, `setup_plan`, `setup_consent` and `setup_run` with id
-/// `engine` each refuse in the core, whatever the UI does, and nothing under HOME is created.
+/// D7, bhishma C7: with the catalog verified (bhishma, 2026-12-01) the Engine row offers one click, and a plan, consent
+/// or run that the flow's own checks refuse still creates nothing under HOME.
 #[test]
 fn the_engine_install_is_gated_in_plan_consent_and_run() {
     let t = Tmp::new();
     let app = t.app();
     app.set_resources(t.home().join("no-resources"));
     let v = app.setup_plan("engine").unwrap();
-    assert_eq!(v["manual"], "source_not_verified", "{v}");
+    // The catalog now carries the security review's sign-off, so the gate is open: the refusal comes from the flow's own
+    // checks (here: no bundled engine and no terminal registry wired), never from `source_not_verified`.
+    assert!(crate::providers::catalog::catalog().unwrap().engine_scripts.verified());
+    assert_ne!(v["manual"], "source_not_verified", "{v}");
     assert_eq!(v["id"], "engine");
-    assert!(v.get("plan").is_none());
-    assert_eq!(code(&app.setup_consent("engine", &"a".repeat(64)).unwrap_err()), "source_not_verified");
-    assert_eq!(code(&app.setup_run("engine", &"b".repeat(32)).unwrap_err()), "source_not_verified");
+    assert!(v.get("plan").is_none(), "{v}");
+    assert_ne!(code(&app.setup_run("engine", &"b".repeat(32)).unwrap_err()), "source_not_verified", "an unconsented token is refused by the flow");
     assert!(!t.home().join(".claude/.vajra-install").exists(), "no work area was made");
     assert!(!t.home().join(".claude/skills/vajra").exists(), "nothing was installed");
     let l = app.setup_list().unwrap();
-    assert_eq!(l["engine"]["one_click"], false, "{l}");
+    assert_eq!(l["engine"]["one_click"], true, "{l}");
     assert_eq!(l["engine"]["state"], "missing", "{l}");
 }
 

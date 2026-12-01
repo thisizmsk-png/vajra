@@ -7,7 +7,7 @@ import { setTransport } from "../src/ipc";
 import type { InboxItem } from "../src/ipc";
 import { CurrentProject } from "../src/projects/current";
 import type { Current } from "../src/projects/current";
-import { DirectorGeneral } from "../src/screens/orch/DirectorGeneral";
+import { DirectorGeneral, RELAY_POLL_MS } from "../src/screens/orch/DirectorGeneral";
 import { turns } from "../src/screens/orch/transcript";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
@@ -575,5 +575,105 @@ describe("run proposals (D4: only a human starts a run)", () => {
     mount({}, cur({ proposals: [proposal()] }));
     await screen.findByRole("log", { name: S.dg.transcript });
     expect(within(card()).queryByText(S.dg.threads)).toBeNull();
+  });
+});
+
+// bhishma steer verdict M3 and M4: every Director-General message to a Run lead is a card the owner sees, with the run,
+// the exact text and where it is. One no owner message asked for waits for the owner; nothing reaches the Run lead first.
+describe("messages to Run leads (the Director-General passes on what you asked)", () => {
+  const registered = { ...project, id: "p_01JC3H0000000000000000000A", registered: true as const };
+  const pStatus = status({ project_id: registered.id, stream: `orchestrator-${registered.id}-g1`, generation: 1 });
+  const relay = (o: Record<string, unknown> = {}) => ({
+    action_id: "a_r1", run_id: "20261106-2140", session_id: "s1", text: "Do the docs task before the limiter.", owner_turn: "01JD0", state: "queued", reason: null, created: "", ...o,
+  });
+  const at = (c: Partial<Current> = {}) => cur({ project: registered, dgRun: null, ...c });
+
+  it("Given a message it passed on, Then the card shows the run, the exact text and its state, and asks nothing of you", async () => {
+    const { f } = mount({ lead_status: pStatus, relays: { relays: [relay({ state: "delivered" })] } }, at());
+    const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+    expect(within(card).getByText("Do the docs task before the limiter.")).toBeTruthy();
+    expect(within(card).getByText(S.dg.relay.state.delivered)).toBeTruthy();
+    expect(within(card).queryByRole("button")).toBeNull();
+    expect(f.calls.find((c) => c.cmd === "relays")?.args).toEqual({ projectId: registered.id, runId: null });
+  });
+
+  // #308 review: a relay settles in the core after the chat turn ended, when nothing in the chat changes. The cards keep
+  // reading while one is queued or held, and stop once none is.
+  it("Given a queued one after the turn ended, When the Run lead takes it, Then the card says delivered without a new chat line", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let state = "queued";
+      const { f } = mount({ lead_status: pStatus, relays: () => ({ relays: [relay({ state })] }) }, at());
+      const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+      expect(within(card).getByText(S.dg.relay.state.queued)).toBeTruthy();
+      state = "delivered";
+      await act(async () => { await vi.advanceTimersByTimeAsync(RELAY_POLL_MS + 100); });
+      await waitFor(() => expect(within(card).getByText(S.dg.relay.state.delivered)).toBeTruthy());
+      const reads = f.calls.filter((c) => c.cmd === "relays").length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(RELAY_POLL_MS * 3); });
+      expect(f.calls.filter((c) => c.cmd === "relays").length).toBe(reads);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Given a held one after the turn ended, When its time runs out, Then Send it goes and the card says not sent", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let held = true;
+      mount({ lead_status: pStatus, relays: () => ({ relays: [relay(held ? { state: "awaiting_human_confirm", owner_turn: null } : { state: "refused", owner_turn: null, reason: "expired" })] }) }, at());
+      const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+      expect(within(card).getByRole("button", { name: S.dg.relay.send })).toBeTruthy();
+      held = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(RELAY_POLL_MS + 100); });
+      await waitFor(() => expect(within(card).getByText(S.dg.relay.state.refused)).toBeTruthy());
+      expect(within(card).queryByRole("button", { name: S.dg.relay.send })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Given one it expired, Then it says not delivered, never sent", async () => {
+    mount({ lead_status: pStatus, relays: { relays: [relay({ state: "not_delivered", reason: "expired" })] } }, at());
+    const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+    expect(within(card).getByText(S.dg.relay.state.not_delivered)).toBeTruthy();
+    expect(within(card).queryByText(S.dg.relay.state.delivered)).toBeNull();
+  });
+
+  it("Given one no message of yours asked for, Then nothing is sent until you click Send it, and Drop it sends nothing", async () => {
+    const held = relay({ state: "awaiting_human_confirm", owner_turn: null });
+    const { f } = mount({ lead_status: pStatus, relays: { relays: [held] }, confirm_relay: { action_id: "a_r1", state: "queued" }, cancel_relay: { action_id: "a_r1", state: "refused" } }, at());
+    const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+    expect(within(card).getByText(S.board.needsYou)).toBeTruthy();
+    expect(within(card).getByText(S.dg.relay.heldHint)).toBeTruthy();
+    expect(f.calls.some((c) => c.cmd === "confirm_relay" || c.cmd === "cancel_relay")).toBe(false);
+    fireEvent.click(within(card).getByRole("button", { name: S.dg.relay.send }));
+    await waitFor(() => expect(f.calls.find((c) => c.cmd === "confirm_relay")?.args).toEqual({ actionId: "a_r1" }));
+    expect(await within(card).findByText(S.dg.relay.sent)).toBeTruthy();
+    expect(f.calls.some((c) => c.cmd === "cancel_relay")).toBe(false);
+  });
+
+  it("Given a held one, When you drop it, Then cancel_relay is sent and it says it reaches no one", async () => {
+    const { f } = mount({ lead_status: pStatus, relays: { relays: [relay({ state: "awaiting_human_confirm", owner_turn: null })] }, cancel_relay: { action_id: "a_r1", state: "refused" } }, at());
+    const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+    fireEvent.click(within(card).getByRole("button", { name: S.dg.relay.drop }));
+    await waitFor(() => expect(f.calls.find((c) => c.cmd === "cancel_relay")?.args).toEqual({ actionId: "a_r1" }));
+    expect(await within(card).findByText(S.dg.relay.dropped)).toBeTruthy();
+    expect(f.calls.some((c) => c.cmd === "confirm_relay")).toBe(false);
+  });
+
+  it("Given a held one the run can no longer take, Then Send it shows the core's reason and nothing is sent", async () => {
+    const why = "the run has no live task worker yet; a message can go once its Run lead has started its workers";
+    mount({ lead_status: pStatus, relays: { relays: [relay({ state: "awaiting_human_confirm", owner_turn: null })] }, confirm_relay: () => { throw { error: "relay_refused", detail: why }; } }, at());
+    const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+    fireEvent.click(within(card).getByRole("button", { name: S.dg.relay.send }));
+    expect(await within(card).findByText(S.dg.receipt.refused(why))).toBeTruthy();
+  });
+
+  it("Given a folder that is not a project, Then no relay list is read", async () => {
+    const { f } = mount({ relays: { relays: [relay()] } });
+    await screen.findByRole("log", { name: S.dg.transcript });
+    expect(f.calls.some((c) => c.cmd === "relays")).toBe(false);
+    expect(screen.queryByRole("article", { name: S.dg.relay.card("20261106-2140") })).toBeNull();
   });
 });

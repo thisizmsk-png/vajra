@@ -738,6 +738,21 @@ fn cancel_stop(app: State<'_, App>, action_id: String) -> Res {
 }
 
 #[tauri::command(async)]
+fn confirm_relay(app: State<'_, App>, action_id: String) -> Res {
+    app.confirm_relay(&action_id)
+}
+
+#[tauri::command(async)]
+fn cancel_relay(app: State<'_, App>, action_id: String) -> Res {
+    app.cancel_relay(&action_id)
+}
+
+#[tauri::command(async)]
+fn relays(app: State<'_, App>, project_id: Option<String>, run_id: Option<String>) -> Res {
+    app.relays(project_id.as_deref(), run_id.as_deref())
+}
+
+#[tauri::command(async)]
 fn resume_worker(app: State<'_, App>, worker: String) -> Res {
     app.resume_worker(&worker)
 }
@@ -1023,6 +1038,9 @@ fn main() {
             control_stop,
             confirm_stop,
             cancel_stop,
+            confirm_relay,
+            cancel_relay,
+            relays,
             resume_worker,
             ledger,
             kb_search,

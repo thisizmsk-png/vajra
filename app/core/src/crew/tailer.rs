@@ -44,7 +44,9 @@ impl Tailer {
     }
 
     pub fn poll(&mut self) -> io::Result<Chunk> {
-        let mut file = match self.allow.open_allowlisted(&self.path) {
+        // Every tail is a Claude Code transcript under `~/.claude/projects`: opened the narrow way, never through a
+        // symlink and never outside that subtree (bhishma on #300, L1).
+        let mut file = match self.allow.open_transcript(&self.path) {
             Ok(f) => f,
             Err(Denied::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(Chunk::default()),
             Err(d) => return Err(d.into()),

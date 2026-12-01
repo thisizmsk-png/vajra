@@ -201,7 +201,7 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
                   onInstallTools={() => api.installDevTools().then(() => C.agent.toolsStarted)} />
               </CheckRow>
               <CheckRow n={3} title={C.engine.title} kind={m.engine.kind} word={m.engine.word} summary={m.engine.summary} open={open === 3} onToggle={() => toggle(3)}>
-                <EngineBody engine={setup.list?.engine ?? null} />
+                <EngineBody engine={setup.list?.engine ?? null} reload={reloadSetup} />
               </CheckRow>
             </CheckList>
           </div>

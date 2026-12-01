@@ -216,9 +216,15 @@ export function AgentBody({ agents, tools, onInstallTools, reload, retry, error 
 
 /* ---- 3. Engine ------------------------------------------------------------------------------------------------------ */
 
-export function EngineBody({ engine }: { engine: SetupList["engine"] | null }) {
+export function EngineBody({ engine, reload }: { engine: SetupList["engine"] | null; reload?: () => Promise<void> }) {
   const [copy, setCopy] = useState("");
-  if (engine?.installed) return <Text variant="body-sm" muted>{C.engine.readyBody}</Text>;
+  const [opened, setOpened] = useState(false);
+  // Once the sheet is opened it stays mounted, whatever a refresh reports (installing, installed, no line), so its
+  // output, outcome and restart guidance survive until the user leaves the step.
+  const sheet = reload && engine && (engine.one_click || opened)
+    ? <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} />
+    : null;
+  if (engine?.installed) return <>{sheet}{!sheet && <Text variant="body-sm" muted>{C.engine.readyBody}</Text>}</>;
   if (!engine) return <Text variant="body-sm">{C.checking}</Text>;
   const doCopy = () => {
     const w = navigator.clipboard?.writeText(engine.command);
@@ -227,10 +233,11 @@ export function EngineBody({ engine }: { engine: SetupList["engine"] | null }) {
   };
   // Walkthrough F2: no line that would work (a leftover folder, or no checked engine copy in this app) is a plain
   // message, never a line that can only fail.
-  if (!engine.line) return <Text variant="body-sm">{engine.reason === "leftover_folder" ? C.engine.leftover : C.engine.noBundle}</Text>;
+  if (!engine.line) return <>{sheet}<Text variant="body-sm">{engine.reason === "leftover_folder" ? C.engine.leftover : C.engine.noBundle}</Text></>;
   return (
     <>
-      <Text variant="body-sm">{C.engine.intro}</Text>
+      {sheet}
+      <Text variant="body-sm">{engine.one_click ? C.engine.introOrTerminal : C.engine.intro}</Text>
       <ol className="v-wel__steps">{C.engine.steps.map((s) => <li key={s}>{s}</li>)}</ol>
       <div className="v-wel__codewrap">
         <pre className="v-wel__code" tabIndex={0} aria-label={C.engine.lines}>{engine.command}</pre>

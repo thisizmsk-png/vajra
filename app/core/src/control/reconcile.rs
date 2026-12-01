@@ -46,6 +46,7 @@ fn kind_of_tool(tool: &str) -> Option<&'static str> {
         "list_workers" => "list",
         "inspect_worker" | "inspect_run_lead" => "inspect",
         "message_worker" => "message",
+        "message_run_lead" => "relay",
         "redirect_worker" => "redirect",
         "stop_worker" => "stop",
         "propose_run" => "propose",

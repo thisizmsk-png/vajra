@@ -257,6 +257,7 @@ export const S = {
       noLineSummary: "Not installed. This copy of Vajra can't install it",
       readyBody: "Engine scripts installed and the self-check passes.",
       intro: "Vajra's engine checks every task and writes the evidence. Installing it from here is not ready yet, so for now this step needs Terminal, once:",
+      introOrTerminal: "You can also install it yourself with Terminal, once:",
       steps: ["Open Terminal (in Applications, then Utilities).", "Paste this line and press Return.", "Switch back to this window. Vajra checks again by itself."],
       copy: "Copy",
       copied: "Copied",
@@ -393,6 +394,28 @@ export const S = {
       changed: "This proposal changed after you saw it. Nothing started; read it again.",
       unknown: "No answer came back. Check the board before you try again.",
       refused: (why: string) => `Not done: ${why}`,
+    },
+    /** The Director-General's messages to a run's Run lead, as cards in its chat (bhishma steer verdict M3, M4). */
+    relay: {
+      list: "Messages to Run leads",
+      card: (run: string) => `Message to the Run lead of run ${run}`,
+      to: "To",
+      runLead: (run: string) => `Run lead, run ${run}`,
+      text: "The exact message",
+      status: "Where it is",
+      state: {
+        queued: "Waiting for the Run lead's next step",
+        awaiting_human_confirm: "Needs you: no message of yours asked for this",
+        delivered: "Delivered",
+        not_delivered: "Not delivered",
+        delivery_unknown: "Delivery unknown",
+        refused: "Not sent",
+      } as Record<string, string>,
+      heldHint: "The Director-General wrote this without a message from you asking for it. Nothing reaches the Run lead unless you send it.",
+      send: "Send it",
+      drop: "Drop it",
+      sent: "Sent. It reaches the Run lead on its next step.",
+      dropped: "Dropped. It reaches no one.",
     },
   },
   /** What a ping says, and why it pinged (or did not). Counts and project names only, never an item's own text. */
@@ -671,6 +694,8 @@ export const S = {
     askDg: "Ask the Director-General",
     /** The Run lead's own transcript, read only, in its pane. */
     leadThread: "Its own thread",
+    /** The Director-General's messages to this Run lead, with where each one is (bhishma steer verdict M4). */
+    dgMessages: "Messages from the Director-General",
     /** The opening line of the Run lead's own thread: the ask the run was started with. */
     runAsk: "The run's ask",
     noLeadThread: "This run's own thread is not available: the app did not start it, or its session is unknown.",

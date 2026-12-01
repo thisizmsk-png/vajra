@@ -18,6 +18,11 @@ pub const MAX_TEXT: usize = 4000;
 pub const MAX_REASON: usize = 500;
 pub const MAX_WORKER: usize = 128;
 pub const MAX_LINES: u64 = 200;
+/// The worker key a Director-General relay to a run's Run lead is recorded under (bhishma steer verdict M4). Never a
+/// subagent id (those are hex), so no worker lookup, `worker_finished` or stop ever matches it.
+pub const RUN_LEAD_KEY: &str = "run-lead";
+/// The hook's marker that a main session is a core worker (`hooks/desktop-control.sh`, `CORE_MARK`).
+pub const CORE_MARKER: &str = "core-worker";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Actor {
@@ -78,6 +83,9 @@ pub enum ControlError {
     Refusals(Vec<Value>),
     /// Message or Redirect to a core worker whose harness has no channel for it (16.7): why, from its profile.
     NotSupportedByHarness(&'static str),
+    /// `message_run_lead` refused because the run is not in a state a relay may land in (bhishma steer verdict M2, M5,
+    /// M6): why, in fixed words.
+    RelayRefused(&'static str),
     Io(io::Error),
 }
 
@@ -115,6 +123,7 @@ impl ControlError {
             Self::UnknownTool => "unknown_tool",
             Self::InvalidArgs(_) | Self::Refusals(_) => "invalid_args",
             Self::NotSupportedByHarness(_) => "not_supported_by_harness",
+            Self::RelayRefused(_) => "relay_refused",
             Self::Io(_) => "io_error",
         }
     }
@@ -124,7 +133,7 @@ impl ControlError {
             Self::InvalidArgs(m) | Self::ProjectsUnavailable(m) => json!({"error": self.code(), "detail": m}),
             Self::Refusals(r) => json!({"error": self.code(), "detail": "some seats cannot be launched", "refusals": r}),
             Self::StaleGeneration(g) => json!({"error": self.code(), "detail": "the worker changed attempt since you looked; refresh and try again", "current_generation": g}),
-            Self::NotSupportedByHarness(why) => json!({"error": self.code(), "detail": why}),
+            Self::NotSupportedByHarness(why) | Self::RelayRefused(why) => json!({"error": self.code(), "detail": why}),
             _ => json!({"error": self.code()}),
         }
     }
@@ -219,6 +228,9 @@ pub(super) enum Kind {
     Reject,
     /// ADR-15 2.4: a Director-General proposed a run. Always actor Lead, via mcp; a human starts or dismisses it.
     Propose,
+    /// The Director-General passed the owner's words to a run's Run lead (`message_run_lead`). Always actor Lead, via
+    /// mcp; queued like a message, or held for the owner when no owner turn covers it (bhishma steer verdict M3).
+    Relay,
 }
 
 /// Where an action is. `as_str` is the ledger and JSON name.
@@ -237,7 +249,8 @@ pub(super) enum State {
 }
 
 impl Kind {
-    pub(super) const ALL: [Kind; 10] = [Kind::List, Kind::Inspect, Kind::Message, Kind::Redirect, Kind::Stop, Kind::Resume, Kind::Ask, Kind::Approve, Kind::Reject, Kind::Propose];
+    pub(super) const ALL: [Kind; 11] =
+        [Kind::List, Kind::Inspect, Kind::Message, Kind::Redirect, Kind::Stop, Kind::Resume, Kind::Ask, Kind::Approve, Kind::Reject, Kind::Propose, Kind::Relay];
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Kind::List => "list",
@@ -250,14 +263,15 @@ impl Kind {
             Kind::Approve => "approve",
             Kind::Reject => "reject",
             Kind::Propose => "propose",
+            Kind::Relay => "relay",
         }
     }
     pub(super) fn parse(k: &str) -> Option<Kind> {
         Self::ALL.into_iter().find(|x| x.as_str() == k)
     }
-    /// Message and redirect go through the queue and can expire.
+    /// Message, redirect and a Run-lead relay go through the queue and can expire.
     pub(super) fn queued_text(self) -> bool {
-        matches!(self, Kind::Message | Kind::Redirect)
+        matches!(self, Kind::Message | Kind::Redirect | Kind::Relay)
     }
 }
 
