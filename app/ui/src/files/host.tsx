@@ -2,6 +2,7 @@
 // eager on purpose; the panel, the viewer, the highlighter and the Markdown renderer are all chunks behind it.
 import { lazy, Suspense } from "react";
 import { S } from "../../strings";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { Empty, LoadingRows } from "../screens/states";
 import type { Project } from "../projects/contract";
 import { useFiles } from "./open";
@@ -24,7 +25,12 @@ export function FilesFor({ project, layout }: { project: Pick<Project, "id" | "r
 export function FilesSide({ project }: { project: Pick<Project, "id" | "registered"> | null }) {
   const f = useFiles();
   if (!f.panel) return null;
-  return <aside className="v-files-side" aria-label={S.files.panel}><FilesFor project={project} layout="side" /></aside>;
+  // Its own boundary: the side panel sits outside the main screen's, so a throw in it must not take the window down.
+  return (
+    <aside className="v-files-side" aria-label={S.files.panel}>
+      <ErrorBoundary resetKey={project?.id}><FilesFor project={project} layout="side" /></ErrorBoundary>
+    </aside>
+  );
 }
 
 /** "Open file..." for a registered project; mounted once it has been asked for, so its chunk loads on first use. */

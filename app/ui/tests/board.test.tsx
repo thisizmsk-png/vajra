@@ -164,6 +164,17 @@ describe("Board", () => {
     expect(within(lane(S.board.lanes.running)).getAllByRole("button").some((b) => b === document.activeElement)).toBe(true);
   });
 
+  it("keeps the one tab stop on a card of the lane that shows, even when the active card is in another lane", async () => {
+    mount(ok);
+    await screen.findByText("Token bucket");
+    const docs = screen.getByRole("button", { name: /Docs/ });
+    fireEvent.focus(docs); // the active card is in Backlog
+    fireEvent.click(within(switcher()).getByRole("button", { name: new RegExp(`^${S.board.lanes.done}`) }));
+    const stops = within(lane(S.board.lanes.done)).getAllByRole("button").filter((b) => b.getAttribute("tabindex") === "0");
+    expect(stops.length).toBe(1);
+    expect(docs.getAttribute("tabindex")).toBe("-1");
+  });
+
   it("the stylesheet folds the lanes into one under 880 px and shows only the chosen lane", () => {
     const css = readFileSync(resolve(__dirname, "../src/shell/frame.css"), "utf8");
     expect(css).toMatch(/@container board \(max-width: 879px\)/);

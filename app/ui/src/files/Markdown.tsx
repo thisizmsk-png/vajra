@@ -20,8 +20,23 @@ export type MdContext = {
   /** The Markdown file's own path, so relative links and images resolve against its folder. */
   path: string;
   onOpenFile: (path: string) => void;
-  onWebLink: (url: string) => void;
+  /** A web link was chosen; `text` is what the link showed, so the confirm step can flag text naming another site. */
+  onWebLink: (url: string, text: string) => void;
+  /** How deep in nested blocks and inline marks this is; past `MAX_DEPTH` the rest is cut with a note. */
+  depth?: number;
 };
+
+/** Deepest nesting rendered (lists, quotes, emphasis inside emphasis): a hostile file of thousands of nested `>` or
+ * `*` would otherwise build a tree deep enough to stall or overflow the renderer. Real documents stay far below it. */
+export const MAX_DEPTH = 24;
+
+const deeper = (ctx: MdContext): MdContext => ({ ...ctx, depth: (ctx.depth ?? 0) + 1 });
+
+/** The plain text a run of inline tokens shows. */
+function plainText(tokens: Token[] | undefined): string {
+  return (tokens ?? []).map((t) => ("tokens" in t && Array.isArray(t.tokens) && t.tokens.length ? plainText(t.tokens) : "text" in t && typeof t.text === "string" ? t.text : "")).join("");
+}
+
 
 /** `a/b/c.md` + `../d.png` -> `a/d.png`; `null` when it climbs out of the project or is absolute. */
 export function resolveRelative(from: string, href: string): string | null {
@@ -98,7 +113,10 @@ function LocalImage({ ctx, path, alt }: { ctx: MdContext; path: string; alt: str
   return img ? <Bitmap base64={img.base64} mime={img.mime} alt={alt} className="v-md__img" onFail={() => setFailed(true)} /> : <span className="v-md__note">{alt}</span>;
 }
 
-function inline(tokens: Token[] | undefined, ctx: MdContext, key = ""): ReactNode[] {
+function inline(tokens: Token[] | undefined, outer: MdContext, key = ""): ReactNode[] {
+  // Too deep: the rest of this run as plain text, which cannot nest further.
+  if ((outer.depth ?? 0) >= MAX_DEPTH) return [plainText(tokens)];
+  const ctx = deeper(outer);
   return (tokens ?? []).map((t, i) => {
     const k = `${key}${i}`;
     switch (t.type) {
@@ -122,7 +140,7 @@ function inline(tokens: Token[] | undefined, ctx: MdContext, key = ""): ReactNod
         const target = classifyLink(ctx.path, l.href);
         const label = inline(l.tokens, ctx, k);
         if (target.kind === "web")
-          return <button key={k} type="button" className="v-md__link" title={target.url} onClick={() => ctx.onWebLink(target.url)}>{label}</button>;
+          return <button key={k} type="button" className="v-md__link" title={target.url} onClick={() => ctx.onWebLink(target.url, plainText(l.tokens))}>{label}</button>;
         if (target.kind === "file")
           return <button key={k} type="button" className="v-md__link" title={target.path} onClick={() => ctx.onOpenFile(target.path)}>{label}</button>;
         return <span key={k} title={target.kind === "none" ? S.files.md.notLink : undefined}>{label}</span>;
@@ -166,7 +184,7 @@ function block(t: Token, ctx: MdContext, k: string): ReactNode {
       const l = t as Tokens.List;
       const items = l.items.map((it, i) => (
         <li key={i}>
-          {it.task && <input type="checkbox" checked={!!it.checked} disabled aria-label={it.checked ? "Done" : "Not done"} />}
+          {it.task && <input type="checkbox" checked={!!it.checked} disabled aria-label={it.checked ? S.files.md.taskDone : S.files.md.taskOpen} />}
           {blocks(it.tokens.filter((x) => x.type !== "checkbox"), ctx, `${k}-${i}`)}
         </li>
       ));
@@ -195,7 +213,9 @@ function block(t: Token, ctx: MdContext, k: string): ReactNode {
   }
 }
 
-function blocks(tokens: Token[], ctx: MdContext, key = ""): ReactNode[] {
+function blocks(tokens: Token[], outer: MdContext, key = ""): ReactNode[] {
+  if ((outer.depth ?? 0) >= MAX_DEPTH) return [<p key={`${key}-cut`} className="v-md__note">{S.files.md.depthCut}</p>];
+  const ctx = deeper(outer);
   return tokens.map((t, i) => block(t, ctx, `${key}-${i}`));
 }
 

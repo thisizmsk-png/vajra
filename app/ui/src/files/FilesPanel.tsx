@@ -1,7 +1,7 @@
 // The Files panel: the folder shown (the project's own or a worker copy), the tree, the open files and the viewer.
 // `side` sits next to any view (⌘E); `full` is the Files view. Its own chunk: an idle shell never loads it.
-import { useEffect, useMemo, useState } from "react";
-import type { KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent, RefObject } from "react";
 import { Icon, Switch } from "../../components/ui/base";
 import { S } from "../../strings";
 import { Empty, Problem } from "../screens/states";
@@ -9,7 +9,7 @@ import { filesApi } from "./api";
 import type { Change, Roots } from "./api";
 import { FileTree } from "./FileTree";
 import { FileViewer, readProblem } from "./FileViewer";
-import { closeTab, openFileAt, setActiveTab, setFilesPanel, setFilesRoot, useFiles } from "./open";
+import { closeTab, openFileAt, registerFullView, setActiveTab, setFilesPanel, setFilesRoot, useFiles } from "./open";
 import "./files.css";
 
 const nameOf = (p: string) => p.slice(p.lastIndexOf("/") + 1);
@@ -29,21 +29,58 @@ function useRoots(projectId: string) {
   return { roots, err, retry: () => setN((x) => x + 1) };
 }
 
-function useChanges(projectId: string, worktree: string | null) {
+function useChanges(projectId: string, worktree: string | null, refresh: number) {
   const [changes, setChanges] = useState<ReadonlyMap<string, Change>>(new Map());
+  const shownFor = useRef("");
   useEffect(() => {
     let live = true;
-    setChanges(new Map());
+    // Another folder starts empty; a refresh of the same folder keeps its marks until the new ones arrive.
+    const at = `${projectId}\u0000${worktree ?? ""}`;
+    if (shownFor.current !== at) setChanges(new Map());
+    shownFor.current = at;
     // Without a base (no git, no commits) nothing is marked; the tree itself still works.
     filesApi.changed(projectId, worktree).then((c) => live && setChanges(new Map(c.files.map((f) => [f.path, f]))), () => {});
     return () => { live = false; };
-  }, [projectId, worktree]);
+  }, [projectId, worktree, refresh]);
   return changes;
 }
 
-/** The open files as a row of buttons (each with its close button); Left/Right move between them. */
-function OpenTabs() {
+/** A counter bumped by the refresh button and whenever the window comes back into focus: agents change files all the
+ * time, so marks and listings are fetched again then. */
+function useRefresh(): [number, () => void] {
+  const [n, setN] = useState(0);
+  const bump = useCallback(() => setN((x) => x + 1), []);
+  const last = useRef(0);
+  useEffect(() => {
+    // At most one refetch per FOCUS_REFRESH_MS on focus: switching windows back and forth must not hammer the core.
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - last.current < FOCUS_REFRESH_MS) return;
+      last.current = now;
+      bump();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [bump]);
+  return [n, bump];
+}
+
+export const FOCUS_REFRESH_MS = 5000;
+
+/** The open files as a row of buttons (each with its close button); Left/Right move between them. Closing one moves
+ * focus to the tab now in its place (or the one before), or to this panel's tree when none is left, never the page. */
+function OpenTabs({ panel }: { panel: RefObject<HTMLElement | null> }) {
   const f = useFiles();
+  const list = useRef<HTMLUListElement>(null);
+  const refocus = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const i = refocus.current;
+    if (i === null) return;
+    refocus.current = null;
+    const tabs = list.current?.querySelectorAll<HTMLButtonElement>(".v-files__tab > button:first-child");
+    const to = tabs?.length ? tabs[Math.min(i, tabs.length - 1)] : panel.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]');
+    to?.focus();
+  }, [f.tabs]);
   if (!f.tabs.length) return null;
   const move = (e: KeyboardEvent, i: number) => {
     const to = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : -1;
@@ -52,8 +89,12 @@ function OpenTabs() {
     setActiveTab(f.tabs[to].key);
     (e.currentTarget.parentElement?.parentElement?.children[to]?.querySelector("button") as HTMLElement | null)?.focus();
   };
+  const close = (key: string, i: number) => {
+    refocus.current = i;
+    closeTab(key);
+  };
   return (
-    <ul className="v-files__tabs" aria-label={S.files.tabs}>
+    <ul ref={list} className="v-files__tabs" aria-label={S.files.tabs}>
       {f.tabs.map((t, i) => {
         const on = t.key === f.active;
         return (
@@ -62,7 +103,7 @@ function OpenTabs() {
               onClick={() => setActiveTab(t.key)} onKeyDown={(e) => move(e, i)}>
               {nameOf(t.path)}
             </button>
-            <button type="button" className="v-vtab__x" aria-label={S.files.closeTab(nameOf(t.path))} onClick={() => closeTab(t.key)}>
+            <button type="button" className="v-vtab__x" aria-label={S.files.closeTab(nameOf(t.path))} onClick={() => close(t.key, i)}>
               <Icon name="close" size={12} />
             </button>
           </li>
@@ -76,8 +117,15 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
   const f = useFiles();
   const { roots, err, retry } = useRoots(projectId);
   // A worker copy that is gone (its run was cleaned up) falls back to the project folder.
-  const worktree = f.worktree && roots && !roots.worktrees.some((w) => w.name === f.worktree) ? null : f.worktree;
-  const changes = useChanges(projectId, worktree);
+  const vanished = !!f.worktree && !!roots && !roots.worktrees.some((w) => w.name === f.worktree);
+  const worktree = vanished ? null : f.worktree;
+  // Forget a worker copy that is gone, so Open file (which has no roots list) uses the project folder too.
+  useEffect(() => { if (vanished) setFilesRoot(null); }, [vanished]);
+  // The full view shows the file itself, so opening one there leaves the side panel as it was.
+  useEffect(() => (layout === "full" ? registerFullView() : undefined), [layout]);
+  const [refresh, bump] = useRefresh();
+  const changes = useChanges(projectId, worktree, refresh);
+  const section = useRef<HTMLElement>(null);
   const [showIgnored, setShowIgnored] = useState(false);
   const [filter, setFilter] = useState("");
   const active = f.tabs.find((t) => t.key === f.active) ?? null;
@@ -89,23 +137,23 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
   const open = (path: string) => openFileAt(path, undefined, { worktree, panel: layout === "side" ? true : f.panel });
 
   return (
-    <section className={`v-files v-files--${layout}`} aria-label={S.files.panel}>
-      {/* The header is only there when it has something in it: the full view of a project with one root has nothing. */}
-      {(layout === "side" || options.length > 1) && (
-        <div className="v-files__head">
-          {layout === "side" && <h2 className="v-files__title">{S.files.panel}</h2>}
-          {options.length > 1 && (
-            <select className="v-input v-files__root" aria-label={S.files.root} value={worktree ?? ""} onChange={(e) => setFilesRoot(e.target.value || null)}>
-              {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-          )}
-          {layout === "side" && (
-            <button type="button" className="v-icon-btn v-files__close" aria-label={S.frame.hideFiles} title={`${S.frame.hideFiles} (⌘E)`} onClick={() => setFilesPanel(false)}>
-              <Icon name="close" size={12} />
-            </button>
-          )}
-        </div>
-      )}
+    <section ref={section} className={`v-files v-files--${layout}`} aria-label={S.files.panel}>
+      <div className="v-files__head">
+        {layout === "side" && <h2 className="v-files__title">{S.files.panel}</h2>}
+        {options.length > 1 && (
+          <select className="v-input v-files__root" aria-label={S.files.root} value={worktree ?? ""} onChange={(e) => setFilesRoot(e.target.value || null)}>
+            {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        )}
+        <button type="button" className="v-icon-btn v-files__refresh" aria-label={S.files.refresh} title={S.files.refresh} onClick={bump}>
+          <Icon name="refresh" size={12} />
+        </button>
+        {layout === "side" && (
+          <button type="button" className="v-icon-btn v-files__close" aria-label={S.frame.hideFiles} title={`${S.frame.hideFiles} (⌘E)`} onClick={() => setFilesPanel(false)}>
+            <Icon name="close" size={12} />
+          </button>
+        )}
+      </div>
       {err ? (
         <Problem title={S.files.loadFailed} detail={readProblem(err)} retry={retry} />
       ) : (
@@ -119,15 +167,15 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
               </label>
             </div>
             <div className="v-files__treebox">
-              <FileTree projectId={projectId} worktree={worktree} showIgnored={showIgnored} filter={filter} changes={changes} selected={active?.worktree === worktree ? active.path : null} onOpen={open} />
+              <FileTree projectId={projectId} worktree={worktree} showIgnored={showIgnored} filter={filter} changes={changes} selected={active?.worktree === worktree ? active.path : null} onOpen={open} refresh={refresh} />
             </div>
           </div>
           <div className="v-files__main">
-            <OpenTabs />
+            <OpenTabs panel={section} />
             {active ? (
               <FileViewer key={active.key} projectId={projectId} worktree={active.worktree} path={active.path}
                 change={active.worktree === worktree ? changes.get(active.path) : undefined}
-                line={reveal?.line} seq={reveal?.seq}
+                line={reveal?.line} seq={reveal?.seq} refresh={refresh}
                 onOpenFile={(p) => openFileAt(p, undefined, { worktree: active.worktree, panel: layout === "side" ? true : f.panel })} />
             ) : (
               <Empty title={S.files.noFileTitle} at="panel">{S.files.noFile}</Empty>

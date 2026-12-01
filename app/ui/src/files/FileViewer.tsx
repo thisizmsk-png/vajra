@@ -1,19 +1,22 @@
 // One open file, read-only. Code gets line numbers and (lazily) highlighting; Markdown is rendered (or its source);
 // JSON is pretty-printed; package.json and Cargo.toml get a summary; images are painted on a canvas from their bytes
 // (the window's content policy allows no data: or blob: images); SVG is shown as its source; binary and large files
-// get a note. A changed file
-// can show its changes: the core sends line marks only, never what the file held at the base.
+// get a note. A changed file can show its changes: line marks always, and what it held at the base only once the
+// engine has checked that content for the signing key (otherwise a notice says why it is hidden).
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertDialog, SegmentedControl } from "../../components/ui/base";
 import { VirtualList } from "../../components/ui/desktop";
 import { S } from "../../strings";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { isIpcError } from "../ipc";
 import { LoadingRows, Problem, problemDetail } from "../screens/states";
 import { filesApi } from "./api";
 import type { Change, FileDiff, FileRead } from "./api";
 import type { Line } from "./code";
 import { Bitmap } from "./Bitmap";
+import { isLocalAddress, textMismatch } from "./links";
 import { formatSize, fromBase64, hasSummary, prettyJson, summarize } from "./manifest";
+import { tooNested } from "./nesting";
 
 const Markdown = lazy(() => import("./Markdown").then((m) => ({ default: m.Markdown })));
 
@@ -154,39 +157,75 @@ function SummaryView({ path, text }: { path: string; text: string }) {
   );
 }
 
-function ChangesView({ projectId, worktree, path, change }: { projectId: string; worktree: string | null; path: string; change?: Change }) {
+/** Why the earlier content is hidden, in words; nothing when it is not hidden. An unknown code still says it is hidden. */
+export function noticeText(notice: string | null): string {
+  if (!notice) return "";
+  // Own keys only: a code such as "constructor" must not reach the prototype.
+  return Object.prototype.hasOwnProperty.call(S.files.changes.notice, notice) ? S.files.changes.notice[notice] : S.files.changes.noticeOther;
+}
+
+function ChangesView({ projectId, worktree, path, change, refresh = 0 }: { projectId: string; worktree: string | null; path: string; change?: Change; refresh?: number }) {
   const [d, setD] = useState<FileDiff | null>(null);
   const [err, setErr] = useState<unknown>(null);
   const [n, setN] = useState(0);
+  const [side, setSide] = useState<"now" | "base">("now");
+  // Another file starts afresh; a refresh of the same one keeps what is shown (and the side) until the new diff lands.
+  const shownFor = useRef("");
   useEffect(() => {
     let live = true;
-    setD(null);
+    const at = `${projectId}\u0000${worktree ?? ""}\u0000${path}`;
+    if (shownFor.current !== at) { setD(null); setSide("now"); }
+    shownFor.current = at;
     setErr(null);
     filesApi.diff(projectId, worktree, path).then((x) => live && setD(x), (e) => live && setErr(e));
     return () => { live = false; };
-  }, [projectId, worktree, path, n]);
+  }, [projectId, worktree, path, n, refresh]);
   const marks = useMemo<Marks | undefined>(() => (d?.kind === "text" ? { added: new Set(d.added), removed: new Map(d.removed) } : undefined), [d]);
   if (err) return <Problem title={S.files.readFailed} detail={readProblem(err)} retry={() => setN((x) => x + 1)} />;
   if (!d) return <LoadingRows rows={4} label={S.files.loading} />;
   if (d.kind === "binary") return <Note>{S.files.changes.binary}</Note>;
   if (d.kind === "too_large") return <Note>{S.files.changes.tooLarge(formatSize(d.cap))}</Note>;
-  if (d.kind === "deleted") return <><p className="v-files__notice">{d.notice}</p><Note>{S.files.changes.deleted}</Note></>;
+  const why = noticeText(d.notice);
+  if (d.kind === "deleted") {
+    if (d.base_text === null) return <>{why && <p className="v-files__notice" role="note">{why}</p>}<Note>{S.files.changes.deleted}</Note></>;
+    return (
+      <>
+        <p className="v-files__notice" role="note">{S.files.changes.deleted} {S.files.changes.deletedWas}</p>
+        <CodeView text={d.base_text} path={path} label={S.files.changes.baseLabel(path)} />
+      </>
+    );
+  }
   const none = !d.added.length && !d.removed.length;
+  const base = d.base_text;
+  const showBase = side === "base" && base !== null;
   return (
     <>
-      <p className="v-files__notice" role="note">
-        {d.untracked || change?.status === "A" ? S.files.changes.newFile : none ? S.files.changes.none : S.files.changes.summary(d.added.length, d.removed.reduce((s, [, c]) => s + c, 0))}
-        {" "}{d.notice}
-      </p>
-      <CodeView text={d.text} path={path} marks={marks} label={path} />
+      <div className="v-files__bar">
+        <p className="v-files__notice" role="note">
+          {d.untracked || change?.status === "A" ? S.files.changes.newFile : none ? S.files.changes.none : S.files.changes.summary(d.added.length, d.removed.reduce((s, [, c]) => s + c, 0))}
+          {why && <>{" "}{why}</>}
+        </p>
+        {base !== null && (
+          <SegmentedControl label={S.files.changes.side} value={side} options={(["now", "base"] as const).map((v) => ({ value: v, label: S.files.changes.sides[v] }))} onChange={setSide} />
+        )}
+      </div>
+      {showBase ? (
+        <CodeView key="base" text={base} path={path} label={S.files.changes.baseLabel(path)} />
+      ) : (
+        <CodeView key="now" text={d.text} path={path} marks={marks} label={path} />
+      )}
     </>
   );
 }
 
 /** The confirm-before-browser dialog for a web link in Markdown (the core refuses any scheme but http(s) as well). */
-function LinkConfirm({ url, onDone }: { url: string | null; onDone: () => void }) {
+function LinkConfirm({ link, onDone }: { link: { url: string; text: string } | null; onDone: () => void }) {
   const [failed, setFailed] = useState(false);
+  const url = link?.url ?? null;
   useEffect(() => setFailed(false), [url]);
+  // Before the browser: text that names another site than the address, and an address on this computer or network.
+  const mismatch = !!link && textMismatch(link.text, link.url);
+  const local = !!url && isLocalAddress(url);
   return (
     <AlertDialog
       open={!!url}
@@ -200,12 +239,14 @@ function LinkConfirm({ url, onDone }: { url: string | null; onDone: () => void }
     >
       <p>{S.files.md.linkBody}</p>
       <p className="v-files__url">{url}</p>
+      {mismatch && link && <p role="alert" className="v-files__error">{S.files.md.linkMismatch(link.text)}</p>}
+      {local && <p role="alert" className="v-files__error">{S.files.md.linkLocal}</p>}
       {failed && <p role="alert" className="v-files__error">{S.files.md.linkFailed}</p>}
     </AlertDialog>
   );
 }
 
-export function FileViewer({ projectId, worktree, path, change, line, seq, onOpenFile }: {
+export function FileViewer({ projectId, worktree, path, change, line, seq, onOpenFile, refresh = 0 }: {
   projectId: string;
   worktree: string | null;
   path: string;
@@ -214,26 +255,34 @@ export function FileViewer({ projectId, worktree, path, change, line, seq, onOpe
   line?: number;
   seq?: number;
   onOpenFile: (path: string) => void;
+  /** Bumped by the panel's refresh: the file (and its changes) are read again, keeping what is shown meanwhile. */
+  refresh?: number;
 }) {
   const [file, setFile] = useState<FileRead | null>(null);
   const [err, setErr] = useState<unknown>(null);
   const [n, setN] = useState(0);
   const [mode, setMode] = useState<Mode | null>(null);
-  const [link, setLink] = useState<string | null>(null);
+  const [link, setLink] = useState<{ url: string; text: string } | null>(null);
+  // A file deleted since the base cannot be read; its changes still can. Only "deleted or not" decides whether to read:
+  // the changed list arriving (or a file turning from unchanged to modified) must not read it again and flash.
+  const deleted = change?.status === "D";
+  // A refresh keeps the file on screen until the new read lands (no flash); anything else starts afresh.
+  const readFor = useRef("");
   useEffect(() => {
     let live = true;
-    setFile(null);
+    const at = `${projectId}\u0000${worktree ?? ""}\u0000${path}\u0000${deleted}`;
+    if (readFor.current !== at) setFile(null);
+    readFor.current = at;
     setErr(null);
-    // A file deleted since the base cannot be read; its changes still can.
-    if (change?.status === "D") return;
+    if (deleted) return;
     filesApi.read(projectId, worktree, path).then((f) => live && setFile(f), (e) => live && setErr(e));
     return () => { live = false; };
-  }, [projectId, worktree, path, n, change?.status]);
+  }, [projectId, worktree, path, n, deleted, refresh]);
   // A request for a line shows the file itself, not its rendering.
   useEffect(() => { if (line) setMode("source"); }, [line, seq]);
 
   const label = path;
-  if (change?.status === "D") return <div className="v-files__view"><ChangesView projectId={projectId} worktree={worktree} path={path} change={change} /></div>;
+  if (change?.status === "D") return <div className="v-files__view"><ChangesView projectId={projectId} worktree={worktree} path={path} change={change} refresh={refresh} /></div>;
   // A refusal is the answer, not a failure: asking again would only be refused again.
   if (err && isIpcError(err) && S.files.refused[err.error]) return <div className="v-files__view"><Note>{S.files.refused[err.error]}</Note></div>;
   if (err) return <div className="v-files__view"><Problem title={S.files.readFailed} detail={readProblem(err)} retry={() => setN((x) => x + 1)} /></div>;
@@ -254,20 +303,31 @@ export function FileViewer({ projectId, worktree, path, change, line, seq, onOpe
         {svg && <span className="v-files__meta">{S.files.svgAsText}</span>}
         {modes.length > 1 && <SegmentedControl label={S.files.view} value={m} options={modes.map((v) => ({ value: v, label: S.files.modes[v] }))} onChange={setMode} />}
       </div>
-      {m === "rendered" ? (
-        <div className="v-files__md" role="region" aria-label={label} tabIndex={0}>
-          <Suspense fallback={<LoadingRows rows={6} label={S.files.loading} />}>
-            <Markdown text={text} ctx={{ projectId, worktree, path, onOpenFile, onWebLink: setLink }} />
-          </Suspense>
-        </div>
+      {m === "rendered" && tooNested(text) ? (
+        // Nested past the cap: never lexed (marked's lexer recurses per level), the source is shown instead.
+        <>
+          <p className="v-files__notice" role="note">{S.files.md.tooNested}</p>
+          <CodeView text={text} path={path} label={label} />
+        </>
+      ) : m === "rendered" ? (
+        <ErrorBoundary
+          resetKey={path}
+          fallback={<><p className="v-files__notice" role="note">{S.files.md.renderFailed}</p><CodeView text={text} path={path} label={label} /></>}
+        >
+          <div className="v-files__md" role="region" aria-label={label} tabIndex={0}>
+            <Suspense fallback={<LoadingRows rows={6} label={S.files.loading} />}>
+              <Markdown text={text} ctx={{ projectId, worktree, path, onOpenFile, onWebLink: (url, text) => setLink({ url, text }) }} />
+            </Suspense>
+          </div>
+        </ErrorBoundary>
       ) : m === "summary" ? (
         <SummaryView path={path} text={text} />
       ) : m === "changes" ? (
-        <ChangesView projectId={projectId} worktree={worktree} path={path} change={change} />
+        <ChangesView projectId={projectId} worktree={worktree} path={path} change={change} refresh={refresh} />
       ) : (
         <CodeView text={pretty ?? text} path={path} line={m === "source" ? line : undefined} seq={seq} label={label} />
       )}
-      <LinkConfirm url={link} onDone={() => setLink(null)} />
+      <LinkConfirm link={link} onDone={() => setLink(null)} />
     </div>
   );
 }

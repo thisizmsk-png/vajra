@@ -90,7 +90,10 @@ export function Board() {
   const shown = useMemo(() => (cards ?? []).filter((c) => !onlyYou || c.needsYou), [cards, onlyYou]);
   const waiting = (cards ?? []).filter((c) => c.needsYou).length;
   const columns = LANES.map((l) => shown.filter((c) => c.lane === l));
-  const stop = columns.flat().find((c) => c.key === active)?.key ?? columns.flat()[0]?.key;
+  // The one tab stop sits in the lane that shows (the others are hidden at narrow widths and cannot take focus): the
+  // active card if it is there, else that lane's first card, else, with that lane empty, the first card on the board.
+  const shownLane = columns[LANES.indexOf(lane)];
+  const stop = shownLane.find((c) => c.key === active)?.key ?? shownLane[0]?.key ?? columns.flat().find((c) => c.key === active)?.key ?? columns.flat()[0]?.key;
   // D7: arrow keys move focus between cards, never the cards themselves.
   const onKey = (e: KeyboardEvent<HTMLElement>, c: BoardCard) => {
     const col = columns.findIndex((l) => l.some((x) => x.key === c.key));
