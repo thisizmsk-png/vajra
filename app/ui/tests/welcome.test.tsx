@@ -190,6 +190,17 @@ describe("welcome: the seven states in the design", () => {
     expect(screen.queryByText(W.engine.changes.bundled)).toBeNull();
   });
 
+  it("5 engine verified (one_click): the step offers the install button and the Terminal line as the other way, never 'not ready yet'", async () => {
+    const on = { ...setup("installed", false), engine: { installed: false, command: BUNDLED, state: "missing", one_click: true, reason: null, line: "bundled" } };
+    boot({ pre: { rows: GIT_OK, start_enabled: true }, claude: "installed", login: "signed_in", extra: { setup_list: () => on } });
+    fireEvent.click((await screen.findAllByRole("radio"))[0]);
+    await waitFor(() => expect(rowHead(W.engine.title).getAttribute("aria-expanded")).toBe("true"));
+    expect(await screen.findByRole("button", { name: "Plan the engine install" })).toBeTruthy();
+    expect(screen.getByText(W.engine.introOrTerminal)).toBeTruthy();
+    expect(screen.queryByText(W.engine.intro)).toBeNull();
+    expect(screen.getByLabelText(W.engine.lines).textContent).toBe(BUNDLED);
+  });
+
   it("5 engine missing with a leftover folder: says to move it to the Trash, and shows no line that could only fail", async () => {
     const leftover = { ...setup("installed", false), engine: { installed: false, command: "", state: "missing", one_click: false, reason: "leftover_folder", line: null } };
     boot({ pre: { rows: GIT_OK, start_enabled: true }, claude: "installed", login: "signed_in", extra: { setup_list: () => leftover } });
@@ -471,5 +482,24 @@ describe("welcome: what each check means (pure)", () => {
     expect(toolsOf({ rows: [], start_enabled: true })).toBe("ok");
     expect(toolsOf({ rows: GIT_OK, start_enabled: true })).toBe("ok");
     expect(toolsOf({ rows: GIT_MISSING, start_enabled: false })).toBe("missing");
+  });
+});
+
+describe("welcome: the engine sheet survives a refresh", () => {
+  afterEach(cleanup);
+  const eng = (over: Record<string, unknown>) => ({ installed: false, command: "bash install.sh", state: "missing", one_click: true, reason: null, line: "bundled", ...over });
+  const noop = async () => undefined;
+
+  it("an opened sheet stays mounted when the refreshed row reports installing, no one click, or installed", async () => {
+    const { EngineBody } = await import("../src/welcome/Bodies");
+    const ui = (e: ReturnType<typeof eng>) => <EngineBody engine={e as never} reload={noop} />;
+    const { rerender } = render(ui(eng({})));
+    fireEvent.click(screen.getByRole("button", { name: "Plan the engine install" }));
+    const kept = () => screen.queryByText("Could not plan the install.") !== null;
+    await waitFor(() => expect(kept()).toBe(true));
+    rerender(ui(eng({ state: "installing", one_click: false })));
+    expect(kept()).toBe(true);
+    rerender(ui(eng({ installed: true, state: "installed", one_click: false })));
+    expect(kept()).toBe(true);
   });
 });

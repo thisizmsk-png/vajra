@@ -225,7 +225,9 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
     if set != 0 && set != 3 {
         return bad("engine_scripts: the verified fields are all set or all null");
     }
-    if es.verification_ref.as_deref().is_some_and(|r| !https(r)) || es.source_verified_on.as_deref().is_some_and(|d| !ymd(d)) || es.source_verified_by.as_deref().is_some_and(|b| !shown(b)) {
+    // The engine's ref is the security review's own line (it names the reviewed hashes), not a link: one printable line.
+    let ref_ok = |r: &str| r.len() <= 700 && r.bytes().all(|b| (b' '..=b'~').contains(&b));
+    if es.verification_ref.as_deref().is_some_and(|r| r.is_empty() || !ref_ok(r)) || es.source_verified_on.as_deref().is_some_and(|d| !ymd(d)) || es.source_verified_by.as_deref().is_some_and(|b| !shown(b)) {
         return bad("engine_scripts: verified fields");
     }
     for (i, h) in c.harnesses.iter().enumerate() {
