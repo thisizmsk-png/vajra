@@ -39,6 +39,20 @@ describe("FG-08 preferences",()=>{
  it("keeps a conflict visible instead of claiming save success or silently retrying",async()=>{
   const f=fakeIpc({preferences_read:view(),act_preferences_update:()=>({receipt:{state:"rejected",reason:"revision_conflict",action_id:"prefs-stale"},error:{error:"revision_conflict"}})});setTransport(f.transport);render(<PreferenceForm projectId={null} section="appearance"/>);fireEvent.change(await screen.findByLabelText("Theme"),{target:{value:"light"}});fireEvent.click(screen.getByRole("button",{name:"Save preferences"}));expect(await screen.findByRole("alert")).toBeTruthy();expect(screen.queryByText("Saved.")).toBeNull();expect(f.calls.filter(c=>c.cmd==="act_preferences_update")).toHaveLength(1);
  });
+ // Review of 334: a rejected save locks the form; Reload is the way out, so it is offered exactly then.
+ it("after a rejected save, offers Reload, and Reload reads the current revision and unlocks the form",async()=>{
+  let reads=0;
+  const f=fakeIpc({preferences_read:()=>{reads++;return view(null,reads);},act_preferences_update:()=>({receipt:{state:"rejected",reason:"revision_conflict",action_id:"prefs-stale"},error:{error:"revision_conflict"}})});setTransport(f.transport);render(<PreferenceForm projectId={null} section="appearance"/>);
+  fireEvent.change(await screen.findByLabelText("Theme"),{target:{value:"light"}});
+  expect(screen.queryByRole("button",{name:"Reload preferences"})).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"Save preferences"}));
+  const reload=await screen.findByRole("button",{name:"Reload preferences"});
+  const before=reads;
+  fireEvent.click(reload);
+  await waitFor(()=>expect(reads).toBeGreaterThan(before));
+  await waitFor(()=>expect(screen.queryByRole("button",{name:"Reload preferences"})).toBeNull());
+  expect((screen.getByLabelText("Theme") as HTMLSelectElement).disabled).toBe(false);
+ });
  it("drops an old scope reply, and changing scope never carries a draft into another project",async()=>{
   let resolve!:(v:unknown)=>void;const slow=new Promise(r=>{resolve=r;});setTransport(fakeIpc({preferences_read:(a?:Record<string,unknown>)=>a?.projectId===P?slow:view(null,2,"light")}).transport);
   const r=render(<PreferenceForm projectId={P} projectName="Project A" section="appearance"/>);r.rerender(<PreferenceForm projectId={null} section="appearance"/>);await waitFor(()=>expect((screen.getByLabelText("Theme") as HTMLSelectElement).value).toBe("light"));await act(async()=>resolve(view(P,1,"dark")));expect((screen.getByLabelText("Theme") as HTMLSelectElement).value).toBe("light");

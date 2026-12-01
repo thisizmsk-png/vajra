@@ -90,6 +90,8 @@ export function PreferenceForm({ projectId, projectName, section, onDirty, agent
         <Button variant="primary" disabled={!dirty || prefs.busy || prefs.uncertain || prefs.needsReview} busy={prefs.busy} onClick={() => void save()}>{C.save}</Button>
         {/* Not while a save's outcome is uncertain: Retry would still apply the "discarded" draft (PR 100 review). */}
         <Button disabled={!dirty || locked} onClick={() => { setPatch({}); setMessage(""); }}>{C.discard}</Button>
+        {/* A rejected or unknown save leaves every control locked until the current revision is read again. */}
+        {prefs.needsReview && <Button variant="ghost" disabled={prefs.busy} onClick={() => { setPatch({}); setMessage(""); prefs.reload(); }}>{C.reload}</Button>}
       </div>
     )}
     {/* Rare, so it does not sit beside Save. A reload of the preferences happens on its own when another window saves. */}
