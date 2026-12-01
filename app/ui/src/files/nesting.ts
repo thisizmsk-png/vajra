@@ -10,7 +10,7 @@ const RULE = /^ {0,3}([*_-])(?:[ \t]*\1){2,}[ \t]*$/;
 const space = (c: string | undefined) => c === undefined || /\s/.test(c);
 
 /** The deepest nesting in `text`: blockquote markers plus list levels by indent (every 2 columns before a marker, tabs
- * as 4) at the start of a line, plus the inline spans open at once (emphasis and links). An inline span counts only
+ * as 4) at the start of a line, plus the inline spans open at once (emphasis, strikethrough and links). An inline span counts only
  * while it is open: a closing mark pops it, so many bold phrases side by side stay at depth one. Code spans, fenced
  * code and thematic breaks (`***`) are text, not nesting. Inline spans run over a paragraph and reset at a blank line. */
 export function nestingDepth(text: string): number {
@@ -66,7 +66,8 @@ export function nestingDepth(text: string): number {
           if (at >= 0) { for (const o of open.splice(at)) inline -= o.weight; }
           continue;
         }
-        if (c === "*" || c === "_") {
+        // Emphasis (`*`, `_`) and strikethrough (`~`, `~~`), each a span that opens and closes.
+        if (c === "*" || c === "_" || c === "~") {
           let k = j;
           while (line[k] === c) k++;
           const before = line[j - 1];
@@ -80,7 +81,8 @@ export function nestingDepth(text: string): number {
             if (at >= 0) {
               for (const o of open.splice(at)) inline -= o.weight;
             } else if (opens) {
-              const weight = Math.min(2, k - j);
+              // `**` is two levels (strong is em inside em in the lexer); a strikethrough run is one.
+              const weight = c === "~" ? 1 : Math.min(2, k - j);
               open.push({ mark: c, weight });
               inline += weight;
             }

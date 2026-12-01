@@ -684,8 +684,29 @@ describe("a Markdown file that nests too deeply or fails to render", () => {
     // Real nesting still counts: emphasis inside emphasis, links inside links.
     expect(nestingDepth(`${"*a ".repeat(30)}x${" b*".repeat(30)}`)).toBe(30);
     expect(nestingDepth(`${"[".repeat(30)}x${"]".repeat(30)}`)).toBe(30);
+    // Strikethrough: many side by side is one level; nested ones count.
+    expect(nestingDepth(Array.from({ length: 20 }, (_, i) => `~~gone ${i}~~`).join(" "))).toBe(1);
+    expect(nestingDepth(`${"~~a ".repeat(30)}x${" b~~".repeat(30)}`)).toBe(30);
     // A blank line ends the paragraph: unclosed openers do not carry over.
     expect(nestingDepth(Array.from({ length: 40 }, () => "[x").join("\n\n"))).toBe(1);
+  });
+
+  it("thirteen bold phrases on one line render", async () => {
+    view(`${Array.from({ length: 13 }, (_, i) => `**b${i}**`).join(" ")}\n`);
+    expect(await screen.findByText("b12")).toBeTruthy();
+    expect(screen.getByText("b12").tagName).toBe("STRONG");
+    expect(screen.queryByText(S.files.md.tooNested)).toBeNull();
+  });
+
+  it("code full of asterisks renders, in a span and in a fenced block", async () => {
+    view(`# Code\n\nuse \`${"*a ".repeat(40)}\` here\n\n\`\`\`\n${"*".repeat(200)}\n${">".repeat(200)}\n\`\`\`\n`);
+    expect(await screen.findByRole("heading", { name: "Code" })).toBeTruthy();
+    expect(screen.queryByText(S.files.md.tooNested)).toBeNull();
+  });
+
+  it("deep emphasis nesting on one line still falls back to source", async () => {
+    view(`${"*a ".repeat(40)}x${" b*".repeat(40)}\n`);
+    expect(await screen.findByText(S.files.md.tooNested)).toBeTruthy();
   });
 
   it("an ordinary document of many bold phrases and dividers still renders", async () => {
