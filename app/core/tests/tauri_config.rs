@@ -21,8 +21,9 @@ fn a_clean_checkout_builds_its_own_frontend() {
     assert!(ignore.lines().any(|l| l.trim_end_matches('/') == "dist"), "dist is untracked, which is why the hook is needed");
 }
 
-/// The one-click install commands (ADR-17, bhishma condition 7).
-const SETUP_COMMANDS: [&str; 3] = ["setup_plan", "setup_consent", "setup_run"];
+/// The one-click install commands (ADR-17, bhishma condition 7) and the sandbox settings change (AC-3.4.10), which
+/// writes Claude Code's security settings under the same consent.
+const SETUP_COMMANDS: [&str; 6] = ["setup_plan", "setup_consent", "setup_run", "sandbox_plan", "sandbox_consent", "sandbox_apply"];
 
 type Names = std::collections::BTreeSet<String>;
 

@@ -99,8 +99,23 @@ Claude settings and credentials, the app's own data folder, `~/.ssh`, `~/.aws`, 
 `~/.docker/config.json`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, plus `.env` and SSH key files in the
 repo, and every other project's folder (`app/core/src/control/lead_settings.rs`). It will not start unless the install
 doctor passes and reports Claude Code's OS sandbox as active with its write-deny on the app's data folder; otherwise the app
-says "Asking the Director-General needs the Claude Code sandbox. Run /sandbox in Claude Code, then retry."
-(`app/core/src/desktop/lead.rs`, `doctor_ok`, `SANDBOX_NEEDED`).
+refuses the ask with `reason: "sandbox_off"`, `action: "enable_sandbox"` and a "Turn on the safety sandbox" button; a
+doctor that fails outright answers `reason: "doctor_failed"` (setup not finished) instead (`app/core/src/desktop/lead.rs`,
+`doctor_ok`; `SANDBOX_NEEDED` in `app/core/src/control/lead.rs`).
+
+**Turning the sandbox on (AC-3.4.10).** Welcome, Settings > Providers and the Director-General's refusal offer the same
+sheet. The core reads the engine's own policy, the `settings` block of `~/.claude/skills/vajra/config/sandbox.json` (the
+file `scripts/enable-sandbox.sh` prints), and merges it into `~/.claude/settings.json` in memory: objects key by key, a
+list keeps every entry the user has and gains the policy's, a plain value the policy names takes the policy's value, and a
+key the policy doesn't name is never touched. A value of another shape, a settings file that is a link or not a JSON
+object, or a policy reached through a link is refused (the sheet says why and points at the script). The sheet shows
+every change as a diff. Apply mints a single-use consent token for that plan's hash (the one-click installs' consent,
+two minutes); the core recomputes the plan and needs the same hash, refuses while a run, session, Director-General ask,
+open campaign or terminal is live, copies the old file to `<data>/sandbox-backups/settings-<ms>.json` (0600), writes the
+merge atomically, reads it back, runs `vajra-doctor.sh` and keeps the change only if it reports the denyWrite rule
+active; otherwise it puts the old bytes back (or removes a file it created). One audit line records the outcome and the
+number of changes. The three commands (`sandbox_plan`, `sandbox_consent`, `sandbox_apply`) are main-window only; no MCP
+tool or control message reaches them (`app/core/src/providers/install/sandbox.rs`, `app/core/src/desktop/sandbox.rs`).
 
 **Claude workers.** They run with the Vajra guard, in Claude Code's sandbox, with `--setting-sources ""` so no settings file
 of yours can widen that sandbox (`app/core/src/adapter/profiles.rs`). From your own Claude Code settings file a worker keeps

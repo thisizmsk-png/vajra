@@ -945,6 +945,8 @@ fn lead_is_unavailable_when_the_doctor_passes_but_the_sandbox_denywrite_is_off()
     let e = app.ask_lead(RUN_ID, "hi").unwrap_err();
     assert_eq!(code(&e), "lead_guard_missing");
     assert!(e["detail"].as_str().unwrap_or_default()== SANDBOX_NEEDED, "{e}");
+    assert_eq!(e["action"], "enable_sandbox", "the window offers the reviewed change, not a bare /sandbox");
+    assert_eq!(e["reason"], "sandbox_off", "a typed reason the window maps to the setup step");
     assert!(t.ledger().is_empty() && t.files("stdin.").is_empty(), "nothing recorded or spawned");
     // Once the sandbox is on, the same ask goes through.
     std::fs::write(&doctor, DOCTOR_OK).unwrap();
@@ -2152,4 +2154,152 @@ fn a_project_with_no_run_can_start_a_new_conversation() {
     assert!(matches!(app.new_conversation_for_project_expecting(&pid(&t), Some(1)), Err(LeadError::StaleGeneration(2))));
     assert_eq!(code(&app.new_conversation_for_project("nope").unwrap_err()), "invalid_args");
     assert_no_run(&t, &app);
+}
+
+// ------------------------------------------------------------ AC-3.4.10: turn the sandbox on from the app
+
+/// A doctor that reads the settings file the way the real one does for this rule: active only when the file turns the
+/// sandbox on and its denyWrite names the app dir. The path is written in literally by `sandbox_home`.
+fn doctor_reading(settings: &Path) -> String {
+    let s = settings.display();
+    format!(
+        "#!/bin/sh\nif grep -q '\"enabled\": true' '{s}' 2>/dev/null && grep -q 'Library/Application Support/VajraDesktop' '{s}'; then\n  echo 'PASS  Vajra Desktop app dir write-protected by the OS sandbox (denyWrite active)'\nelse\n  echo 'WARN  Vajra Desktop denyWrite not active'\nfi\nexit 0\n"
+    )
+}
+
+/// Install the engine's shipped policy in the temp HOME and the given doctor; returns the settings path.
+fn sandbox_home(t: &Tmp, doctor: Option<&str>) -> PathBuf {
+    let skill = t.home().join(".claude/skills/vajra");
+    let settings = t.home().join(".claude/settings.json");
+    std::fs::create_dir_all(skill.join("config")).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/sandbox.json"), skill.join("config/sandbox.json")).unwrap();
+    std::fs::write(skill.join("scripts/vajra-doctor.sh"), doctor.map_or_else(|| doctor_reading(&settings), str::to_string)).unwrap();
+    settings
+}
+
+fn sandbox_token(app: &App) -> String {
+    let p = app.sandbox_plan().unwrap();
+    assert_eq!(p["schema"], "vajra.sandbox_plan/1", "{p}");
+    let hash = p["plan"]["hash"].as_str().unwrap();
+    app.sandbox_consent(hash).unwrap()["token"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn the_sandbox_turned_on_with_consent_lets_the_director_general_be_asked() {
+    let t = Tmp::new();
+    let app = t.app();
+    app.set_terminals_live(Arc::new(|| false));
+    let settings = sandbox_home(&t, None);
+    std::fs::write(&settings, "{\"model\": \"mine\"}").unwrap();
+    // Off: the ask is refused with the action that opens the reviewed change.
+    let e = app.ask_lead(RUN_ID, "hi").unwrap_err();
+    assert_eq!((code(&e), e["action"].as_str()), ("lead_guard_missing", Some("enable_sandbox")), "{e}");
+    assert_eq!(e["detail"], SANDBOX_NEEDED);
+    // The plan lists the change, the denyWrite entry included.
+    let p = app.sandbox_plan().unwrap();
+    let deny = &p["plan"]["changes"][0]["after"]["filesystem"]["denyWrite"];
+    assert_eq!(p["plan"]["changes"][0]["path"], "sandbox", "{p}");
+    assert!(deny.as_array().unwrap().iter().any(|d| d.as_str().is_some_and(|d| d.ends_with("Application Support/VajraDesktop"))), "{p}");
+    // No write without a consent.
+    assert_eq!(code(&app.sandbox_apply("00000000000000000000000000000000").unwrap_err()), "consent_required");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{\"model\": \"mine\"}");
+    // With one: applied, the user's setting kept, the doctor passes.
+    let token = sandbox_token(&app);
+    let r = app.sandbox_apply(&token).unwrap();
+    assert_eq!(r["outcome"], "applied", "{r}");
+    assert_eq!(r["doctor"]["active"], true);
+    let now: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(now["model"], "mine");
+    // The consent can't be used again.
+    assert_eq!(code(&app.sandbox_apply(&token).unwrap_err()), "consent_required");
+    // And the Director-General can be asked now.
+    assert!(app.ask_lead(RUN_ID, "hi").is_ok());
+    wait_until("the ask", || idle(&app));
+    let audit = std::fs::read_to_string(t.home().join(".claude/vajra/audit.log")).unwrap_or_default();
+    assert!(audit.contains("ALLOW desktop-control reason=\"sandbox-settings outcome=applied"), "{audit}");
+}
+
+#[test]
+fn a_consent_for_an_older_file_writes_nothing() {
+    let t = Tmp::new();
+    let app = t.app();
+    app.set_terminals_live(Arc::new(|| false));
+    let settings = sandbox_home(&t, None);
+    std::fs::write(&settings, "{\"model\": \"a\"}").unwrap();
+    let token = sandbox_token(&app);
+    // The file changes after the user looked: the consent no longer matches what would be written.
+    std::fs::write(&settings, "{\"model\": \"b\"}").unwrap();
+    assert_eq!(code(&app.sandbox_apply(&token).unwrap_err()), "consent_required");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{\"model\": \"b\"}");
+    assert!(!t.data().join("sandbox-backups").exists(), "nothing was backed up, so nothing was about to be written");
+}
+
+#[test]
+fn a_doctor_that_still_fails_rolls_the_settings_back() {
+    let t = Tmp::new();
+    let app = t.app();
+    app.set_terminals_live(Arc::new(|| false));
+    let settings = sandbox_home(&t, Some("#!/bin/sh\necho 'WARN  Vajra Desktop denyWrite not active'\nexit 0\n"));
+    std::fs::write(&settings, "{\"model\": \"a\"}").unwrap();
+    let r = app.sandbox_apply(&sandbox_token(&app)).unwrap();
+    assert_eq!((r["outcome"].as_str(), r["reason"].as_str()), (Some("rolled_back"), Some("doctor_failed")), "{r}");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{\"model\": \"a\"}");
+    // The backup is kept for the user.
+    assert_eq!(std::fs::read_to_string(r["backup"].as_str().unwrap()).unwrap(), "{\"model\": \"a\"}");
+    assert_eq!(code(&app.ask_lead(RUN_ID, "hi").unwrap_err()), "lead_guard_missing");
+    let audit = std::fs::read_to_string(t.home().join(".claude/vajra/audit.log")).unwrap_or_default();
+    assert!(audit.contains("DENY desktop-control reason=\"sandbox-settings outcome=rolled_back"), "{audit}");
+}
+
+#[test]
+fn the_sandbox_change_is_refused_while_a_terminal_is_live() {
+    let t = Tmp::new();
+    let app = t.app();
+    let settings = sandbox_home(&t, None);
+    std::fs::write(&settings, "{}").unwrap();
+    app.set_terminals_live(Arc::new(|| true));
+    assert_eq!(app.sandbox_plan().unwrap()["busy"], true);
+    let token = sandbox_token(&app);
+    assert_eq!(code(&app.sandbox_apply(&token).unwrap_err()), "sandbox_in_use");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{}");
+    // The token was spent on the refusal: a later apply needs a fresh click.
+    app.set_terminals_live(Arc::new(|| false));
+    assert_eq!(code(&app.sandbox_apply(&token).unwrap_err()), "consent_required");
+}
+
+#[test]
+fn a_failing_doctor_is_a_typed_reason_not_free_text() {
+    let t = Tmp::new();
+    let app = t.app();
+    let doctor = t.home().join(".claude/skills/vajra/scripts/vajra-doctor.sh");
+    std::fs::write(&doctor, "#!/bin/sh\necho 'FAIL  settings.json: does not exist'\nexit 1\n").unwrap();
+    let e = app.ask_lead(RUN_ID, "hi").unwrap_err();
+    assert_eq!((code(&e), e["reason"].as_str()), ("lead_guard_missing", Some("doctor_failed")), "{e}");
+    assert!(e.get("action").is_none(), "turning on the sandbox alone would not fix this");
+    assert!(t.ledger().is_empty() && t.files("stdin.").is_empty(), "nothing recorded or spawned");
+}
+
+#[test]
+fn a_bad_hash_mints_nothing_and_no_engine_offers_nothing() {
+    let t = Tmp::new();
+    let app = t.app();
+    assert_eq!(code(&app.sandbox_consent("nothex").unwrap_err()), "bad_hash");
+    // No installed engine copy: no policy to merge, so no plan.
+    assert_eq!(app.sandbox_plan().unwrap()["manual"], "engine_missing");
+}
+
+/// The settings change is a main-window command only: no MCP tool, control-socket action or Lead tool names it.
+#[test]
+fn no_agent_route_reaches_the_sandbox_change() {
+    let tools = crate::control::mcp::tools_with(true).to_string();
+    assert!(!tools.contains("sandbox"), "{tools}");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/control");
+    let mut files = vec![dir.join("mcp.rs"), dir.join("service.rs"), dir.join("socket.rs")];
+    files.extend(std::fs::read_dir(dir.join("service")).unwrap().flatten().map(|e| e.path()));
+    for f in files {
+        let src = std::fs::read_to_string(&f).unwrap();
+        for name in ["sandbox_plan", "sandbox_consent", "sandbox_apply"] {
+            assert!(!src.contains(name), "{} names {name}", f.display());
+        }
+    }
 }
