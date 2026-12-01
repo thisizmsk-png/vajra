@@ -453,10 +453,10 @@ impl Place {
 
     /// Folders in the work area that no journal names (left alone, reported).
     pub fn strays(&self) -> Vec<String> {
-        // A skill this install staged and has not placed yet is the journal's, not a leftover.
+        // Extras staged but not yet placed belong to the journal, not the leftover list.
         let named: Vec<String> = self.journal().map(|j| {
-            let skills: Vec<String> = j.before.iter().flat_map(|b| b.added.skills.iter().map(|k| k.staged.clone())).collect();
-            j.previous.into_iter().map(|p| p.0).chain([j.staged.0]).chain(skills).collect()
+            let extras: Vec<String> = j.before.iter().flat_map(|b| b.added.staged_names().map(str::to_string)).collect();
+            j.previous.into_iter().map(|p| p.0).chain([j.staged.0]).chain(extras).collect()
         }).unwrap_or_default();
         self.work.list().unwrap_or_default().into_iter().filter(|n| !n.starts_with("backup-") && n != "lock" && !named.contains(n)).collect()
     }
@@ -543,10 +543,10 @@ impl PlanView {
     /// Folders in the work area that no journal names.
     pub fn strays(&self) -> Vec<String> {
         let Some(work) = &self.work else { return Vec::new() };
-        // A skill this install staged and has not placed yet is the journal's, not a leftover.
+        // Extras staged but not yet placed belong to the journal, not the leftover list.
         let named: Vec<String> = self.journal().map(|j| {
-            let skills: Vec<String> = j.before.iter().flat_map(|b| b.added.skills.iter().map(|k| k.staged.clone())).collect();
-            j.previous.into_iter().map(|p| p.0).chain([j.staged.0]).chain(skills).collect()
+            let extras: Vec<String> = j.before.iter().flat_map(|b| b.added.staged_names().map(str::to_string)).collect();
+            j.previous.into_iter().map(|p| p.0).chain([j.staged.0]).chain(extras).collect()
         }).unwrap_or_default();
         work.list().unwrap_or_default().into_iter().filter(|n| !n.starts_with("backup-") && n != "lock" && !named.contains(n)).collect()
     }

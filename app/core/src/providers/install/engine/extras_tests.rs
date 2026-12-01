@@ -218,7 +218,7 @@ fn a_crash_after_placing_is_recovered_by_the_next_consented_run() {
         let j = place.swap_in(&staged, &p.found).unwrap();
         let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
         place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added: added.clone() }).unwrap();
-        super::place(&place.claude, &place.skills, &place.work, place::uid(), &p.shipped, &added).unwrap();
+        super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
         assert!(w.agents().join("arjuna.md").is_file() && w.skills().join("spec/SKILL.md").is_file());
     }
     w.bundle(FAILS);
@@ -239,7 +239,7 @@ fn a_successful_crash_retry_restores_all_consented_extras() {
     let j = place.swap_in(&staged, &p.found).unwrap();
     let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
     place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added: added.clone() }).unwrap();
-    super::place(&place.claude, &place.skills, &place.work, place::uid(), &p.shipped, &added).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
     let retry = w.plan();
     assert_eq!(adds(&retry), adds(&p), "recovery-owned additions must be included in consent");
     assert_eq!(w.run(&retry).report.outcome, Outcome::Installed);
@@ -260,7 +260,7 @@ fn crash_recovery_preserves_changed_skill_trees_and_reports_failure() {
         let j = place.swap_in(&staged, &p.found).unwrap();
         let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
         place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added: added.clone() }).unwrap();
-        super::place(&place.claude, &place.skills, &place.work, place::uid(), &p.shipped, &added).unwrap();
+        super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
         let root = w.skills().join("spec");
         match change {
             "edit" => std::fs::write(root.join("SKILL.md"), "my edits").unwrap(),
@@ -297,7 +297,7 @@ fn a_legacy_journal_cannot_authorise_removing_a_placed_skill_without_content_evi
     let p = w.plan();
     let place = w.place();
     let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
-    super::place(&place.claude, &place.skills, &place.work, place::uid(), &p.shipped, &added).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
     let mut json = serde_json::to_value(&added).unwrap();
     for skill in json["skills"].as_array_mut().unwrap() {
         skill.as_object_mut().unwrap().remove("contents");
@@ -306,6 +306,58 @@ fn a_legacy_journal_cannot_authorise_removing_a_placed_skill_without_content_evi
     assert!(!remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy));
     assert_eq!(std::fs::read(w.skills().join("spec/SKILL.md")).unwrap(), b"# spec");
     assert_eq!(std::fs::read(w.skills().join("testing/SKILL.md")).unwrap(), b"# testing");
+}
+
+#[test]
+fn a_user_agent_installed_after_a_crash_survives_a_failed_retry_even_with_identical_bytes() {
+    let mut w = World::new("crash-user-agent", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+    let j = place.swap_in(&staged, &p.found).unwrap();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added }).unwrap();
+    assert!(place.strays().is_empty(), "journal-owned staging is not a stray");
+    std::fs::create_dir_all(w.agents()).unwrap();
+    std::fs::write(w.agents().join("arjuna.md"), b"# arjuna").unwrap();
+    w.bundle(FAILS);
+    let retry = w.plan();
+    let d = w.run(&retry);
+    assert_eq!(d.report.outcome, Outcome::RolledBack, "{:?}", d.report);
+    assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna", "the user owns this identical file");
+    assert!(!adds(&retry).0.contains(&"arjuna.md".to_string()), "the consent must not claim a user-owned file");
+    assert!(w.place().strays().is_empty(), "unused staged agents are discarded");
+}
+
+#[test]
+fn an_identical_agent_appearing_after_staging_is_never_owned_by_rollback() {
+    let w = World::new("agent-placement-race", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    std::fs::create_dir_all(w.agents()).unwrap();
+    std::fs::write(w.agents().join("arjuna.md"), b"# arjuna").unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added));
+    assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna");
+    assert!(place.strays().is_empty(), "unused staged agents are discarded");
+}
+
+#[test]
+fn a_hash_only_legacy_agent_journal_cannot_authorise_unlinking_an_identical_file() {
+    let w = World::new("legacy-agent", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    let mut json = serde_json::to_value(&added).unwrap();
+    for (name, bytes) in &p.shipped.agents {
+        json["agents"][name] = sha256_hex(bytes).into();
+    }
+    let legacy: Added = serde_json::from_value(json).unwrap();
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy));
+    assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna");
+    assert_eq!(std::fs::read(w.agents().join("bhima.md")).unwrap(), b"# bhima");
 }
 
 /// A crash between staging and placing leaves the staged skills in the work area: recovery removes them too.
@@ -335,7 +387,7 @@ fn removal_leaves_anything_that_changed_since_it_was_placed() {
     let p = w.plan();
     let place = w.place();
     let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
-    super::place(&place.claude, &place.skills, &place.work, place::uid(), &p.shipped, &added).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
     std::fs::write(w.agents().join("arjuna.md"), "edited since").unwrap();
     std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
     std::fs::create_dir_all(w.skills().join("spec")).unwrap();

@@ -5,8 +5,8 @@
 //! no entry of that name exists; a skill folder is added only where no entry of that name exists. So nothing of the
 //! user's is ever opened for writing, renamed or removed, and a rollback is exactly "take away what this install
 //! added":
-//! - an agent is written with `O_EXCL` (never through a link) and removed again only while it is still a single
-//!   regular file with the bytes this install wrote (its sha256 is in the journal);
+//! - an agent is staged with `O_EXCL`, journaled with its identity and hash, then exclusively renamed into place;
+//!   removal requires that same single regular file with the bytes this install wrote;
 //! - a skill is written into the private work area first, its folder identity goes into the journal, and only then is
 //!   it renamed into place with an exclusive rename. It is removed again only while that same folder and its original contents are there.
 //!
@@ -133,12 +133,45 @@ pub fn missing(claude: Option<&Dir>, skills: Option<&Dir>, uid: u32, s: &Shipped
 /// What an install is adding, saved in the journal before any of it is placed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Added {
-    /// Each agent file being added, with the sha256 of the bytes written.
+    /// Each agent being added, with the identity and hash recorded before placement.
     #[serde(default)]
-    pub agents: BTreeMap<String, String>,
+    pub agents: BTreeMap<String, Agent>,
     /// Each skill being added: its name, the name of its staged folder in the work area, and that folder's identity.
     #[serde(default)]
     pub skills: Vec<StagedSkill>,
+}
+
+/// Hash-only entries from older journals are readable, but cannot prove ownership of a placed file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Agent {
+    Legacy(String),
+    Staged { staged: String, dev: u64, ino: u64, sha256: String },
+}
+
+impl Agent {
+    fn staged_name(&self) -> Option<&str> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Staged { staged, .. } => Some(staged),
+        }
+    }
+
+    fn unchanged(&self, dir: &Dir, name: &str) -> bool {
+        let Self::Staged { dev, ino, sha256, .. } = self else { return false };
+        dir.stat_at(name).is_ok_and(|st| st.is_some_and(|st| st.kind == Kind::File && st.nlink == 1 && (st.dev, st.ino) == (*dev, *ino)))
+            && dir.read(name, MAX_AGENT).is_ok_and(|bytes| sha256_hex(&bytes) == *sha256)
+    }
+
+    fn discard(&self, work: &Dir) -> bool {
+        let Some(name) = self.staged_name() else { return true };
+        match work.stat_at(name) {
+            Ok(None) => true,
+            Ok(Some(_)) if self.unchanged(work, name) => work.remove_file(name).is_ok(),
+            // Preserve a changed staging entry, and report that cleanup was incomplete.
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,8 +228,8 @@ pub fn missing_after_recovery(claude: Option<&Dir>, skills: Option<&Dir>, uid: u
     let mut out = missing(claude, skills, uid, s)?;
     if let Some(added) = recovering {
         if let Some(AgentsDir::Ours(dir)) = claude.map(|c| agents_dir(c, uid)).transpose()? {
-            for (name, hash) in &added.agents {
-                if s.agents.contains_key(name) && dir.read(name, MAX_AGENT).is_ok_and(|bytes| sha256_hex(&bytes) == *hash) {
+            for (name, agent) in &added.agents {
+                if s.agents.contains_key(name) && agent.unchanged(&dir, name) {
                     out.agents.push(name.clone());
                 }
             }
@@ -217,6 +250,11 @@ pub fn missing_after_recovery(claude: Option<&Dir>, skills: Option<&Dir>, uid: u
 }
 
 impl Added {
+    /// Names owned by this journal in the work area, including extras not yet placed.
+    pub fn staged_names(&self) -> impl Iterator<Item = &str> {
+        self.agents.values().filter_map(Agent::staged_name).chain(self.skills.iter().map(|k| k.staged.as_str()))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.agents.is_empty() && self.skills.is_empty()
     }
@@ -229,11 +267,18 @@ fn random_hex() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Write every missing skill into its own new folder in the private work area (nothing outside it is touched yet) and
+/// Write missing agents and skills into private staging entries (nothing outside the work area is touched yet) and
 /// say what is being added. On a failure every folder this call made is removed.
 pub fn stage(work: &Dir, s: &Shipped, m: &Missing) -> Result<Added, Refused> {
-    let mut added = Added { agents: m.agents.iter().filter_map(|n| s.agents.get(n).map(|b| (n.clone(), sha256_hex(b)))).collect(), skills: Vec::new() };
+    let mut added = Added::default();
     let r = (|| {
+        for name in &m.agents {
+            let Some(bytes) = s.agents.get(name) else { continue };
+            let staged = format!("agent-{}", random_hex());
+            work.write_new(&staged, bytes, 0o644).map_err(|_| Refused::Io)?;
+            let st = work.stat_at(&staged).map_err(|_| Refused::Io)?.ok_or(Refused::Io)?;
+            added.agents.insert(name.clone(), Agent::Staged { staged, dev: st.dev, ino: st.ino, sha256: sha256_hex(bytes) });
+        }
         for name in &m.skills {
             let Some(files) = s.skills.get(name) else { continue };
             let staged = format!("skill-{}", random_hex());
@@ -272,9 +317,12 @@ pub fn stage(work: &Dir, s: &Shipped, m: &Missing) -> Result<Added, Refused> {
     r.map(|_| added)
 }
 
-/// Remove the staged skill folders that are still in the work area (only ones with the recorded identity).
+/// Remove staging entries still owned by this journal.
 fn discard(work: &Dir, added: &Added) -> bool {
     let mut ok = true;
+    for agent in added.agents.values() {
+        ok &= agent.discard(work);
+    }
     for k in &added.skills {
         match work.stat_at(&k.staged) {
             Ok(Some(st)) if (st.dev, st.ino) == (k.dev, k.ino) => ok &= work.remove_tree(&k.staged).is_ok(),
@@ -293,7 +341,7 @@ thread_local! {
 
 /// Put what `added` names in place. An entry that appeared since the plan is left alone (its agent is skipped, its
 /// staged skill is discarded): add what is absent, replace nothing.
-pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, s: &Shipped, added: &Added) -> Result<(), Refused> {
+pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) -> Result<(), Refused> {
     if !added.agents.is_empty() {
         let dir = match agents_dir(claude, uid)? {
             AgentsDir::Absent => Some(claude.make_dir(AGENTS, 0o755).map_err(|_| Refused::Io)?),
@@ -301,15 +349,24 @@ pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, s: &Shipped, adde
             AgentsDir::Unmanaged => None,
         };
         if let Some(dir) = dir {
-            for name in added.agents.keys() {
-                let Some(bytes) = s.agents.get(name) else { continue };
-                match dir.write_new(name, bytes, 0o644) {
+            for (name, agent) in &added.agents {
+                let Some(staged) = agent.staged_name() else { return Err(Refused::Io) };
+                if !agent.unchanged(work, staged) {
+                    return Err(Refused::Io);
+                }
+                match work.rename(staged, &dir, name, Rename::Exclusive) {
                     Ok(()) => {}
-                    Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {}
+                    Err(e) if e.raw_os_error() == Some(libc::EEXIST) && agent.discard(work) => {}
                     Err(_) => return Err(Refused::Io),
                 }
             }
             dir.sync().map_err(|_| Refused::Io)?;
+        } else {
+            for agent in added.agents.values() {
+                if !agent.discard(work) {
+                    return Err(Refused::Io);
+                }
+            }
         }
     }
     for k in &added.skills {
@@ -337,10 +394,10 @@ pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) -
     let mut ok = true;
     if !added.agents.is_empty() {
         if let Ok(AgentsDir::Ours(dir)) = agents_dir(claude, uid) {
-            for (name, sha) in &added.agents {
+            for (name, agent) in &added.agents {
                 match dir.stat_at(name) {
                     Ok(Some(st)) if st.kind == Kind::File && st.nlink == 1 => {
-                        if dir.read(name, MAX_AGENT).is_ok_and(|b| sha256_hex(&b) == *sha) {
+                        if agent.unchanged(&dir, name) {
                             ok &= dir.remove_file(name).is_ok();
                         }
                     }

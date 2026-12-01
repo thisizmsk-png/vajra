@@ -525,7 +525,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         return undo("io", None);
     }
     // Before the engine's installer runs, so its own check finds the agents its workflows call.
-    if extras::place(&place.claude, &place.skills, &place.work, m.uid, &prep.shipped, &added).is_err() {
+    if extras::place(&place.claude, &place.skills, &place.work, m.uid, &added).is_err() {
         return undo("io", None);
     }
     let Ok(root) = place.skills.open_dir(SKILL) else { return undo("io", None) };
