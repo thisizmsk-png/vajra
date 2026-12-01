@@ -149,6 +149,7 @@ export function Run() {
   const [pending, setPending] = useState(0);
   /** The chosen criterion by identity (task + criterion), not list position: statuses change while polling and reorder the list. */
   const [sel, setSel] = useState<string | null>(null);
+  const [recordOpen, setRecordOpen] = useState(false);
   const [detail, setDetail] = useState<EvidenceDetail | "failed" | null>(null);
 
   const [overview, setOverview] = useState<RunOverview | null>(null);
@@ -399,9 +400,11 @@ export function Run() {
       {/* The run's own hash-chained log, live; keyed by run so a new run starts from its kept view or from 0. */}
       {/* Tokens and the log are the record behind the criteria: below them, closed until asked for. */}
       {overview && hasRunId(overview.run_id) && (
-        <details className="v-run__record">
+        <details className="v-run__record" open={recordOpen} onToggle={(e) => setRecordOpen(e.currentTarget.open)}>
           <summary>{S.run.recordSummary}</summary>
-          <RunLog key={`log-${overview.run_id}`} runId={overview.run_id} />
+          {/* Mounted only once open: a virtual list that mounts inside a closed details cannot scroll its hidden box, so it
+              would select the tail rows and leave the view at the top, blank until a scroll. */}
+          {recordOpen && <RunLog key={`log-${overview.run_id}`} runId={overview.run_id} />}
         </details>
       )}
     </div>

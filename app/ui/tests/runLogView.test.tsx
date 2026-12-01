@@ -208,6 +208,10 @@ describe("Run view", () => {
     const overview = { slug: "camp", run_id: RUN, stale: false, timeline: { phases: [], current: "Execute", status: "active" }, graph: { tasks: [], waves: 0 } };
     const c = core(2, { run_overview: overview, evidence_list: { slug: "camp", stale: false, rows: [] } });
     render(<Run />);
+    // The log sits in a closed record section and is read once that is opened.
+    const summary = await screen.findByText(S.run.recordSummary);
+    fireEvent.click(summary);
+    summary.closest("details")!.dispatchEvent(new Event("toggle")); // jsdom does not fire toggle on its own
     expect(await screen.findByRole("heading", { name: L.title })).toBeTruthy();
     await screen.findByText(L.count(2));
     expect(c.calls()[0].args).toMatchObject({ runId: RUN, afterSeq: 0 });

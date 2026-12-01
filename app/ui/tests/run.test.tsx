@@ -226,10 +226,21 @@ describe("Run view, Evidence (S4a, POS-1.1, US-4.3)", () => {
     expect(f.calls.some((c) => c.cmd === "evidence_list" && (c.args as { slug?: string } | undefined)?.slug === "camp")).toBe(true);
   });
 
-  it("keeps Tokens and the run log below the evidence, in a closed details", async () => {
-    await open([row("t1", "a", "pass")]);
-    const rec = document.querySelector("details.v-run__record");
-    if (rec) expect(rec.hasAttribute("open")).toBe(false); // present once the run has an id
+  it("keeps Tokens and the run log below the evidence, closed, and mounts the log only when opened", async () => {
+    window.location.hash = "#/run?slug=camp";
+    setTransport(fakeIpc({
+      run_overview: overview({ run_id: "20261116-0900" }), evidence_list: list([row("t1", "a", "pass")]),
+      evidence_approval: { state: "none" }, run_proof: new Error("x"), run_log_since: { entries: [], head_seq: 0 }, active_runs: { count: 0, runs: [] },
+    }).transport);
+    render(<Run />);
+    const summary = await screen.findByText(S.run.recordSummary);
+    const rec = summary.closest("details")!;
+    expect(rec.hasAttribute("open")).toBe(false);
+    // Closed: no log (a virtual list mounted in a hidden box cannot scroll, and would stay blank when opened).
+    expect(screen.queryByText(S.run.log.title)).toBeNull();
+    fireEvent.click(summary);
+    rec.dispatchEvent(new Event("toggle")); // jsdom does not fire toggle on its own
+    expect(await screen.findByText(S.run.log.title)).toBeTruthy();
   });
 
   it("shows the all-pass summary only when every criterion passes", async () => {
@@ -512,6 +523,9 @@ describe("Run view, timeline and task graph (S4c, US-4.1, US-4.2)", () => {
     });
     setTransport(f.transport);
     const { rerender } = render(<Run />);
+    const summary = await screen.findByText(S.run.recordSummary);
+    fireEvent.click(summary);
+    summary.closest("details")!.dispatchEvent(new Event("toggle")); // jsdom does not fire toggle on its own
     await screen.findByText(S.run.log.title);
     rerender(<Run />);
     expect(screen.getAllByText(S.run.log.title)).toHaveLength(1);
