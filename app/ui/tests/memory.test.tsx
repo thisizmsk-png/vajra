@@ -92,6 +92,26 @@ describe("Memory inbox", () => {
     expect(within(detail).queryByRole("button", { name: M.forget })).toBeNull();
   });
 
+  // PR 320 review: kb ids are unique only within a store. Two stores' records with one id are two rows, and one whose
+  // command the core could not bind to its store offers no Approve or Reject, with a note saying why.
+  it("keeps same-id proposals from two stores apart and offers no unbound command", async () => {
+    const none = { approve: null, approve_always: null, reject: null, forget: null };
+    show(inbox([
+      item({ store: "aaaaaaaaaaaaaaaa", own_store: false, scope: "other", store_name: "shop", same_id_elsewhere: true, commands: none }),
+      item({ store: "bbbbbbbbbbbbbbbb", own_store: false, scope: "other", title: "second", same_id_elsewhere: true, commands: none }),
+    ]));
+    fireEvent.click(await screen.findByRole("radio", { name: M.viewOthers(2) }));
+    const rows = within(screen.getByRole("listbox", { name: M.list })).getAllByRole("option");
+    expect(rows).toHaveLength(2);
+    fireEvent.click(rows[1]);
+    const detail = screen.getByRole("region", { name: "second" });
+    expect(within(detail).getByText(M.sameIdElsewhere)).toBeTruthy();
+    expect(within(detail).queryByRole("button", { name: M.approve })).toBeNull();
+    expect(within(detail).queryByRole("button", { name: M.reject })).toBeNull();
+    expect(rows[1].getAttribute("aria-selected")).toBe("true");
+    expect(rows[0].getAttribute("aria-selected")).toBe("false");
+  });
+
   it("says when only other projects have proposals, and offers no switch when none do", async () => {
     show(inbox([item({ store: "aaaaaaaaaaaaaaaa", own_store: false, scope: "other" })]));
     expect(await screen.findByText(M.emptyOurs)).toBeTruthy();

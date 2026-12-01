@@ -98,7 +98,8 @@ function InboxPanel({ root }: { root: string }) {
   const shown = others === 0 ? "ours" : view;
   const items = useMemo(() => all.filter((i) => (i.scope === "other") === (shown === "others")), [all, shown]);
   const total = load.state === "ok" ? load.data.counts[shown] : 0;
-  const keyOf = (i: MemoryItem) => `${i.source}:${i.id}`;
+  // kb ids are unique only within a store (PR 320 review), so the store is part of the key.
+  const keyOf = (i: MemoryItem) => `${i.source}:${i.store}:${i.id}`;
   const current = useMemo(() => items.find((i) => keyOf(i) === picked) ?? items[0] ?? null, [items, picked]);
 
   return (
@@ -164,6 +165,7 @@ function Detail({ item, onAct }: { item: MemoryItem; onAct: (a: Action) => void 
       <div className="v-panel__body v-memory__body">
         <p className="v-memory__note">{M.untrusted}</p>
         {item.scope === "other" && <p role="note" className="v-memory__warn v-memory__other">{M.otherProject}</p>}
+        {item.same_id_elsewhere && !item.commands.approve && <p role="note" className="v-memory__warn">{M.sameIdElsewhere}</p>}
         {item.body && (
           <div>
             <h3 className="v-memory__h">{M.body}</h3>

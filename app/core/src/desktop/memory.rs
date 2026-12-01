@@ -126,6 +126,34 @@ pub fn parse_kb_pending(stdout: &str) -> Option<Vec<Value>> {
 /// `atman.sh review`: Atman's own pending proposals (routes, and skill or agent bullets). Its kb section repeats the kb
 /// pending list (already read as JSON), so it is skipped. The text is Atman's (`describe`, `_clean_bullet`): one line
 /// `<id>  <description>`, then indented `bullet:`, `evidence:` and `WARNING:` lines.
+/// When Atman created proposal `id`: the `created` field of its own proposal file (`<id>.json`, as Atman's
+/// `load_proposals` reads it). Only a regular file, at most 256 KiB, whose `id` is this id, and only a time in Atman's
+/// one format (`YYYY-MM-DDTHH:MM:SSZ`), so it sorts with the ledger's times. Anything else is `None`. Only a sort key.
+pub fn atman_created(dir: &std::path::Path, id: &str) -> Option<String> {
+    if !is_atman_id(id) {
+        return None;
+    }
+    let p = dir.join(format!("{id}.json"));
+    let meta = std::fs::symlink_metadata(&p).ok()?;
+    if !meta.is_file() || meta.len() > 256 * 1024 {
+        return None;
+    }
+    let v: Value = serde_json::from_slice(&std::fs::read(&p).ok()?).ok()?;
+    if str_of(&v, "id") != id {
+        return None;
+    }
+    let t = str_of(&v, "created");
+    let shape = t.len() == 20
+        && t.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'T',
+            13 | 16 => b == b':',
+            19 => b == b'Z',
+            _ => b.is_ascii_digit(),
+        });
+    shape.then(|| t.to_string())
+}
+
 pub fn parse_atman_review(stdout: &str) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for line in stdout.lines() {
@@ -175,7 +203,8 @@ pub fn sh_quote(s: &str) -> String {
 /// The exact command the owner runs in their own terminal for `action` on an item (AC-7.1.7, POS-3.1). The engine's
 /// human gate asks them there; the app never runs it. `None` for an action this item can't take. `here`: the project
 /// folder, when the item is in that folder's own store. `forget` acts only on the store of the folder it runs in, so it
-/// is offered only then, starting with a `cd` there; `approve` and `reject` find the record in any store.
+/// is offered only then, starting with a `cd` there; `approve` and `reject` find the record in any store, current folder
+/// first, so `memory_inbox` binds them to the record's store when its id is pending in more than one store.
 pub fn command_for(action: &str, source: &str, id: &str, always: bool, here: Option<&str>) -> Option<String> {
     let kb = "python3 ~/.claude/skills/vajra/scripts/vajra_kb.py";
     let atman = "bash ~/.claude/skills/vajra/scripts/atman.sh";
@@ -357,7 +386,20 @@ impl App {
         // Atman is optional on older engines: a missing script is "not installed", not a failure of the inbox.
         if self.bridge.scripts_dir.join("atman.sh").is_file() {
             match self.bridge.run(&Request::AtmanReview) {
-                Ok(o) if o.exit() == Some(0) && o.whole() => items.extend(parse_atman_review(&o.stdout)),
+                Ok(o) if o.exit() == Some(0) && o.whole() => {
+                    // `review` prints no times, oldest first (PR 320 review). The time comes from the proposal file
+                    // that names each listed id; the review stays the source of what is pending. Undated ones keep
+                    // Atman's order reversed, newest first.
+                    let mut got = parse_atman_review(&o.stdout);
+                    let dir = self.home.join(".claude").join("vajra").join("proposals");
+                    for it in &mut got {
+                        if let Some(t) = atman_created(&dir, str_of(it, "id")) {
+                            it["since"] = json!(t);
+                        }
+                    }
+                    got.reverse();
+                    items.extend(got);
+                }
                 _ => problems.push("atman"),
             }
         }
@@ -365,13 +407,20 @@ impl App {
         for it in &mut items {
             link_run(it, &runs);
         }
-        // Newest first. Atman lines carry no time: they keep Atman's own order, after the dated kb records.
+        // Newest first across both sources, before the cap; an item with no time goes after the dated ones.
         items.sort_by(|a, b| str_of(b, "since").cmp(str_of(a, "since")));
         // Scope (PR 320 review): "here" only for a record this folder's own pending list names; "global" for the global
         // store and Atman (its proposals are global); "other" for any other project's store, named when a registered
         // project's git common dir hashes to it (the engine's store id), else unnamed. A name never makes it "here".
         let names = self.store_names();
         let dir = repo.to_string_lossy().into_owned();
+        // kb ids are unique only within a store (PR 320 review). The engine's approve and reject look first in the store
+        // of the folder they run in, then in every other store in sorted order, so an id pending in two stores could
+        // act on the wrong one. Counted over every pending record, before the cap.
+        let mut uses: std::collections::HashMap<String, usize> = Default::default();
+        for it in items.iter().filter(|i| str_of(i, "source") == "kb") {
+            *uses.entry(str_of(it, "id").to_string()).or_default() += 1;
+        }
         for it in &mut items {
             let (src, id, store) = (str_of(it, "source").to_string(), str_of(it, "id").to_string(), str_of(it, "store").to_string());
             let mine = src == "kb" && own.contains(&(store.clone(), id.clone()));
@@ -379,10 +428,27 @@ impl App {
             it["own_store"] = json!(mine);
             it["scope"] = json!(scope);
             it["store_name"] = if scope == "other" { json!(names.get(&store)) } else { Value::Null };
+            // A unique id can only reach this record (or stop at an active record with the same id: the engine then
+            // refuses). A shared one is bound to its store by running where that store comes first: this folder for its
+            // own store, the root folder (outside git) for global. Another project's store has no folder the app can
+            // vouch for, so it gets no approve or reject here.
+            let shared = src == "kb" && uses.get(&id).copied().unwrap_or(0) > 1;
+            let bind_to = match scope {
+                "here" if !dir.chars().any(char::is_control) => Some(dir.as_str()),
+                "global" => Some("/"),
+                _ => None,
+            };
+            let at = |c: Option<String>| -> Option<String> {
+                if !shared {
+                    return c;
+                }
+                bind_to.and_then(|d| c.map(|c| format!("cd {} && {c}", sh_quote(d))))
+            };
+            it["same_id_elsewhere"] = json!(shared);
             it["commands"] = json!({
-                "approve": command_for("approve", &src, &id, false, None),
-                "approve_always": command_for("approve", &src, &id, true, None).filter(|_| src == "kb"),
-                "reject": command_for("reject", &src, &id, false, None),
+                "approve": at(command_for("approve", &src, &id, false, None)),
+                "approve_always": at(command_for("approve", &src, &id, true, None).filter(|_| src == "kb")),
+                "reject": at(command_for("reject", &src, &id, false, None)),
                 "forget": command_for("forget", &src, &id, false, mine.then_some(dir.as_str())),
             });
         }
