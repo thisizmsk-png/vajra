@@ -172,6 +172,12 @@ describe("Shell B frame (FG-03)", () => {
     expect(window.location.hash.startsWith(`#/p/${API}/`)).toBe(true);
   });
 
+  it("from the Files view, the project tabs keep the Files view", async () => {
+    boot(`#/p/${API}/files`);
+    await waitFor(() => expect(tabs().getAllByRole("link")).toHaveLength(3));
+    for (const a of tabs().getAllByRole("link")) expect(a.getAttribute("href")).toMatch(/\/files$/);
+  });
+
   it("Cmd+B folds the project column away and back, and remembers it", async () => {
     const view = boot();
     await screen.findByRole("complementary", { name: S.column.label("api") });
@@ -688,7 +694,7 @@ describe("Files: the side panel (⌘E), Open file (⌘P) and the Files view", ()
     boot(`#/p/${T}/orch`, {
       ...files,
       files_changed: { base: "abc", files: [{ path: "src/gone.ts", status: "D", from: null }], truncated: false },
-      files_diff: { path: "src/gone.ts", kind: "deleted", diff: "-old\n", truncated: false, base_text: null, base_hidden: false },
+      files_diff: { path: "src/gone.ts", kind: "deleted", base: "abc", base_hidden: true, base_text: null, notice: "unchecked" },
     });
     await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "project_list")).toBe(true));
     await act(async () => {});

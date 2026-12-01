@@ -87,7 +87,8 @@ export function QuickOpen({ projectId, onOpened }: { projectId: string; onOpened
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.min(a + 1, shown.length - 1)); }
+            // Never below 0: an arrow pressed before any results must not leave nothing highlighted once they arrive.
+            if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.max(0, Math.min(a + 1, shown.length - 1))); }
             else if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }
             else if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); pick(shown[active]); }
           }}
