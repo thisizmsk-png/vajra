@@ -767,6 +767,13 @@ fn kb_search(app: State<'_, App>, query: String, k: u32, repo: String) -> Res {
     app.kb_search(&query, k, &repo)
 }
 
+/// J7 Memory inbox (AC-7.1.1): read-only. There is no approval command: approving, rejecting and forgetting happen in
+/// the owner's own terminal through the engine's human gate (AC-7.1.7).
+#[tauri::command(async)]
+fn memory_inbox(app: State<'_, App>, repo: String) -> Res {
+    app.memory_inbox(&repo)
+}
+
 #[tauri::command(async)]
 fn take_over(app: State<'_, App>, stream: String, on: bool) -> Res {
     app.take_over(&stream, on)
@@ -1044,6 +1051,7 @@ fn main() {
             resume_worker,
             ledger,
             kb_search,
+            memory_inbox,
             take_over,
             active_runs,
             run_failures,

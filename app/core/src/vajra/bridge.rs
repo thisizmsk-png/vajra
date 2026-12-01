@@ -33,6 +33,11 @@ pub enum Request {
     /// archived bundle, `--archived <slug> --head <40-hex>` with no repo.
     CheckEvidence { path: PathBuf, head: Option<String>, archived: Option<String>, repo: Option<PathBuf> },
     KbSearch { query: String, k: u32, repo: PathBuf },
+    /// J7 Memory inbox: `vajra_kb.py pending [--all] --json`, run in `repo` (read-only). Without `all`, only the store of
+    /// `repo` itself (the one `forget` acts on there); with it, every store's pending records.
+    KbPending { repo: PathBuf, all: bool },
+    /// J7 Memory inbox: `atman.sh review` (read-only; prints Atman's pending route, skill and agent proposals).
+    AtmanReview,
     Doctor,
     /// `args` starts with a read-only subcommand.
     Git { cwd: PathBuf, args: Vec<String> },
@@ -282,6 +287,15 @@ impl Bridge {
                     Some(repo.clone()),
                 )
             }
+            Request::KbPending { repo, all } => {
+                let mut argv = vec!["-I".into(), script("vajra_kb.py").to_string_lossy().into_owned(), "pending".into()];
+                if *all {
+                    argv.push("--all".into());
+                }
+                argv.push("--json".into());
+                (self.python.clone(), argv, Some(repo.clone()))
+            }
+            Request::AtmanReview => (script("atman.sh"), vec!["review".into()], None),
             Request::Doctor => (script("vajra-doctor.sh"), vec![], None),
             Request::Git { cwd, args } => {
                 let sub = args.first().map(String::as_str).unwrap_or("");

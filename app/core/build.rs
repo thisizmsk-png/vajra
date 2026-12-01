@@ -56,6 +56,7 @@ const COMMANDS: &[&str] = &[
     "resume_worker",
     "ledger",
     "kb_search",
+    "memory_inbox",
     "take_over",
     "active_runs",
     "run_failures",

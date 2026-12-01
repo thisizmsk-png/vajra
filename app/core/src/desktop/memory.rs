@@ -1,0 +1,253 @@
+//! J7 Project memory, the Memory inbox (US-7.1, ADR-12). A view on the ledger and Atman, never a second store: the
+//! inbox reads `vajra_kb.py pending --all --json` and `atman.sh review` through the script bridge, as every other engine
+//! call does, and writes nothing.
+//!
+//! - AC-7.1.1: one list, newest 200 first, with the total; each item has its type, title, body, requested scope and
+//!   applies, and its trigger (run, session, and for a fix-round lesson the criterion and round, AC-7.4.1).
+//! - AC-7.1.2: text is passed through as data. The UI shows it as plain text with controls made visible; the body is
+//!   capped here at the ledger's 2,000 characters so nothing longer ever reaches the screen.
+//! - AC-7.1.3: an `always` request, a global store or a `**` path is flagged as "requested by the agent".
+//! - AC-7.1.7: every action is answered with the exact engine command the owner runs in their own terminal, where the
+//!   engine's own human gate asks them; the app writes no approval (see `command_for`).
+//! - The app never calls `gc` or any other command that changes the ledger.
+
+use serde_json::{json, Value};
+
+use super::{fail, repo_dir, runindex, App, Res};
+use crate::vajra::bridge::Request;
+
+/// AC-7.1.1: the inbox lists at most this many, newest first, and says how many there are.
+pub const INBOX_MAX: usize = 200;
+/// The ledger's body cap (`MAX_BODY` in `vajra_kb.py`).
+pub const MAX_BODY: usize = 2000;
+const MAX_TITLE: usize = 120;
+const MAX_PATHS: usize = 32;
+const MAX_PATH: usize = 300;
+
+const KB_TYPES: [&str; 5] = ["decision", "fact", "lesson", "delivery", "pitfall"];
+
+fn cap(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+fn is_kb_id(s: &str) -> bool {
+    s.len() == 9 && s.starts_with("kb-") && s[3..].bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn is_atman_id(s: &str) -> bool {
+    let Some((kind, hex)) = s.split_once('-') else { return false };
+    matches!(kind, "route" | "skill" | "agent") && hex.len() == 12 && hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn is_store(s: &str) -> bool {
+    s == "global" || (s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+}
+
+/// AC-7.4.1: the trigger of a fix-round lesson, from the title and body the workflow writes (`vajra-deliver.js`,
+/// "Fix round N: <criterion> failed, then passed" and "<id> \"<criterion>\" failed in round A ... passed in round N").
+/// `None` for anything else.
+pub fn fix_round(kind: &str, title: &str, body: &str) -> Option<Value> {
+    if kind != "lesson" {
+        return None;
+    }
+    let rest = title.strip_prefix("Fix round ")?;
+    let (n, tail) = rest.split_once(": ")?;
+    let round: u32 = n.parse().ok()?;
+    let tail = tail.strip_suffix(" failed, then passed")?;
+    let criterion = tail.strip_suffix(" and more").unwrap_or(tail);
+    // The body names the criterion id first (`AC-1 "text" failed in round 1 ...`); the suite case has no id.
+    let id = body
+        .split_once(" \"")
+        .map(|(id, _)| id)
+        .filter(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.'));
+    Some(json!({"kind": "fix_round", "round": round, "criterion": cap(criterion, MAX_TITLE), "criterion_id": id}))
+}
+
+/// One pending kb record from `pending --all --json` as an inbox item, or `None` when it is malformed (it is then not
+/// offered: what the owner sees is exactly what the engine would approve).
+fn kb_item(r: &Value) -> Option<Value> {
+    let id = str_of(r, "id");
+    let store = str_of(r, "project");
+    let kind = str_of(r, "type");
+    let title = str_of(r, "title");
+    if !is_kb_id(id) || !is_store(store) || !KB_TYPES.contains(&kind) || title.is_empty() {
+        return None;
+    }
+    let body = str_of(r, "body");
+    let scope = r.get("scope").filter(|v| v.is_object());
+    let paths: Vec<String> = scope
+        .and_then(|s| s.get("paths"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).take(MAX_PATHS).map(|p| cap(p, MAX_PATH)).collect())
+        .unwrap_or_default();
+    let source = r.get("source").filter(|v| v.is_object());
+    let session = source.and_then(|s| s.get("session")).and_then(Value::as_str).filter(|s| crate::ids::valid_session_id(s));
+    let requested_applies = if str_of(r, "requested_applies") == "always" { "always" } else { "on_topic" };
+    let sha = str_of(r, "sha256");
+    let sha = (sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then_some(sha);
+    let wide: Vec<&str> = [
+        (requested_applies == "always").then_some("always"),
+        (store == "global").then_some("global"),
+        paths.iter().any(|p| p.contains("**")).then_some("broad_paths"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    Some(json!({
+        "source": "kb",
+        "id": id,
+        "store": store,
+        "type": if kind == "fact" { "rule" } else { kind },
+        "title": cap(title, MAX_TITLE),
+        "body": cap(body, MAX_BODY),
+        "paths": paths,
+        "requested_applies": requested_applies,
+        "requested_wide": wide,
+        "since": cap(str_of(r, "pending_since"), 40),
+        "sha256": sha,
+        "trigger": {
+            "session": session,
+            "fix_round": fix_round(kind, title, body),
+        },
+    }))
+}
+
+/// `vajra_kb.py pending --all --json`: the pending kb records, malformed ones left out.
+pub fn parse_kb_pending(stdout: &str) -> Option<Vec<Value>> {
+    let v: Value = serde_json::from_str(stdout.trim()).ok()?;
+    Some(v.get("pending")?.as_array()?.iter().filter_map(kb_item).collect())
+}
+
+/// `atman.sh review`: Atman's own pending proposals (routes, and skill or agent bullets). Its kb section repeats the kb
+/// pending list (already read as JSON), so it is skipped. The text is Atman's (`describe`, `_clean_bullet`): one line
+/// `<id>  <description>`, then indented `bullet:`, `evidence:` and `WARNING:` lines.
+pub fn parse_atman_review(stdout: &str) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for line in stdout.lines() {
+        if line.starts_with("Knowledge records proposed for the kb") {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix("    ") {
+            let Some(cur) = out.last_mut() else { continue };
+            if let Some(b) = rest.strip_prefix("bullet: ") {
+                cur["body"] = json!(cap(b, MAX_BODY));
+            } else if let Some(e) = rest.strip_prefix("evidence: ") {
+                cur["evidence"] = json!(cap(e, MAX_BODY));
+            } else if rest.starts_with("WARNING: ") {
+                cur["warning"] = json!(cap(rest, 300));
+            }
+            continue;
+        }
+        let Some((id, desc)) = line.split_once("  ") else { continue };
+        if !is_atman_id(id) {
+            continue;
+        }
+        let kind = id.split('-').next().unwrap_or("route");
+        out.push(json!({
+            "source": "atman",
+            "id": id,
+            "store": "global",
+            "type": if kind == "route" { "route" } else { kind },
+            "title": cap(desc.trim(), MAX_TITLE * 2),
+            "body": "",
+            "paths": [],
+            // Routes are global: approving one always needs the owner's explicit global confirmation (AC-7.1.3).
+            "requested_applies": "on_topic",
+            "requested_wide": if kind == "route" { json!(["global"]) } else { json!([]) },
+            "since": "",
+            "sha256": null,
+            "trigger": {"session": null, "fix_round": null},
+        }));
+    }
+    out
+}
+
+/// One shell word: the text in single quotes, each `'` written as `'\''`.
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The exact command the owner runs in their own terminal for `action` on an item (AC-7.1.7, POS-3.1). The engine's
+/// human gate asks them there; the app never runs it. `None` for an action this item can't take. `here`: the project
+/// folder, when the item is in that folder's own store. `forget` acts only on the store of the folder it runs in, so it
+/// is offered only then, starting with a `cd` there; `approve` and `reject` find the record in any store.
+pub fn command_for(action: &str, source: &str, id: &str, always: bool, here: Option<&str>) -> Option<String> {
+    let kb = "python3 ~/.claude/skills/vajra/scripts/vajra_kb.py";
+    let atman = "bash ~/.claude/skills/vajra/scripts/atman.sh";
+    match (source, action) {
+        ("kb", "approve") if is_kb_id(id) => Some(format!("{kb} approve {id}{}", if always { " --always" } else { "" })),
+        ("kb", "reject") if is_kb_id(id) => Some(format!("{kb} reject {id}")),
+        ("kb", "forget") if is_kb_id(id) => here.map(|dir| format!("cd {} && {kb} forget {id}", sh_quote(dir))),
+        ("atman", "approve") if is_atman_id(id) => Some(format!("{atman} approve {id}")),
+        ("atman", "reject") if is_atman_id(id) => Some(format!("{atman} reject {id}")),
+        _ => None,
+    }
+}
+
+impl App {
+    /// The Memory inbox (AC-7.1.1): pending kb records from every store and Atman's proposals, newest first, at most
+    /// `INBOX_MAX`, with the total. `repo` is the project folder the kb commands run in. A source that fails or whose
+    /// output was cut is reported, never half-parsed.
+    pub fn memory_inbox(&self, repo: &str) -> Res {
+        let repo = repo_dir(repo)?;
+        let pending = |all: bool| -> Result<Option<Vec<Value>>, Value> {
+            let o = self.bridge.run(&Request::KbPending { repo: repo.clone(), all }).map_err(|e| fail("kb_failed", e))?;
+            // A cut buffer or a failed run is never half-parsed: partial JSON could name the wrong records.
+            Ok(o.stdout_whole().filter(|_| o.exit() == Some(0)).and_then(parse_kb_pending))
+        };
+        let mut problems: Vec<&str> = Vec::new();
+        let mut items = match pending(true)? {
+            Some(v) => v,
+            None => {
+                problems.push("kb");
+                Vec::new()
+            }
+        };
+        // This folder's own store: the one `forget` acts on when run here. Unknown means Forget is not offered.
+        let here: Option<String> = pending(false)?.and_then(|v| v.first().map(|r| str_of(r, "store").to_string()));
+        // Atman is optional on older engines: a missing script is "not installed", not a failure of the inbox.
+        if self.bridge.scripts_dir.join("atman.sh").is_file() {
+            match self.bridge.run(&Request::AtmanReview) {
+                Ok(o) if o.exit() == Some(0) && o.whole() => items.extend(parse_atman_review(&o.stdout)),
+                _ => problems.push("atman"),
+            }
+        }
+        let runs = runindex::entries(&self.data.join("runs.jsonl"));
+        for it in &mut items {
+            link_run(it, &runs);
+        }
+        // Newest first. Atman lines carry no time: they keep Atman's own order, after the dated kb records.
+        items.sort_by(|a, b| str_of(b, "since").cmp(str_of(a, "since")));
+        let total = items.len();
+        items.truncate(INBOX_MAX);
+        let dir = repo.to_string_lossy().into_owned();
+        for it in &mut items {
+            let (src, id) = (str_of(it, "source").to_string(), str_of(it, "id").to_string());
+            let own = here.as_deref().is_some_and(|h| h == str_of(it, "store"));
+            it["commands"] = json!({
+                "approve": command_for("approve", &src, &id, false, None),
+                "approve_always": command_for("approve", &src, &id, true, None).filter(|_| src == "kb"),
+                "reject": command_for("reject", &src, &id, false, None),
+                "forget": command_for("forget", &src, &id, false, own.then_some(dir.as_str())),
+            });
+        }
+        Ok(json!({"items": items, "total": total, "problems": problems}))
+    }
+}
+
+/// The run a proposal came from, by its session id (the app's run index), so the inbox can link that run's evidence.
+fn link_run(it: &mut Value, runs: &[runindex::Entry]) {
+    let Some(sid) = it["trigger"]["session"].as_str().map(str::to_string) else { return };
+    if let Some(e) = runs.iter().rev().find(|e| e.session_id == sid) {
+        it["trigger"]["campaign"] = json!(e.campaign);
+        it["trigger"]["run_id"] = json!(e.run_id);
+    }
+}
+
+#[cfg(test)]
+#[path = "memory_tests.rs"]
+mod tests;
