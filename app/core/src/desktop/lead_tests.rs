@@ -2176,6 +2176,9 @@ fn sandbox_home(t: &Tmp, doctor: Option<&str>) -> PathBuf {
     std::fs::create_dir_all(skill.join("hooks")).unwrap();
     std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/sandbox.json"), skill.join("config/sandbox.json")).unwrap();
     std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hooks/hooks.json"), skill.join("hooks/hooks.json")).unwrap();
+    for (name, bytes) in crate::providers::install::sandbox::Pinned::BUILT.scripts {
+        std::fs::write(skill.join(name), bytes).unwrap();
+    }
     std::fs::write(skill.join("scripts/vajra-doctor.sh"), doctor.map_or_else(|| doctor_reading(&settings), str::to_string)).unwrap();
     settings
 }

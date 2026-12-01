@@ -1314,6 +1314,7 @@ export const S = {
       policy_unsupported: "The installed engine has safety rules this app doesn't know. Update Vajra Desktop.",
       policy_changed: "The installed engine's safety rules aren't the ones this app ships. Install the engine again in Setup, then review again.",
       hooks_changed: "The installed engine's guard isn't the one this app ships. Install the engine again in Setup, then review again.",
+      hook_script_changed: "One of the installed engine's guard scripts isn't the one this app ships. Install the engine again in Setup, then review again.",
       hooks_unreadable: "The engine's guard can't be read. Repair the engine in Setup, then review again.",
       policy_refused: "The engine's safety rules would loosen the sandbox, so Vajra won't apply them. Install the engine again in Setup.",
       settings_link: "Your agent settings file is a link to another file, so Vajra won't write through it. Replace the link with the file itself, then review again.",

@@ -265,6 +265,23 @@ describe("welcome: the seven states in the design", () => {
     expect(f.calls.some((c) => c.cmd === "sandbox_consent" || c.cmd === "sandbox_apply")).toBe(false);
   });
 
+  it("sandbox: the row shows how an interrupted change ended, from the first plan only", async () => {
+    let first = true;
+    const plan = { schema: "vajra.sandbox_plan/1", busy: false, plan: { settings: "/Users/me/.claude/settings.json", policy: "/Users/me/.claude/skills/vajra/config/sandbox.json", exists: true, changes: [], hash: "ef".repeat(32) } };
+    boot({ pre: { rows: GIT_OK, start_enabled: true }, claude: "installed", login: "signed_in", engine: true, extra: {
+      sandbox_plan: () => {
+        const was = first;
+        first = false;
+        return was ? { ...plan, recovered: { outcome: "rolled_back", reason: "recovered", backup: null, doctor: { active: false, hooks: false, lines: [] } } } : plan;
+      },
+    } });
+    fireEvent.click((await screen.findAllByRole("radio"))[0]);
+    await screen.findByText(W.ready);
+    fireEvent.click(rowHead(W.sandbox.title));
+    expect(await screen.findByText(S.sandbox.recovered)).toBeTruthy();
+    expect(screen.getByText(S.sandbox.outcome.rolled_back)).toBeTruthy();
+  });
+
   it("sandbox: after Apply the row reads On and the apply's result stays readable", async () => {
     let applied = false;
     const plan = { schema: "vajra.sandbox_plan/1", busy: false, plan: { settings: "/Users/me/.claude/settings.json", policy: "/Users/me/.claude/skills/vajra/config/sandbox.json", exists: false, changes: [{ path: "sandbox", op: "add", after: { enabled: true } }], hash: "ef".repeat(32) } };

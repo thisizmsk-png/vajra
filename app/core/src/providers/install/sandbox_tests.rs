@@ -37,10 +37,13 @@ impl Home {
         let root = std::fs::canonicalize(&d).unwrap();
         std::fs::write(root.join("home").join(POLICY), &policy).unwrap();
         std::fs::write(root.join("home").join(HOOKS), &hooks).unwrap();
+        for (name, bytes) in Pinned::BUILT.scripts {
+            std::fs::write(root.join("home/.claude/skills/vajra").join(name), bytes).unwrap();
+        }
         Home { root, policy, hooks }
     }
     fn pin(&self) -> Pinned<'_> {
-        Pinned { policy: &self.policy, hooks: &self.hooks }
+        Pinned { policy: &self.policy, hooks: &self.hooks, scripts: Pinned::BUILT.scripts }
     }
     fn home(&self) -> PathBuf {
         self.root.join("home")
@@ -125,6 +128,15 @@ fn sandbox_changes(p: &Prepared) -> Vec<Change> {
 fn the_build_pins_the_engine_files_this_tree_packs() {
     assert_eq!(Pinned::BUILT.policy, shipped("config/sandbox.json").as_slice());
     assert_eq!(Pinned::BUILT.hooks, shipped("hooks/hooks.json").as_slice());
+    // Every script the hooks file runs is pinned, and each pin is the tree's own file.
+    let named: std::collections::BTreeSet<String> = shipped_json("hooks/hooks.json")["hooks"].as_object().unwrap().values()
+        .flat_map(|gs| gs.as_array().unwrap().clone()).flat_map(|g| g["hooks"].as_array().unwrap().clone())
+        .map(|h| hook_script(h["command"].as_str().unwrap()).unwrap()).collect();
+    let pinned: std::collections::BTreeSet<String> = Pinned::BUILT.scripts.iter().map(|(n, _)| n.to_string()).collect();
+    assert_eq!(named, pinned, "the pinned scripts are exactly the ones the hooks file runs");
+    for (n, b) in Pinned::BUILT.scripts {
+        assert_eq!(*b, shipped(n).as_slice(), "{n}");
+    }
     // The shipped policy passes this build's own rules.
     let h = Home::new();
     assert!(policy(&h.home(), &Pinned::BUILT).is_ok());
@@ -301,6 +313,59 @@ fn a_tampered_or_other_version_engine_file_is_refused() {
     hk["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"] = json!("continue");
     std::fs::write(h.home().join(HOOKS), serde_json::to_vec(&hk).unwrap()).unwrap();
     assert_eq!(h.manual(), "hooks_changed");
+}
+
+/// bhishma-327 L1: a hook script that isn't this build's, byte for byte, or is missing or a link, is refused.
+#[test]
+fn a_changed_missing_or_linked_hook_script_is_refused() {
+    let h = Home::new();
+    let guard = h.home().join(".claude/skills/vajra/hooks/pre-tool-use.sh");
+    std::fs::write(&guard, "#!/bin/bash\nexit 0\n").unwrap();
+    assert_eq!(h.manual(), "hook_script_changed");
+    std::fs::remove_file(&guard).unwrap();
+    assert_eq!(h.manual(), "engine_missing");
+    let elsewhere = h.root.join("guard.sh");
+    std::fs::write(&elsewhere, Pinned::BUILT.scripts.iter().find(|(n, _)| *n == "hooks/pre-tool-use.sh").unwrap().1).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &guard).unwrap();
+    assert_eq!(h.manual(), "hooks_unreadable", "same bytes through a link are still refused");
+    // A hooks file naming a script this build doesn't pin is refused.
+    let mut hk = shipped_json("hooks/hooks.json");
+    hk["hooks"]["SessionStart"][0]["hooks"][0]["command"] = json!("bash \"$HOME/.claude/skills/vajra/hooks/unpinned.sh\"");
+    let h = Home::with(shipped("config/sandbox.json"), serde_json::to_vec(&hk).unwrap());
+    assert_eq!(h.manual(), "hooks_unreadable");
+    assert_eq!(hook_script("bash \"$HOME/.claude/skills/vajra/hooks/../x.sh\""), None);
+}
+
+/// bhishma-327 L3: every hook globally off is turned back on as a change of its own, and while it stays on the hooks
+/// can't be confirmed.
+#[test]
+fn hooks_turned_off_globally_are_a_change_and_never_read_as_on() {
+    let h = Home::new();
+    h.write_settings(&json!({"disableAllHooks": true}));
+    let p = h.prepared();
+    assert!(p.plan.changes.contains(&Change { block: HOOKS_BLOCK, path: HOOKS_OFF.into(), op: "set", before: Some(json!(true)), after: json!(false) }));
+    assert_eq!(apply(&h.home(), &h.data(), &p, 1, &both).outcome, "applied");
+    assert_eq!(h.read_settings()[HOOKS_OFF], false);
+    assert!(h.prepared().plan.changes.is_empty());
+    // Turned off again after the apply: the plan offers the change again and the verdict refuses the hooks.
+    let mut v = h.read_settings();
+    v[HOOKS_OFF] = json!(true);
+    h.write_settings(&v);
+    assert_eq!(h.prepared().plan.blocks, vec![HOOKS_BLOCK]);
+    let r = apply(&h.home(), &h.data(), &h.prepared(), 2, &|| {
+        // Something turns it back on while the doctor runs: the doctor alone would pass.
+        let mut v: Value = serde_json::from_slice(&std::fs::read(h.settings()).unwrap()).unwrap();
+        v[HOOKS_OFF] = json!(true);
+        std::fs::write(h.settings(), serde_json::to_vec(&v).unwrap()).unwrap();
+        both()
+    });
+    assert_eq!((r.outcome, r.reason), ("rolled_back", Some("doctor_failed")));
+    let d = r.doctor.unwrap();
+    assert!(d.active && !d.hooks);
+    assert!(d.lines.last().unwrap().contains(HOOKS_OFF));
+    // A switch of another shape is refused, not overwritten.
+    h.write_settings(&json!({"disableAllHooks": {"a": 1}}));
+    assert_eq!(h.manual(), "settings_conflict");
 }
 
 /// bhishma L1: even a pinned policy may carry only the sandbox key, and nothing that loosens it.

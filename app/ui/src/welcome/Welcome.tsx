@@ -14,7 +14,7 @@ import { useSavedFolder } from "../projects/current";
 import { useRoute } from "../router";
 import { toInput } from "../screens/home/validate";
 import { useSetup } from "../screens/settings/SetupPanel";
-import { SandboxSheet, sandboxState, useSandboxPlan } from "../screens/settings/SandboxSheet";
+import { Recovered, SandboxSheet, sandboxState, useSandboxPlan } from "../screens/settings/SandboxSheet";
 import { onSignInEnded } from "../terminal/TerminalDock";
 import { AgentBody, EngineBody, FolderBody } from "./Bodies";
 import { CheckList, CheckRow } from "./CheckRow";
@@ -217,6 +217,7 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
                   "every check is ready" state (first = 4) never opens it by itself. */}
               <CheckRow n={4} title={C.sandbox.title} kind={sbx.kind} word={sbx.word} summary={sbx.summary} open={open === 5} onToggle={() => toggle(5)}>
                 <Text variant="body-sm" muted>{sbx.on ? C.sandbox.onBody : C.sandbox.body}</Text>
+                {sandbox.recovered && <Recovered r={sandbox.recovered} />}
                 {(!sbx.on || sbxApplied) && engineIn && <SandboxSheet done={() => { setSbxApplied(true); void reloadSandbox(); }} autoFocus />}
               </CheckRow>
             </CheckList>

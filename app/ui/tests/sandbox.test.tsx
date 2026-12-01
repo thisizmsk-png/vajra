@@ -241,7 +241,7 @@ describe("one approval for the sandbox and the guard hooks", () => {
   });
 
   it("explains a tampered or other-version engine in words", () => {
-    for (const code of ["policy_changed", "hooks_changed", "hooks_unreadable", "policy_refused"]) expect(C.manual[code]).toBeTruthy();
+    for (const code of ["policy_changed", "hooks_changed", "hook_script_changed", "hooks_unreadable", "policy_refused"]) expect(C.manual[code]).toBeTruthy();
   });
 });
 
@@ -252,6 +252,26 @@ describe("Settings > Providers > OS sandbox", () => {
     const panel = screen.getByRole("region", { name: C.title });
     await waitFor(() => expect(within(panel).getByText(C.state.on)).toBeTruthy());
     expect(within(panel).queryByRole("button", { name: C.review })).toBeNull();
+  });
+
+  it("shows how an interrupted change ended when only the panel's first plan reports it", async () => {
+    let first = true;
+    setTransport(fakeIpc({
+      sandbox_plan: () => {
+        const was = first;
+        first = false;
+        return was ? { ...PLAN, recovered: { outcome: "broken", reason: "recovered", backup: "/data/sandbox-backups/settings-7.json", doctor: { active: false, hooks: false, lines: [] } } } : PLAN;
+      },
+    }).transport);
+    render(<SandboxPanel />);
+    const panel = screen.getByRole("region", { name: C.title });
+    expect(await within(panel).findByText(C.recovered)).toBeTruthy();
+    expect(within(panel).getByText(C.outcome.broken)).toBeTruthy();
+    expect(within(panel).getByText(C.backup("/data/sandbox-backups/settings-7.json"))).toBeTruthy();
+    // Opening the sheet reads the plan again, which no longer carries it: the note stays.
+    fireEvent.click(within(panel).getByRole("button", { name: C.review }));
+    await within(panel).findByRole("button", { name: C.apply });
+    expect(within(panel).getByText(C.outcome.broken)).toBeTruthy();
   });
 
   it("keeps the apply's result readable after the refreshed state reads On", async () => {

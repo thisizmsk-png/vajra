@@ -52,16 +52,35 @@ pub const DOCTOR_ACTIVE: &str = "denyWrite active";
 pub const SANDBOX: &str = "sandbox";
 pub const HOOKS_BLOCK: &str = "hooks";
 
-/// The engine files this build approves, byte for byte.
+/// The engine files this build approves, byte for byte: the policy, the hooks file, and every hook script the hooks
+/// file names (relative to the engine folder, `hooks/<name>.sh`), so a registered command runs only this build's code.
 pub struct Pinned<'a> {
     pub policy: &'a [u8],
     pub hooks: &'a [u8],
+    pub scripts: &'a [(&'a str, &'a [u8])],
 }
 
 impl Pinned<'static> {
     /// The bytes compiled into this binary: the same tree `build.rs` packs into the bundled engine.
-    pub const BUILT: Pinned<'static> = Pinned { policy: include_bytes!("../../../../../config/sandbox.json"), hooks: include_bytes!("../../../../../hooks/hooks.json") };
+    pub const BUILT: Pinned<'static> = Pinned {
+        policy: include_bytes!("../../../../../config/sandbox.json"),
+        hooks: include_bytes!("../../../../../hooks/hooks.json"),
+        scripts: &[
+            ("hooks/desktop-control.sh", include_bytes!("../../../../../hooks/desktop-control.sh")),
+            ("hooks/post-tool-use.sh", include_bytes!("../../../../../hooks/post-tool-use.sh")),
+            ("hooks/pre-compact.sh", include_bytes!("../../../../../hooks/pre-compact.sh")),
+            ("hooks/pre-tool-use.sh", include_bytes!("../../../../../hooks/pre-tool-use.sh")),
+            ("hooks/session-start.sh", include_bytes!("../../../../../hooks/session-start.sh")),
+            ("hooks/user-prompt-submit.sh", include_bytes!("../../../../../hooks/user-prompt-submit.sh")),
+        ],
+    };
 }
+
+/// The engine folder, relative to HOME.
+const ENGINE: &str = ".claude/skills/vajra/";
+const SCRIPT_CAP: u64 = 1024 * 1024;
+/// Claude Code's switch that turns every hook off, the guard included.
+pub const HOOKS_OFF: &str = "disableAllHooks";
 
 /// One change the merge makes. `block` is `sandbox` or `hooks`; `path` is the dotted key path; `op` is `add` (a key
 /// that wasn't there), `set` (a plain value changed), `append` (one entry added to a list) or `remove` (a stale Vajra
@@ -117,6 +136,10 @@ pub enum Offer {
 /// Check one installed engine file: a regular file at its own path under the canonical `~/.claude` (no link on the way
 /// out), small, and holding exactly `want`.
 fn engine_file(home: &Path, rel: &str, want: &[u8], changed: &'static str, unreadable: &'static str) -> Result<(), &'static str> {
+    engine_file_capped(home, rel, want, changed, unreadable, ENGINE_CAP)
+}
+
+fn engine_file_capped(home: &Path, rel: &str, want: &[u8], changed: &'static str, unreadable: &'static str, cap: u64) -> Result<(), &'static str> {
     let path = home.join(rel);
     let Ok(meta) = std::fs::symlink_metadata(&path) else { return Err("engine_missing") };
     if !meta.file_type().is_file() {
@@ -129,7 +152,7 @@ fn engine_file(home: &Path, rel: &str, want: &[u8], changed: &'static str, unrea
     if real != base.join(rel.trim_start_matches(".claude/")) {
         return Err(unreadable);
     }
-    let bytes = fsx::read_nofollow_capped(&path, ENGINE_CAP).map_err(|_| unreadable)?;
+    let bytes = fsx::read_nofollow_capped(&path, cap).map_err(|_| unreadable)?;
     if bytes != want {
         return Err(changed);
     }
@@ -191,8 +214,18 @@ fn is_vajra(handler: &Value) -> bool {
     handler.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(MARK))
 }
 
+/// The script a Vajra hook command runs, relative to the engine folder (`hooks/<name>.sh`), as `install.sh` and the
+/// doctor read it.
+pub fn hook_script(command: &str) -> Option<String> {
+    let at = command.find(MARK)? + MARK.len();
+    let rest = &command[at..];
+    let end = rest.find(".sh")? + 3;
+    let name = &rest[..end];
+    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.') && !name.contains("..")).then(|| format!("hooks/{name}"))
+}
+
 /// The engine's `hooks` block: pinned, each event a non-empty list of groups, each group a non-empty list of handlers,
-/// and every handler Vajra's own.
+/// every handler Vajra's own, and every script they run pinned too, the installed copy byte for byte (bhishma-327 L1).
 pub fn hooks(home: &Path, pin: &Pinned) -> Result<Map<String, Value>, &'static str> {
     engine_file(home, HOOKS, pin.hooks, "hooks_changed", "hooks_unreadable")?;
     let v: Value = serde_json::from_slice(pin.hooks).map_err(|_| "hooks_unreadable")?;
@@ -200,6 +233,15 @@ pub fn hooks(home: &Path, pin: &Pinned) -> Result<Map<String, Value>, &'static s
     let group_ok = |g: &Value| matches!(g.get("hooks"), Some(Value::Array(hs)) if !hs.is_empty() && hs.iter().all(is_vajra));
     if h.is_empty() || !h.values().all(|gs| matches!(gs, Value::Array(gs) if !gs.is_empty() && gs.iter().all(group_ok))) {
         return Err("hooks_unreadable");
+    }
+    let mut named = std::collections::BTreeSet::new();
+    for handler in h.values().flat_map(|gs| gs.as_array().into_iter().flatten()).flat_map(|g| g["hooks"].as_array().into_iter().flatten()) {
+        let script = handler.get("command").and_then(Value::as_str).and_then(hook_script).ok_or("hooks_unreadable")?;
+        named.insert(script);
+    }
+    for script in &named {
+        let Some((_, want)) = pin.scripts.iter().find(|(n, _)| n == script) else { return Err("hooks_unreadable") };
+        engine_file_capped(home, &format!("{ENGINE}{script}"), want, "hook_script_changed", "hooks_unreadable", SCRIPT_CAP)?;
     }
     Ok(h.clone())
 }
@@ -294,6 +336,16 @@ fn strip(groups: &mut Vec<Value>, path: &str, changes: &mut Vec<Change>) {
 /// the stale ones out and the engine's groups appended. Vajra hooks under an event the engine no longer uses go too.
 /// The user's own hooks are never touched; a `hooks` value of another shape refuses the plan.
 pub fn merge_hooks(cur: &mut Map<String, Value>, want: &Map<String, Value>, changes: &mut Vec<Change>) -> Result<(), &'static str> {
+    // bhishma-327 L3: `disableAllHooks` turns the guard off with every other hook; the guard can't read On with it set.
+    // It is turned off as a change of its own in the diff, the user's hooks still kept.
+    match cur.get(HOOKS_OFF) {
+        None | Some(Value::Bool(false)) => {}
+        Some(v) if v.is_object() || v.is_array() => return Err("settings_conflict"),
+        Some(v) => {
+            changes.push(Change { block: HOOKS_BLOCK, path: HOOKS_OFF.into(), op: "set", before: Some(v.clone()), after: Value::Bool(false) });
+            cur.insert(HOOKS_OFF.into(), Value::Bool(false));
+        }
+    }
     let hooks = cur.entry(HOOKS_BLOCK).or_insert_with(|| Value::Object(Map::new()));
     let Value::Object(hooks) = hooks else { return Err("settings_conflict") };
     // Shape first, so a refusal leaves no half-recorded change.
@@ -437,6 +489,27 @@ impl Doctor {
     }
 }
 
+/// Whether the settings file now turns every hook off (`disableAllHooks` set to anything but false). The doctor doesn't
+/// read it, so the core does: unreadable reads as off too, since nothing confirms the hooks run.
+pub fn hooks_disabled(home: &Path) -> bool {
+    match current(home) {
+        Ok(Some((_, m))) => m.get(HOOKS_OFF).is_some_and(|v| v != &Value::Bool(false) && !v.is_null()),
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
+
+/// The doctor's verdict, then the settings file's own: with every hook turned off, the hooks verdict is false and a
+/// FAIL line says why.
+fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor) -> Doctor {
+    let mut d = doctor();
+    if hooks_disabled(home) {
+        d.hooks = false;
+        d.lines.push(format!("FAIL  {HOOKS_OFF} is on in the settings file: every hook, the guard included, is off"));
+    }
+    d
+}
+
 /// Whether the doctor's output has the PASS line that says the denyWrite on the app dir is active.
 pub fn rule_active(stdout: &str) -> bool {
     stdout.lines().any(|l| l.starts_with("PASS") && l.contains(DOCTOR_ACTIVE))
@@ -518,7 +591,7 @@ fn restore(home: &Path, before: Option<&[u8]>, written: &[u8]) -> bool {
 pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor) -> Applied {
     let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
     if prep.plan.changes.is_empty() {
-        let d = doctor();
+        let d = verdict(home, doctor);
         let ok = d.confirms(&[SANDBOX, HOOKS_BLOCK]);
         return done(if ok { "applied" } else { "not_active" }, Some("nothing_to_change"), &None, Some(d));
     }
@@ -549,7 +622,7 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
     let (reason, d) = if !wrote {
         ("write_failed", None)
     } else {
-        let d = doctor();
+        let d = verdict(home, doctor);
         if d.confirms(&prep.plan.blocks) {
             clear_journal(data);
             return done("applied", None, &saved, Some(d));
@@ -580,7 +653,7 @@ pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<
     let name_ok = |n: &str| n.starts_with("settings-") && n.ends_with(".json") && !n.contains('/') && !n.contains("..");
     let backup = j.backup.as_deref().filter(|n| name_ok(n)).map(|n| dir.join(n));
     let shown = backup.as_ref().map(|p| p.display().to_string());
-    let d = doctor();
+    let d = verdict(home, doctor);
     if d.confirms(&j.blocks) {
         clear_journal(data);
         return Some(Applied { outcome: "applied", reason: Some("recovered"), backup: shown, doctor: Some(d) });

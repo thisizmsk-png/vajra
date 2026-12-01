@@ -110,7 +110,10 @@ of `~/.claude/skills/vajra/hooks/hooks.json` (the file `scripts/install.sh` merg
 must hold exactly the bytes compiled into the app, which its build packs into the bundled engine from the same tree, or
 nothing is offered (`policy_changed`, `hooks_changed`; install or update the engine first). The policy may name only the
 `sandbox` key and nothing that loosens it (strict mode stated, no excluded commands, no Unix sockets, no weaker nested
-sandbox, no ignored violations, no wildcard domain), and every hook must be one of the engine's own scripts.
+sandbox, no ignored violations, no wildcard domain), and every hook must be one of the engine's own scripts. Each
+script the hooks file runs is pinned the same way: the installed copy must be this build's, byte for byte, a regular
+file with no link on its path (`hook_script_changed`). A `disableAllHooks` that turns every hook off is turned back
+off as a change of its own in the diff, and while the settings file has it on the hooks never read as confirmed.
 
 The sandbox block merges into `~/.claude/settings.json` in memory: objects key by key, a list keeps every entry the user
 has and gains the policy's, a plain value the policy names takes the policy's value, and a key the policy doesn't name is
