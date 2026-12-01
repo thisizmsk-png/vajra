@@ -111,13 +111,14 @@ fn a_run_stopped_at_a_prompt_is_in_the_inbox_and_only_take_over_can_answer_it() 
     let shown = item.to_string();
     assert!(!shown.contains("git push") && !shown.contains("Do you want"), "no terminal text in the item: {shown}");
 
-    assert_eq!(app.run_input(&stream, "1\r").unwrap_err()["error"], "session_error", "read only until Take over");
+    assert_eq!(app.run_input(&stream, "1\r", false).unwrap_err()["error"], "session_error", "read only until Take over");
+    assert_eq!(app.run_input(&stream, "1", true).unwrap_err()["error"], "session_error", "a paste too");
     app.take_over(&stream, true).unwrap();
-    app.run_input(&stream, "1\r").unwrap();
+    app.run_input(&stream, "1\r", false).unwrap();
     until("the answer reached the session", || app.bus.recent(&stream, 4096).iter().any(|l| l.text.contains("answered: 1")));
     until("the item left", || app.prompt_waits().is_empty());
     app.take_over(&stream, false).unwrap();
-    assert_eq!(app.run_input(&stream, "x").unwrap_err()["error"], "session_error", "read only again after hand back");
+    assert_eq!(app.run_input(&stream, "x", false).unwrap_err()["error"], "session_error", "read only again after hand back");
     app.sup.kill(&stream).unwrap();
 }
 
@@ -125,12 +126,44 @@ fn a_run_stopped_at_a_prompt_is_in_the_inbox_and_only_take_over_can_answer_it() 
 fn run_input_refuses_anything_but_a_run_this_app_started() {
     let t = Tmp::new();
     let app = t.app();
-    assert_eq!(app.run_input("run-nope", "1").unwrap_err()["error"], "invalid_args");
-    assert_eq!(app.run_input("w-aa870dd40540481f0", "1").unwrap_err()["error"], "invalid_args", "never a worker stream");
+    assert_eq!(app.run_input("run-nope", "1", false).unwrap_err()["error"], "invalid_args");
+    assert_eq!(app.run_input("w-aa870dd40540481f0", "1", false).unwrap_err()["error"], "invalid_args", "never a worker stream");
     let stream = fixture_session(&t, &app);
     app.take_over(&stream, true).unwrap();
-    assert_eq!(app.run_input(&stream, "").unwrap_err()["error"], "invalid_args");
-    assert_eq!(app.run_input(&stream, &"y".repeat(INPUT_MAX + 1)).unwrap_err()["error"], "invalid_args");
+    assert_eq!(app.run_input(&stream, "", false).unwrap_err()["error"], "invalid_args");
+    assert_eq!(app.run_input(&stream, &"y".repeat(INPUT_MAX + 1), false).unwrap_err()["error"], "invalid_args");
+    assert_eq!(app.run_input(&stream, &"y".repeat(INPUT_MAX + 1), true).unwrap_err()["error"], "invalid_args", "a paste is capped too");
+    assert_eq!(app.run_input(&stream, "\x1b\x07\r", true).unwrap_err()["error"], "invalid_args", "a paste of only control bytes");
+    let sent = app.run_input(&stream, "ok\x1b[2J", true).unwrap();
+    assert_eq!(sent["bytes"], "\x1b[200~ok[2J\x1b[201~".len(), "a paste goes out wrapped and cleaned");
+    app.sup.kill(&stream).unwrap();
+}
+
+/// bhishma-331 L1: a paste reaches the terminal as one bracketed paste with no control bytes of its own, so it cannot
+/// press keys, end the paste early or send an escape sequence to the run's terminal.
+#[test]
+fn a_paste_is_wrapped_and_loses_every_control_byte() {
+    assert_eq!(paste_bytes("yes").as_deref(), Some("\x1b[200~yes\x1b[201~"));
+    assert_eq!(paste_bytes("a\tb\nc").as_deref(), Some("\x1b[200~a\tb\nc\x1b[201~"), "tab and newline stay");
+    assert_eq!(paste_bytes("line\r\n").as_deref(), Some("\x1b[200~line\n\x1b[201~"), "no carriage return to submit with");
+    assert_eq!(paste_bytes("x\x1b[201~\r1\r").as_deref(), Some("\x1b[200~x[201~1\x1b[201~"), "cannot close the paste early");
+    assert_eq!(paste_bytes("a\u{9b}31mb\u{3}\u{7f}").as_deref(), Some("\x1b[200~a31mb\x1b[201~"), "no C1 CSI, Ctrl-C or delete");
+    assert_eq!(paste_bytes("\x1b\x07\r"), None);
+}
+
+/// bhishma-331 L2: the main window's page load turns every Take over off, so a UI reload never leaves a terminal
+/// taking keys that no banner shows.
+#[test]
+fn releasing_take_overs_turns_every_one_off() {
+    let t = Tmp::new();
+    let app = t.app();
+    let stream = fixture_session(&t, &app);
+    assert_eq!(app.release_take_overs(), 0, "none on, none released");
+    app.take_over(&stream, true).unwrap();
+    app.run_input(&stream, "1", false).unwrap();
+    assert_eq!(app.release_take_overs(), 1);
+    assert!(!app.sup.take_over(&stream).unwrap());
+    assert_eq!(app.run_input(&stream, "1", false).unwrap_err()["error"], "session_error", "read only after a reload");
     app.sup.kill(&stream).unwrap();
 }
 

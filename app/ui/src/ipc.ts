@@ -432,7 +432,7 @@ export const api = {
   kbSearch: (query: string, k: number, repo: string) => call<{ hits: unknown; code: number | null }>("kb_search", { query, k, repo }),
   takeOver: (stream: string, on: boolean) => call<Json>("take_over", { stream, on }),
   /** Keys the human typed into a run's terminal (P-01). The core refuses them unless Take over is on for that stream. */
-  runInput: (stream: string, data: string) => call<Json>("run_input", { stream, data }),
+  runInput: (stream: string, data: string, paste = false) => call<Json>("run_input", { stream, data, paste }),
   /** The session and directory of each campaign this app started (absent: started elsewhere). */
   resumeTargets: () => call<{ targets: Record<string, ResumeTarget> }>("resume_targets"),
   activeRuns: () => call<ActiveRuns>("active_runs"),

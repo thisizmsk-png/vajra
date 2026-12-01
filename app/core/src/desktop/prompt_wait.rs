@@ -86,6 +86,18 @@ pub fn waiting_prompt<S: AsRef<str>>(lines: &[S]) -> Option<PromptKind> {
     Some(if trust { PromptKind::FolderTrust } else { PromptKind::Permission })
 }
 
+/// What a paste sends to a run's terminal (bhishma-331 L1): the clipboard's text with every control character dropped
+/// except tab and newline (so no ESC, no CSI in either form, no Ctrl key and no carriage return that would submit a
+/// line), wrapped in the terminal's bracketed-paste markers so Claude Code takes it as pasted text. `None` when nothing
+/// is left to send.
+pub fn paste_bytes(text: &str) -> Option<String> {
+    let clean: String = text.chars().filter(|&c| c == '\t' || c == '\n' || !c.is_control()).collect();
+    if clean.is_empty() {
+        return None;
+    }
+    Some(format!("\x1b[200~{clean}\x1b[201~"))
+}
+
 impl App {
     /// The runs this app started that are live and stopped at a Claude Code prompt: `(stream, run, kind)`.
     pub(super) fn prompt_waits(&self) -> Vec<(String, super::Run, PromptKind)> {
@@ -104,16 +116,28 @@ impl App {
     }
 
     /// Keys the human typed into a run's terminal after Take over. Only a run stream this app started, only text, at
-    /// most `INPUT_MAX` bytes, and the supervisor refuses it unless Take over is on for that stream.
-    pub fn run_input(&self, stream: &str, data: &str) -> Res {
+    /// most `INPUT_MAX` bytes, and the supervisor refuses it unless Take over is on for that stream. A `paste` is the
+    /// clipboard's text: it goes through `paste_bytes`, so it arrives as one bracketed paste and never as keys.
+    pub fn run_input(&self, stream: &str, data: &str, paste: bool) -> Res {
         if !stream.starts_with("run-") || !bus::valid_stream_id(stream) || !lock(&self.runs).contains_key(stream) {
             return Err(invalid("stream", "not a run this app started"));
         }
         if data.is_empty() || data.len() > INPUT_MAX {
             return Err(invalid("data", "between 1 byte and 4 KiB of keys"));
         }
-        self.sup.write(stream, data.as_bytes()).map_err(|e| fail("session_error", e))?;
-        Ok(json!({"stream": stream, "bytes": data.len()}))
+        let bytes = if paste {
+            paste_bytes(data).ok_or_else(|| invalid("data", "a paste with no text in it"))?
+        } else {
+            data.to_string()
+        };
+        self.sup.write(stream, bytes.as_bytes()).map_err(|e| fail("session_error", e))?;
+        Ok(json!({"stream": stream, "bytes": bytes.len()}))
+    }
+
+    /// Turns Take over off for every session (bhishma-331 L2). Called when the main window's page loads, so a reload,
+    /// which forgets which terminal the human had taken over, never leaves one taking keys behind their back.
+    pub fn release_take_overs(&self) -> usize {
+        self.sup.release_take_overs()
     }
 
     /// Inbox items for runs stopped at a prompt (`prompt:<run>`) and for the Director-General's stop requests that

@@ -74,11 +74,15 @@ describe("P-01: the run's terminal is read only until the human takes it over", 
     // Cmd chords stay the app's: never sent to the run.
     fireEvent.keyDown(term, { key: "k", metaKey: true });
     await waitFor(() => expect(n(f, "run_input")).toBe(2));
-    expect(f.calls.filter((c) => c.cmd === "run_input").map((c) => c.args)).toEqual([{ stream: "run-r1", data: "1" }, { stream: "run-r1", data: "\r" }]);
+    expect(f.calls.filter((c) => c.cmd === "run_input").map((c) => c.args)).toEqual([{ stream: "run-r1", data: "1", paste: false }, { stream: "run-r1", data: "\r", paste: false }]);
+    // A paste goes as one paste, flagged so the core wraps it and drops its control bytes (bhishma-331 L1).
+    fireEvent.paste(term, { clipboardData: { getData: () => "use the staging seat" } });
+    await waitFor(() => expect(n(f, "run_input")).toBe(3));
+    expect(f.calls.filter((c) => c.cmd === "run_input")[2].args).toEqual({ stream: "run-r1", data: "use the staging seat", paste: true });
     fireEvent.keyDown(term, { key: "Escape" });
     const back = screen.getByRole("button", { name: S.control.handBack });
     expect(document.activeElement).toBe(back);
-    expect(n(f, "run_input")).toBe(2);
+    expect(n(f, "run_input")).toBe(3);
     fireEvent.click(back);
     await waitFor(() => expect(f.calls.filter((c) => c.cmd === "take_over").map((c) => c.args?.on)).toEqual([true, false]));
     await screen.findByRole("button", { name: S.control.takeOver });

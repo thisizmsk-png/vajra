@@ -248,7 +248,8 @@ function TakeOver({ stream, live, waiting, onKeys, children }: { stream: string;
     const text = e.clipboardData.getData("text/plain").slice(0, 4096);
     if (!text) return;
     e.preventDefault();
-    chain.current = chain.current.then(() => api.runInput(stream, text).then(onKeys, (err) => setNote(C.keysFailed(errorText(err)))));
+    // The core sends a paste as one bracketed paste with its control bytes dropped, so it is text and never keys.
+    chain.current = chain.current.then(() => api.runInput(stream, text, true).then(onKeys, (err) => setNote(C.keysFailed(errorText(err)))));
   };
 
   return (
