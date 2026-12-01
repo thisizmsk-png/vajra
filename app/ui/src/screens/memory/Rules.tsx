@@ -88,7 +88,9 @@ export function Rules({ root }: { root: string }) {
       setStale((s) => ({ ...s, ...Object.fromEntries(ids.map((id) => [id, id in got ? got[id] : "unknown"])) }));
     };
     api.memoryRulesStale(root, ids).then((r) => answer(r.stale), () => answer({}));
-  }, [visible, data, root]);
+    // `stale` is a dependency so each answer runs this again: a refresh on return keeps every shown row, which can be
+    // more than one batch, and the rest are then asked in batches of at most 50, one call at a time (PR 322 review).
+  }, [visible, data, root, stale]);
 
   const groups = useMemo(() => groupRules(visible, data?.store ?? null), [visible, data]);
 

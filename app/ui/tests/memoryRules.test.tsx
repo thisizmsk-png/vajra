@@ -176,6 +176,21 @@ describe("Rules", () => {
     expect(asks()).toHaveLength(2);
   });
 
+  // PR 322 review: a refresh on return keeps every shown row, so all of them are checked again, 50 at a time.
+  it("checks every shown row again after returning to the window, in batches of 50", async () => {
+    const many = Array.from({ length: PAGE * 2 }, (_, i) => rule(`kb-${i.toString(16).padStart(6, "0")}`));
+    const ipc = await open(list(many), (ids) => Object.fromEntries(ids.map((i) => [i, true])));
+    const asks = () => ipc.calls.filter((c) => c.cmd === "memory_rules_stale");
+    await waitFor(() => expect(asks()).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: R.more(PAGE) }));
+    await waitFor(() => expect(screen.getAllByText(R.stale)).toHaveLength(PAGE * 2));
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    await waitFor(() => expect(asks()).toHaveLength(4));
+    for (const a of asks()) expect((a.args!.ids as string[]).length).toBeLessThanOrEqual(PAGE);
+    await waitFor(() => expect(screen.getAllByText(R.stale)).toHaveLength(PAGE * 2));
+    expect(asks()).toHaveLength(4);
+  });
+
   // bhishma L3 on #322: a stale check that could not run is shown as not checked, never as fresh.
   it("shows a rule whose stale check failed as not checked", async () => {
     await open(list([rule("kb-000001"), rule("kb-000002")]), () => ({ "kb-000001": false }));
