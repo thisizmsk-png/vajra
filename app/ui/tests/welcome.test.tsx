@@ -484,3 +484,22 @@ describe("welcome: what each check means (pure)", () => {
     expect(toolsOf({ rows: GIT_MISSING, start_enabled: false })).toBe("missing");
   });
 });
+
+describe("welcome: the engine sheet survives a refresh", () => {
+  afterEach(cleanup);
+  const eng = (over: Record<string, unknown>) => ({ installed: false, command: "bash install.sh", state: "missing", one_click: true, reason: null, line: "bundled", ...over });
+  const noop = async () => undefined;
+
+  it("an opened sheet stays mounted when the refreshed row reports installing, no one click, or installed", async () => {
+    const { EngineBody } = await import("../src/welcome/Bodies");
+    const ui = (e: ReturnType<typeof eng>) => <EngineBody engine={e as never} reload={noop} />;
+    const { rerender } = render(ui(eng({})));
+    fireEvent.click(screen.getByRole("button", { name: "Plan the engine install" }));
+    const kept = () => screen.queryByText("Could not plan the install.") !== null;
+    await waitFor(() => expect(kept()).toBe(true));
+    rerender(ui(eng({ state: "installing", one_click: false })));
+    expect(kept()).toBe(true);
+    rerender(ui(eng({ installed: true, state: "installed", one_click: false })));
+    expect(kept()).toBe(true);
+  });
+});
