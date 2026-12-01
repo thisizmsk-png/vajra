@@ -61,7 +61,7 @@ export function FolderBody({ repos, picked, onUse, busy, error, onLookAgain }: F
   const paste = (
     <form className="v-wel__paste" onSubmit={(e) => { e.preventDefault(); if (path.trim()) onUse(path.trim(), []); }}>
       <span className="v-wel__orpaste" aria-hidden="true">{C.folder.pastePath}</span>
-      <div className="v-wel__path"><Input label={C.folder.pathLabel} placeholder={C.folder.pathPlaceholder} value={path} onChange={setPath} /></div>
+      <div className="v-wel__path"><Input label={C.folder.pathLabel} hint={C.folder.pathExample} value={path} onChange={setPath} /></div>
       <Button size="sm" type="submit" disabled={busy || !path.trim()}>{C.folder.usePath}</Button>
     </form>
   );

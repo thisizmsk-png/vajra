@@ -81,8 +81,10 @@ export function ProjectColumn({ project, campaigns, crews, route, onOrch, onWork
           <span className="v-dg__t">
             <Icon name="director" />
             <span>{S.views.orch}</span>
+            <span className="v-sr">, </span>
             <span className="v-dg__run">{many ? S.column.leadingMany(crews.length) : crew ? S.column.leading(crew.runId) : S.column.noRun}</span>
           </span>
+          <span className="v-sr">, </span>
           <span className="v-dg__c">{focus?.goal ?? (crew ? crew.campaign : S.column.waiting)}</span>
           {focus && typeof focus.total === "number" && focus.total > 0 && (
             <span className="v-dg__m">
