@@ -888,6 +888,23 @@ describe("the change marks follow the repo and never read failure as clean (V12)
     expect(ipc.calls.filter((c) => c.cmd === "files_changed").length).toBeLessThanOrEqual(3);
   });
 
+  // Review of 318: the repo signal re-reads the marks only, and only for events that can mean this project's files moved.
+  it("a repo signal re-reads only the change marks; stream-only and other-project events read nothing", async () => {
+    const ipc = panel({ base: "abc", files: [], truncated: false });
+    await screen.findByRole("tree", { name: S.files.tree });
+    await waitFor(() => expect(ipc.calls.filter((c) => c.cmd === "files_changed")).toHaveLength(1));
+    const count = (cmd: string) => ipc.calls.filter((c) => c.cmd === cmd).length;
+    const lists = count("files_list");
+    act(() => ipc.emit("changed", { streams: ["w-1"] }));
+    act(() => ipc.emit("changed", { projects: [{ project_id: "p_other", rev: 3 }] }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(count("files_changed")).toBe(1);
+    act(() => ipc.emit("changed", { projects: [{ project_id: "p1", rev: 4 }] }));
+    await waitFor(() => expect(count("files_changed")).toBe(2));
+    // The tree was not listed again for it.
+    expect(count("files_list")).toBe(lists);
+  });
+
   it("says the marks are unknown when git status fails, and a refresh recovers", async () => {
     let fail = true;
     const ipc = panel(() => { if (fail) throw { error: "git_failed", detail: "boom" }; return { base: "abc", files: [{ path: "a.ts", status: "M", from: null }], truncated: false }; });

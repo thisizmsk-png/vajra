@@ -65,6 +65,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
   // Every row keeps its stream seq, so a turn has the same id however many pages are held (V07).
   const [tail, setTail] = useState<Line[]>([]);
   const [older, setOlder] = useState<Line[]>([]);
+  const tailRef = useRef<Line[]>([]);
   /** The oldest seq the core still keeps for this stream; rows before the oldest held one exist while it is lower. */
   const [firstSeq, setFirstSeq] = useState(0);
   const [paging, setPaging] = useState<"" | "busy" | "failed">("");
@@ -111,6 +112,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
   }, []);
 
   const clearRows = useCallback(() => {
+    tailRef.current = [];
     setTail([]); setOlder([]); setFirstSeq(0); setPaging(""); setUnseen(false);
     newest.current = -1;
   }, []);
@@ -127,6 +129,14 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
       if (newest.current >= 0 && top > newest.current && !atEnd.current) setUnseen(true);
       newest.current = Math.max(newest.current, top);
       setFirstSeq(Number.isSafeInteger(w?.first_seq) ? w.first_seq : 0);
+      // The tail is the newest window, so it slides forward as the conversation grows. Once the reader has paged to
+      // earlier turns, the rows that slid out of it join the held older rows: nothing between them is ever lost.
+      const first = got[0]?.seq;
+      if (first !== undefined) {
+        const slid = tailRef.current.filter((r) => r.seq < first);
+        if (slid.length) setOlder((o) => (o.length ? [...o, ...slid.filter((r) => r.seq > o[o.length - 1].seq)] : o));
+      }
+      tailRef.current = got;
       setTail(got);
     } catch {
       /* the status line already says whether it can be reached; an unreadable window leaves the last one */

@@ -703,6 +703,23 @@ describe("Director-General scrollback", () => {
     expect(screen.queryByRole("button", { name: S.dg.showEarlier })).toBeNull();
   });
 
+  // Review of 318: the newest window slides as the conversation grows; rows that slide out must not vanish.
+  it("after paging earlier, new output that slides the window forward leaves no hole", async () => {
+    let tail = tailRows;
+    const { f } = mount({ stream_window: (a: { from: number | null }) => stream(a.from, tail) });
+    const log = await screen.findByRole("log", { name: S.dg.transcript });
+    fireEvent.click(await screen.findByRole("button", { name: S.dg.showEarlier }));
+    await within(log).findByText("Q98");
+    // The window now starts after 102: 101 and 102 are in neither the new window nor the older page.
+    tail = [row(103, "you\tQ103"), row(104, "lead\tA104")];
+    act(() => f.emit("changed", { streams: [STREAM] }));
+    await within(log).findByText("Q103");
+    const text = log.textContent!;
+    for (const t of ["Q98", "A99", "Q101", "A102", "Q103", "A104"]) expect(text).toContain(t);
+    expect(text.indexOf("A102")).toBeLessThan(text.indexOf("Q103"));
+    expect(text.indexOf("Q98")).toBeLessThan(text.indexOf("Q101"));
+  });
+
   it("says when earlier messages could not be loaded, and the button stays to try again", async () => {
     let fail = true;
     mount({ stream_window: (a: { from: number | null }) => { if (a.from !== null && fail) throw { error: "boom" }; return stream(a.from); } });

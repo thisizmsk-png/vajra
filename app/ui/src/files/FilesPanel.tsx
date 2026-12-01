@@ -32,10 +32,20 @@ function useRoots(projectId: string) {
 
 const CHANGE_MIN_GAP_MS = 2000;
 
+/** Whether a `changed` payload may mean this project's files moved: it names the project, or names nothing (anything
+ *  may have moved). A payload that only names streams, or only other projects, does not. */
+export function repoMoved(payload: unknown, projectId: string): boolean {
+  const p = (typeof payload === "object" && payload !== null ? payload : {}) as { streams?: unknown; projects?: unknown };
+  if (Array.isArray(p.projects)) return (p.projects as { project_id?: unknown }[]).some((x) => x?.project_id === projectId);
+  return !Array.isArray(p.streams);
+}
+
 /** The changed files of the folder shown. `refresh` re-reads them (the button, window focus); the repo's own change
  *  signal does too, paced. A failed read is `failed`, never an empty map: no mark must not read as "clean". */
-function useChanges(projectId: string, worktree: string | null, refresh: number, signal: () => void) {
+function useChanges(projectId: string, worktree: string | null, refresh: number) {
   const [changes, setChanges] = useState<ReadonlyMap<string, Change>>(new Map());
+  // The repo's own signal has its own counter: it re-reads only these marks, never the tree or the open file.
+  const [signalled, setSignalled] = useState(0);
   const [failed, setFailed] = useState(false);
   const shownFor = useRef("");
   const seq = useRef(0);
@@ -51,9 +61,10 @@ function useChanges(projectId: string, worktree: string | null, refresh: number,
       () => { if (mine === seq.current) { setChanges(new Map()); setFailed(true); } },
     );
     return () => { seq.current++; };
-  }, [projectId, worktree, refresh]);
-  // The repo moved: read again, at most once per gap, and not at all while the window is hidden.
-  useEffect(() => onChangedPaced(CHANGE_MIN_GAP_MS, signal), [signal]);
+  }, [projectId, worktree, refresh, signalled]);
+  // The repo moved: read again, at most once per gap, and not at all while the window is hidden. Output of a stream
+  // alone, and another project's revision, say nothing about this folder.
+  useEffect(() => onChangedPaced(CHANGE_MIN_GAP_MS, () => setSignalled((x) => x + 1), (p) => repoMoved(p, projectId)), [projectId]);
   return { changes, failed };
 }
 
@@ -136,7 +147,7 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
   // The full view shows the file itself, so opening one there leaves the side panel as it was.
   useEffect(() => (layout === "full" ? registerFullView() : undefined), [layout]);
   const [refresh, bump] = useRefresh();
-  const { changes, failed: changesFailed } = useChanges(projectId, worktree, refresh, bump);
+  const { changes, failed: changesFailed } = useChanges(projectId, worktree, refresh);
   const section = useRef<HTMLElement>(null);
   const [showIgnored, setShowIgnored] = useState(false);
   const [filter, setFilter] = useState("");
