@@ -84,14 +84,18 @@ export function PreferenceForm({ projectId, projectName, section, onDirty, agent
     {prefs.receipt && prefs.receipt.state !== "done" && <p role="status">{C.receipt(prefs.receipt.state, prefs.receipt.action_id, prefs.receipt.reason)}</p>}
     {prefs.uncertain && <Button disabled={prefs.busy} onClick={() => { void prefs.retry().then(ok => { if (ok) { setPatch({}); setMessage(C.saved); } }); }}>{C.retry}</Button>}
     {message && <p role="status">{message}</p>}
-    <div className="v-pref__actions">
-      <Button variant="primary" disabled={!dirty || prefs.busy || prefs.uncertain || prefs.needsReview} busy={prefs.busy} onClick={() => void save()}>{C.save}</Button>
-      {/* Not while a save's outcome is uncertain: Retry would still apply the "discarded" draft (PR 100 review). */}
-      <Button disabled={!dirty || locked} onClick={() => { setPatch({}); setMessage(""); }}>{C.discard}</Button>
-      <span className="v-pref__rare">
-        <Button variant="ghost" disabled={prefs.busy || prefs.uncertain || prefs.needsReview} onClick={() => void save(true)}>{C.reset}</Button>
-        <Button variant="ghost" disabled={prefs.busy} onClick={() => { setPatch({}); setMessage(""); prefs.reload(); }}>{C.reload}</Button>
-      </span>
-    </div>
+    {/* One save bar, and only while there is something to save or an outcome to settle. */}
+    {(dirty || prefs.busy || prefs.uncertain || prefs.needsReview) && (
+      <div className="v-pref__actions" role="group" aria-label={C.region}>
+        <Button variant="primary" disabled={!dirty || prefs.busy || prefs.uncertain || prefs.needsReview} busy={prefs.busy} onClick={() => void save()}>{C.save}</Button>
+        {/* Not while a save's outcome is uncertain: Retry would still apply the "discarded" draft (PR 100 review). */}
+        <Button disabled={!dirty || locked} onClick={() => { setPatch({}); setMessage(""); }}>{C.discard}</Button>
+      </div>
+    )}
+    {/* Rare, so it does not sit beside Save. A reload of the preferences happens on its own when another window saves. */}
+    <details className="v-pref__more">
+      <summary>{C.more}</summary>
+      <Button variant="ghost" disabled={prefs.busy || prefs.uncertain || prefs.needsReview} onClick={() => void save(true)}>{C.reset}</Button>
+    </details>
   </section>;
 }

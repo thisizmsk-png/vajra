@@ -20,12 +20,17 @@ describe("FG-08 preferences",()=>{
   fireEvent.click(screen.getByRole("button",{name:"Save preferences"}));await screen.findByText("Saved.");expect(f.calls.find(c=>c.cmd==="act_preferences_update")?.args).toMatchObject({envelope:{project_id:P,expect_generation:0},patch:{theme:"dark"},reset:false});
   fireEvent.click(screen.getByRole("button",{name:"Reset this scope"}));await waitFor(()=>expect(f.calls.filter(c=>c.cmd==="act_preferences_update")).toHaveLength(2));expect(f.calls.filter(c=>c.cmd==="act_preferences_update")[1].args).toMatchObject({envelope:{project_id:P},reset:true});
  });
- it("puts Save and Discard first, and sets the rare Reset and Reload apart from them",async()=>{
+ it("shows one save bar only once something changed; Reset waits behind More, and there is no Reload button",async()=>{
   setTransport(fakeIpc({preferences_read:view()}).transport);render(<PreferenceForm projectId={null} section="appearance"/>);
-  const save=await screen.findByRole("button",{name:"Save preferences"});const rare=(n:string)=>screen.getByRole("button",{name:n}).closest(".v-pref__rare");
-  expect(rare("Reset this scope")).not.toBeNull();expect(rare("Reload preferences")).toBe(rare("Reset this scope"));
-  expect(save.closest(".v-pref__rare")).toBeNull();expect(rare("Discard changes")).toBeNull();
-  expect(save.compareDocumentPosition(screen.getByRole("button",{name:"Reset this scope"}))&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const theme=await screen.findByRole("combobox",{name:"Theme"});
+  expect(screen.queryByRole("button",{name:"Save preferences"})).toBeNull();expect(screen.queryByRole("button",{name:"Discard changes"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"Reload preferences"})).toBeNull();
+  expect(screen.getByRole("button",{name:"Reset this scope"}).closest("details")).not.toBeNull();
+  fireEvent.change(theme,{target:{value:"light"}});
+  const save=await screen.findByRole("button",{name:"Save preferences"});
+  expect(save.closest(".v-pref__actions")).toBe(screen.getByRole("button",{name:"Discard changes"}).closest(".v-pref__actions"));
+  fireEvent.click(screen.getByRole("button",{name:"Discard changes"}));
+  await waitFor(()=>expect(screen.queryByRole("button",{name:"Save preferences"})).toBeNull());
  });
  it("shows inherited values and lets one field inherit without resetting the rest",async()=>{
   const f=fakeIpc({preferences_read:()=>({...view(P),sources:{...view(P).sources,theme:"project"},overrides:{theme:"dark"}}),act_preferences_update:()=>done(view(P,1))});setTransport(f.transport);
