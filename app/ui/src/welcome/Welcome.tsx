@@ -106,6 +106,8 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
   const engineIn = engineRead === true;
   useEffect(() => { if (engineIn) void reloadSandbox(); }, [engineIn, reloadSandbox]);
   const sbx = sandboxRow(sandboxState(sandbox.answer));
+  // After an apply the sheet stays, so its result is still readable once the row reads On.
+  const [sbxApplied, setSbxApplied] = useState(false);
   const m = derive({ repos, picked, tools, agents, engine: engineRead, engineLine: setup.list ? setup.list.engine.line !== null : undefined, notGit });
 
   // Coming back to the window, or a sign-in tab closing, is when a check can have changed. An event, not a timer.
@@ -215,7 +217,7 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
                   "every check is ready" state (first = 4) never opens it by itself. */}
               <CheckRow n={4} title={C.sandbox.title} kind={sbx.kind} word={sbx.word} summary={sbx.summary} open={open === 5} onToggle={() => toggle(5)}>
                 <Text variant="body-sm" muted>{sbx.on ? C.sandbox.onBody : C.sandbox.body}</Text>
-                {!sbx.on && engineIn && <SandboxSheet done={() => void reloadSandbox()} autoFocus />}
+                {(!sbx.on || sbxApplied) && engineIn && <SandboxSheet done={() => { setSbxApplied(true); void reloadSandbox(); }} autoFocus />}
               </CheckRow>
             </CheckList>
           </div>

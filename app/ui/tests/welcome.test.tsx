@@ -265,6 +265,26 @@ describe("welcome: the seven states in the design", () => {
     expect(f.calls.some((c) => c.cmd === "sandbox_consent" || c.cmd === "sandbox_apply")).toBe(false);
   });
 
+  it("sandbox: after Apply the row reads On and the apply's result stays readable", async () => {
+    let applied = false;
+    const plan = { schema: "vajra.sandbox_plan/1", busy: false, plan: { settings: "/Users/me/.claude/settings.json", policy: "/Users/me/.claude/skills/vajra/config/sandbox.json", exists: false, changes: [{ path: "sandbox", op: "add", after: { enabled: true } }], hash: "ef".repeat(32) } };
+    boot({ pre: { rows: GIT_OK, start_enabled: true }, claude: "installed", login: "signed_in", engine: true, extra: {
+      sandbox_plan: () => (applied ? { ...plan, plan: { ...plan.plan, changes: [] } } : plan),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => { applied = true; return { outcome: "applied", reason: null, backup: null, doctor: { active: true, lines: ["PASS  x (denyWrite active)"] } }; },
+    } });
+    fireEvent.click((await screen.findAllByRole("radio"))[0]);
+    await screen.findByText(W.ready);
+    const head = rowHead(W.sandbox.title);
+    fireEvent.click(head);
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.review }));
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
+    await waitFor(() => expect(screen.getByText(W.sandbox.onBody)).toBeTruthy());
+    expect(screen.getByText(S.sandbox.outcome.applied)).toBeTruthy();
+    expect(screen.getByLabelText(S.sandbox.doctorLines).textContent).toContain("denyWrite active");
+    expect(screen.getByText(S.sandbox.restart)).toBeTruthy();
+  });
+
   it("when the provider list fails, an installed agent with unknown sign-in does not block Start", async () => {
     boot({ pre: { rows: GIT_OK, start_enabled: true }, claude: "installed", engine: true, extra: { provider_list: () => { throw { error: "io_error", detail: "no answer" }; } } });
     fireEvent.click((await screen.findAllByRole("radio"))[0]);
