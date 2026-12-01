@@ -211,6 +211,13 @@ describe("Run view, Evidence (S4a, POS-1.1, US-4.3)", () => {
     expect(screen.queryByRole("group", { name: S.run.detail })).toBeNull();
   });
 
+  it("pins an evidence row to the list's width, so its proof line cannot push the Pass badge out of view", () => {
+    // The virtual list sizes a row to its content (max-content); jsdom cannot measure it, so the rule is held at its source.
+    const css = readFileSync(resolve(__dirname, "../src/shell.css"), "utf8");
+    expect(css).toContain(".v-vrow:has(> :is(.v-run__task, .v-run__row)) { width: 100%; }");
+    expect(css).toMatch(/\.v-run__proof \{[^}]*overflow: hidden/);
+  });
+
   it("shows who wrote the criterion's task and copies the literal command", async () => {
     const writeText = vi.fn();
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });

@@ -72,15 +72,17 @@
 /* The proof under the criterion: command, exit, evidence file, commit; one line, each part clips, the commit never does. */
 .v-run__proof { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; padding-left: var(--space-sm); color: var(--c-text-secondary); font: 400 var(--text-xs)/16px var(--font-ui); }
 .v-run__proof code { font: 12px/16px var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.v-run__proofcmd { flex: 0 1 40%; min-width: 4ch; }
-.v-run__proofpath { flex: 1 1 0; min-width: 4ch; color: var(--c-text-muted); }
+.v-run__row > * { min-width: 0; }
+.v-run__proof { overflow: hidden; }
+.v-run__proofcmd { flex: 0 1 auto; min-width: 8ch; max-width: 45%; }
+.v-run__proofpath { flex: 1 1 auto; min-width: 10ch; color: var(--c-text-muted); }
 .v-run__proofhead { flex: none; }
 .v-run__exit { flex: none; font-variant-numeric: tabular-nums; }
 .v-run__muted { flex: none; color: var(--c-text-muted); }
 /* The task list is a table in all but name: fixed tracks, so wave, task, who, status and "waits for" line up down the list. */
 .v-run__task { display: grid; grid-template-columns: 64px minmax(0, 3fr) minmax(0, 3fr) 96px minmax(0, 2fr) auto; column-gap: var(--space-md); }
 /* A list row is as wide as its content by default; a task row is as wide as the list, or each row would size its own tracks. */
-.v-vrow:has(> .v-run__task) { width: 100%; }
+.v-vrow:has(> :is(.v-run__task, .v-run__row)) { width: 100%; }
 .v-run__task > * { min-width: 0; }
 /* A task's title opens its worker's chat; a working one's newest line sits under it, muted. */
 .v-run__task .v-run__title { display: flex; flex-direction: column; justify-content: center; min-width: 0; }
@@ -209,7 +211,7 @@
 .v-history__meter > span { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--c-text-secondary); }
 /* With the report open, Status and Updated give their room to the campaign (the report names its status). */
 .v-history__body--open .v-table :is(th, td):is(:nth-child(2), :nth-child(4)) { display: none; }
-.v-history__meta { display: none; align-items: center; gap: var(--space-sm); color: var(--c-text-secondary); font: 400 12px/16px var(--font-ui); }
+.v-history__meta { display: none; flex-wrap: wrap; align-items: center; gap: 0 var(--space-sm); color: var(--c-text-secondary); font: 400 12px/16px var(--font-ui); }
 .v-history__sort { display: none; align-items: center; gap: var(--space-sm); padding: var(--space-sm) var(--space-md); border-bottom: 1px solid var(--c-border); color: var(--c-text-secondary); font: 400 var(--text-sm)/16px var(--font-ui); }
 .v-history__body--open .v-history__meta, .v-history__body--open .v-history__sort { display: flex; }
 /* With a report open the list has about 560 px at 1280. The run name gets what is left, so the count loses its
