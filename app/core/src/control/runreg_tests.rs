@@ -1013,6 +1013,41 @@ fn a_roots_descendant_without_that_roots_token_never_reaches_the_service() {
     let _ = other.0.wait();
 }
 
+/// V162-1, with no sandbox to lean on (a Codex worker with network on can connect to the socket): an unrelated process
+/// of the same user, under no recorded root, gets nothing. It names a live run, even holds a real root's token, and an
+/// owner turn of that run is open; every steer and read is refused before any worker lookup, so nothing is queued. The run route refuses
+/// it too: the run has no core lead, and a guessed token proves nothing.
+#[test]
+fn an_unrelated_same_user_client_naming_a_live_run_is_refused() {
+    let t = Tmp::new("stranger");
+    let reg = Arc::new(RunRegistry::default());
+    let (sock, svc) = serving(&t, reg.clone());
+    let run = "20261112-0931";
+    {
+        let mut s = crate::lock(&svc);
+        s.start_session("62278db8-d6e8-48f7-b03e-14d8a8c989f2", run).unwrap();
+        s.begin_run_owner_turn(run, "ask-open");
+    }
+    // A real Director-General root elsewhere, holding the token the stranger presents.
+    let mut root = Kid(Command::new("/bin/sleep").arg("30").spawn().unwrap());
+    assert!(reg.allow_service(root.0.id(), crate::control::sha256::digest(ROOT_TOKEN.as_bytes())));
+    let mut n = 0;
+    for tool in ["list_workers", "message_worker", "redirect_worker", "stop_worker"] {
+        for binding in [json!({"run": run}), json!({"run": run, "token": ROOT_TOKEN}), json!({}), json!({"token": ROOT_TOKEN})] {
+            for how in ["self", "child"] {
+                n += 1;
+                let out = ask_bound(&sock, &t.0.join(format!("s{n}")), tool, how, None, &binding);
+                assert_eq!(out["error"], "not_an_app_client", "{tool} {binding} ({how}): {out}");
+            }
+        }
+        n += 1;
+        let out = ask_bound(&sock, &t.0.join(format!("s{n}")), tool, "self", None, &json!({"vajra_run": run, "token": ROOT_TOKEN}));
+        assert!(out.get("ok").is_none() && out.get("error").is_some(), "the run route served a stranger: {out}");
+    }
+    let _ = root.0.kill();
+    let _ = root.0.wait();
+}
+
 /// The Director-General's `--mcp` server finds its token through the file its MCP config names: read once, checked as
 /// the run token is (ours, 0600, not a link), and sent with every call. A named file that fails the checks, or a
 /// relative path, refuses to start.
