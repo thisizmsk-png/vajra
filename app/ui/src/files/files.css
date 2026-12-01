@@ -55,6 +55,7 @@
 .v-files__empty { display: grid; place-items: center; flex: 1; padding: var(--space-xl); color: var(--c-text-muted); font: 400 var(--text-md)/20px var(--font-ui); text-align: center; text-wrap: pretty; }
 .v-files__empty p { max-width: 44ch; margin: 0; }
 .v-files__view > .v-problem, .v-files__view > .v-loading { margin: var(--space-md); }
+.v-files__actions { display: flex; gap: var(--space-xs); }
 .v-files__main > .v-empty { flex: 1; }
 .v-files__image { flex: 1; min-height: 0; overflow: auto; padding: var(--space-lg); background: var(--c-surface); }
 .v-files__image canvas { display: block; max-width: 100%; height: auto; margin: 0 auto; border: 1px solid var(--c-border); }

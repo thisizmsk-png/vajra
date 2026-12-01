@@ -2,8 +2,9 @@
 // `side` sits next to any view (⌘E); `full` is the Files view. Its own chunk: an idle shell never loads it.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
-import { Icon, Switch } from "../../components/ui/base";
+import { Button, Icon, Switch, Text } from "../../components/ui/base";
 import { S } from "../../strings";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { Empty, Problem } from "../screens/states";
 import { filesApi } from "./api";
 import type { Change, Roots } from "./api";
@@ -113,6 +114,21 @@ function OpenTabs({ panel }: { panel: RefObject<HTMLElement | null> }) {
   );
 }
 
+/** An open file whose view threw: show its source instead (once), or close it. Never "Try again" on the same view. */
+function ViewFailed({ onSource, onClose }: { onSource?: () => void; onClose: () => void }) {
+  return (
+    <div className="v-files__view">
+      <div role="alert" className="v-problem">
+        <Text variant="label">{S.files.viewFailed}</Text>
+        <div className="v-files__actions">
+          {onSource && <Button size="sm" onClick={onSource}>{S.files.showSource}</Button>}
+          <Button size="sm" variant={onSource ? "ghost" : undefined} onClick={onClose}>{S.files.closeFile}</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function FilesPanel({ projectId, layout }: { projectId: string; layout: "side" | "full" }) {
   const f = useFiles();
   const { roots, err, retry } = useRoots(projectId);
@@ -135,6 +151,13 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
     [roots],
   );
   const open = (path: string) => openFileAt(path, undefined, { worktree, panel: layout === "side" ? true : f.panel });
+  // The open file whose view threw and is now shown as its source (the Source view is the plain path). If that throws
+  // too, only closing the tab is offered.
+  const [plain, setPlain] = useState<string | null>(null);
+  const closeFailed = (key: string) => {
+    closeTab(key);
+    section.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')?.focus();
+  };
 
   return (
     <section ref={section} className={`v-files v-files--${layout}`} aria-label={S.files.panel}>
@@ -173,10 +196,16 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
           <div className="v-files__main">
             <OpenTabs panel={section} />
             {active ? (
-              <FileViewer key={active.key} projectId={projectId} worktree={active.worktree} path={active.path}
-                change={active.worktree === worktree ? changes.get(active.path) : undefined}
-                line={reveal?.line} seq={reveal?.seq} refresh={refresh}
-                onOpenFile={(p) => openFileAt(p, undefined, { worktree: active.worktree, panel: layout === "side" ? true : f.panel })} />
+              // Each open file has its own boundary, so a view that throws never reaches the panel's or the shell's,
+              // whose "Try again" would show the same tab and throw again. Its way out never repeats the crash.
+              <ErrorBoundary resetKey={`${active.key}\u0000${plain === active.key}`} fallback={
+                <ViewFailed onSource={plain === active.key ? undefined : () => setPlain(active.key)} onClose={() => closeFailed(active.key)} />
+              }>
+                <FileViewer key={active.key} projectId={projectId} worktree={active.worktree} path={active.path}
+                  change={active.worktree === worktree ? changes.get(active.path) : undefined}
+                  line={reveal?.line} seq={reveal?.seq} refresh={refresh} source={plain === active.key}
+                  onOpenFile={(p) => openFileAt(p, undefined, { worktree: active.worktree, panel: layout === "side" ? true : f.panel })} />
+              </ErrorBoundary>
             ) : (
               <Empty title={S.files.noFileTitle} at="panel">{S.files.noFile}</Empty>
             )}

@@ -106,6 +106,9 @@ export const S = {
     imageFailed: "This image could not be shown.",
     svgAsText: "SVG is shown as its source, not drawn.",
     readFailed: "Could not open this file.",
+    viewFailed: "This file could not be shown.",
+    showSource: "Show source",
+    closeFile: "Close file",
     refused: {
       protected: "The app does not show this file.",
       outside_root: "This path leads outside the project.",
