@@ -556,6 +556,7 @@ export const S = {
     empty: "Nothing needs you",
     failed: "Could not read your inbox.",
     emptyHint: "Questions, plans to approve and failures from every project appear here.",
+    emptyHintIn: (project: string) => `Questions, plans to approve and failures from ${project} appear here.`,
     open: "Open",
     approve: "Approve",
     needsProject: "Add this run to a project to approve it",
@@ -1238,7 +1239,7 @@ export const S = {
   preferences: {
     scope: "Preference scope", global: "Global defaults", region: "Saved preferences",
     reading: "Reading preferences…", reload: "Reload preferences", save: "Save preferences",
-    discard: "Discard changes", reset: "Reset this scope", saved: "Saved.", retry: "Retry same action",
+    discard: "Discard changes", reset: "Reset this scope", more: "More", saved: "Saved.", retry: "Retry same action",
     unsaved: "Unsaved change", projectSource: "Project override", globalSource: "Global default",
     scopeHint: "Save or discard changes before switching scope.",
     scopeDescription: (name?: string) => `${name ? `Overrides for ${name}` : "Global defaults"}. Changes apply only after Save.`,
@@ -1555,7 +1556,6 @@ export const S = {
     nearLimit: "Close to the limit",
     credit: (used: number, limit: number) => `$${used.toFixed(2)} of $${limit.toFixed(0)} limit`,
     resets: (at: string) => `Resets ${at}`,
-    notReported: "Usage: not reported by this account.",
     windowNotReported: "Not reported",
     warn80: (name: string, window: string, pct: number, at: string | null) => `${name}: ${pct}% used (${window.toLowerCase()})${at ? `. Resets ${at}.` : "."}`,
     creditLimitAt: "Limit set at openrouter.ai",
@@ -1590,7 +1590,9 @@ export const S = {
     baseUrlSave: "Save base URL",
     baseUrlProblem: { empty: "Enter a web address.", scheme: "Use an https address (http only for this machine: localhost, 127.0.0.1 or ::1).", insecure: "Plain http would send your key unencrypted. Use https, or a localhost address.", credentials: "Remove the user name and password from the address. Keys are only saved in the Keychain." } as Record<string, string>,
     baseUrlFailed: "The base URL was not saved.",
-    tileLegend: "A provider's own mark is shown only to say which provider runs a worker. A two-letter tile stands in until its mark is cleared. The plain icon is the fallback for anything else.",
+    /** Said once under the list, for the accounts it is true of, instead of on every account. */
+    footBilling: (names: string) => `Billing: can't tell for ${names}.`,
+    footUsage: (names: string) => `Usage: not reported by ${names}.`,
   },
   /** Project scope: the default agent, per-role defaults and the allowed set. */
   agents: {

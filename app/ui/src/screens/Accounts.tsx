@@ -23,10 +23,14 @@ const meterText = (w: UsageWindow): string => {
   return p === null ? C.windowNotReported : C.used(p);
 };
 
-/** Usage windows as meters. A window the account does not report says so; nothing is estimated. */
+const unreported = (usage: Usage | undefined) => (usage?.windows ?? []).length === 0;
+const billingUnknown = (a: Account) => a.billing.kind !== "subscription" && a.billing.kind !== "gateway" && a.billing.kind !== "api_key";
+
+/** Usage windows as meters. An account that reports none draws nothing here: the panel says so once, in its footnote.
+ *  A window an account does report but cannot fill says so; nothing is estimated. */
 export function UsageMeters({ account, usage }: { account: Account; usage: Usage | undefined }) {
   const windows = usage?.windows ?? [];
-  if (windows.length === 0) return <Text variant="body-sm" muted>{C.notReported}</Text>;
+  if (windows.length === 0) return null;
   return (
     <ul className="v-usages" aria-label={C.meters(account.label)}>
       {windows.map((w) => {
@@ -108,7 +112,7 @@ export function AccountRow({ account: a, usage, onReload, onKey, onRemove }: { a
         <h3 id={id} className="v-acct__name">{a.label}</h3>
         <ul className="v-acct__facts">
           <li>{C.state[a.state] ?? C.state.cannot_tell}</li>
-          <li>{billing}</li>
+          {!billingUnknown(a) && <li>{billing}</li>}
           {apiKey && <li>{C.runsOn(C.harness[a.harness] ?? a.harness)}</li>}
         </ul>
         {a.billing.override_warning && <p className="v-acct__warn"><Badge status="warning">{C.overrideWarning(a.billing.override_warning)}</Badge></p>}
@@ -200,7 +204,17 @@ export function AccountsPanel({ accounts }: { accounts: Accounts }) {
         {list && <ul className="v-acct__list">{list.map((a) => (
           <AccountRow key={a.id} account={a} usage={usage.find((u) => u.account === a.id)} onReload={reload} onKey={openKey} onRemove={(x) => { setRemoveError(""); setRemoving(x); }} />
         ))}</ul>}
-        <Text variant="body-sm" muted>{C.tileLegend}</Text>
+        {list && (() => {
+          const names = (pick: (a: Account) => boolean) => list.filter(pick).map((a) => a.label).join(", ");
+          const noBilling = names(billingUnknown);
+          const noUsage = names((a) => unreported(usage.find((u) => u.account === a.id)));
+          return (noBilling || noUsage) && (
+            <p className="v-acct__foot">
+              {noBilling && <Text as="span" variant="body-sm" muted>{C.footBilling(noBilling)} </Text>}
+              {noUsage && <Text as="span" variant="body-sm" muted>{C.footUsage(noUsage)}</Text>}
+            </p>
+          );
+        })()}
       </div>
       <KeySheet account={keyFor} open={open} codexFound={codexFound} onClose={() => setOpen(false)} onSaved={() => { setOpen(false); reload(); }} />
       <AlertDialog open={!!removing} title={C.removeTitle} confirmLabel={C.removeConfirm} destructive onConfirm={() => void remove()} onCancel={() => setRemoving(null)}>
