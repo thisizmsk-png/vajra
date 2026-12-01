@@ -13,6 +13,7 @@ import { filesApi } from "./api";
 import type { Change, FileDiff, FileRead } from "./api";
 import type { Line } from "./code";
 import { Bitmap } from "./Bitmap";
+import { isLocalAddress, textMismatch } from "./links";
 import { formatSize, fromBase64, hasSummary, prettyJson, summarize } from "./manifest";
 
 const Markdown = lazy(() => import("./Markdown").then((m) => ({ default: m.Markdown })));
@@ -212,9 +213,13 @@ function ChangesView({ projectId, worktree, path, change }: { projectId: string;
 }
 
 /** The confirm-before-browser dialog for a web link in Markdown (the core refuses any scheme but http(s) as well). */
-function LinkConfirm({ url, onDone }: { url: string | null; onDone: () => void }) {
+function LinkConfirm({ link, onDone }: { link: { url: string; text: string } | null; onDone: () => void }) {
   const [failed, setFailed] = useState(false);
+  const url = link?.url ?? null;
   useEffect(() => setFailed(false), [url]);
+  // Before the browser: text that names another site than the address, and an address on this computer or network.
+  const mismatch = !!link && textMismatch(link.text, link.url);
+  const local = !!url && isLocalAddress(url);
   return (
     <AlertDialog
       open={!!url}
@@ -228,6 +233,8 @@ function LinkConfirm({ url, onDone }: { url: string | null; onDone: () => void }
     >
       <p>{S.files.md.linkBody}</p>
       <p className="v-files__url">{url}</p>
+      {mismatch && link && <p role="alert" className="v-files__error">{S.files.md.linkMismatch(link.text)}</p>}
+      {local && <p role="alert" className="v-files__error">{S.files.md.linkLocal}</p>}
       {failed && <p role="alert" className="v-files__error">{S.files.md.linkFailed}</p>}
     </AlertDialog>
   );
@@ -247,16 +254,18 @@ export function FileViewer({ projectId, worktree, path, change, line, seq, onOpe
   const [err, setErr] = useState<unknown>(null);
   const [n, setN] = useState(0);
   const [mode, setMode] = useState<Mode | null>(null);
-  const [link, setLink] = useState<string | null>(null);
+  const [link, setLink] = useState<{ url: string; text: string } | null>(null);
+  // A file deleted since the base cannot be read; its changes still can. Only "deleted or not" decides whether to read:
+  // the changed list arriving (or a file turning from unchanged to modified) must not read it again and flash.
+  const deleted = change?.status === "D";
   useEffect(() => {
     let live = true;
     setFile(null);
     setErr(null);
-    // A file deleted since the base cannot be read; its changes still can.
-    if (change?.status === "D") return;
+    if (deleted) return;
     filesApi.read(projectId, worktree, path).then((f) => live && setFile(f), (e) => live && setErr(e));
     return () => { live = false; };
-  }, [projectId, worktree, path, n, change?.status]);
+  }, [projectId, worktree, path, n, deleted]);
   // A request for a line shows the file itself, not its rendering.
   useEffect(() => { if (line) setMode("source"); }, [line, seq]);
 
@@ -285,7 +294,7 @@ export function FileViewer({ projectId, worktree, path, change, line, seq, onOpe
       {m === "rendered" ? (
         <div className="v-files__md" role="region" aria-label={label} tabIndex={0}>
           <Suspense fallback={<LoadingRows rows={6} label={S.files.loading} />}>
-            <Markdown text={text} ctx={{ projectId, worktree, path, onOpenFile, onWebLink: setLink }} />
+            <Markdown text={text} ctx={{ projectId, worktree, path, onOpenFile, onWebLink: (url, text) => setLink({ url, text }) }} />
           </Suspense>
         </div>
       ) : m === "summary" ? (
@@ -295,7 +304,7 @@ export function FileViewer({ projectId, worktree, path, change, line, seq, onOpe
       ) : (
         <CodeView text={pretty ?? text} path={path} line={m === "source" ? line : undefined} seq={seq} label={label} />
       )}
-      <LinkConfirm url={link} onDone={() => setLink(null)} />
+      <LinkConfirm link={link} onDone={() => setLink(null)} />
     </div>
   );
 }
