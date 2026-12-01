@@ -206,10 +206,14 @@ export function Inbox() {
         </div>
       )}
       <p role="status" className="v-sr">{said}</p>
-      {!nothing && <PingRule />}
       {nothing && <div className="v-board__state"><Empty at="pane" title={S.inbox.empty}>{here ? S.inbox.emptyHintIn(here.name) : S.inbox.emptyHint}</Empty></div>}
-      {/* With nothing waiting the rule is still reachable, one quiet line away, instead of a form above the sentence. */}
-      {nothing && <details className="v-inbox__rule"><summary>{S.inbox.rule.title}</summary><PingRule /></details>}
+      {/* One PingRule, always at this place in the tree, so a half-made edit survives items arriving and clearing. With
+          nothing waiting it is folded behind its own line; with items it is open and the line is hidden. Only the
+          presentation changes. */}
+      <details className={nothing ? "v-inbox__rule" : "v-inbox__rule v-inbox__rule--list"} open={nothing ? undefined : true}>
+        <summary>{S.inbox.rule.title}</summary>
+        <PingRule />
+      </details>
       {(P.state === "error" || P.inboxFailed) && <div className="v-board__state"><Problem title={S.inbox.failed} detail={P.error} retry={P.reload} /></div>}
       {groups.map(({ p, items, props }) => (
         <section key={p.id} className="v-inbox__group" aria-label={p.name}>
