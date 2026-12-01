@@ -41,6 +41,17 @@ export function Board() {
   const seenRev = useRef<number | null>(null);
   const [active, setActive] = useState<string | null>(null);
   const refs = useRef(new Map<string, HTMLButtonElement>());
+  // Narrow content (under 880 px, by CSS) shows one lane at a time; `lane` is that lane. At full width every lane shows.
+  const [lane, setLane] = useState<Lane>("backlog");
+  // A card in a lane the narrow layout hides cannot take focus until the lane shows: focus it after the render.
+  const pendingFocus = useRef<string | null>(null);
+  useEffect(() => {
+    const k = pendingFocus.current;
+    if (k === null) return;
+    pendingFocus.current = null;
+    const el = refs.current.get(k);
+    if (el && document.activeElement !== el) el.focus();
+  });
 
   const load = useCallback(() => {
     if (!focus) return;
@@ -89,7 +100,10 @@ export function Board() {
   const shown = useMemo(() => (cards ?? []).filter((c) => !onlyYou || c.needsYou), [cards, onlyYou]);
   const waiting = (cards ?? []).filter((c) => c.needsYou).length;
   const columns = LANES.map((l) => shown.filter((c) => c.lane === l));
-  const stop = columns.flat().find((c) => c.key === active)?.key ?? columns.flat()[0]?.key;
+  // The one tab stop sits in the lane that shows (the others are hidden at narrow widths and cannot take focus): the
+  // active card if it is there, else that lane's first card, else, with that lane empty, the first card on the board.
+  const shownLane = columns[LANES.indexOf(lane)];
+  const stop = shownLane.find((c) => c.key === active)?.key ?? shownLane[0]?.key ?? columns.flat().find((c) => c.key === active)?.key ?? columns.flat()[0]?.key;
   // D7: arrow keys move focus between cards, never the cards themselves.
   const onKey = (e: KeyboardEvent<HTMLElement>, c: BoardCard) => {
     const col = columns.findIndex((l) => l.some((x) => x.key === c.key));
@@ -106,6 +120,8 @@ export function Board() {
     e.preventDefault();
     if (!next) return;
     setActive(next.key);
+    setLane(next.lane);
+    pendingFocus.current = next.key;
     refs.current.get(next.key)?.focus();
   };
   useCommands(focus ? [{ id: "needs-you", label: S.board.needsYouFilter, run: () => setOnlyYou((x) => !x) }] : []);
@@ -156,12 +172,25 @@ export function Board() {
         </div>
       )}
       {!err && cards && (
-        <div className="v-board__lanes">
-          {LANES.map((lane, li) => {
-            const list = columns[li];
-            const name = S.board.lanes[lane];
+        <div className="v-board__switch" role="group" aria-label={S.board.switchLane}>
+          {LANES.map((l, li) => {
+            const you = (cards ?? []).filter((c) => c.lane === l && c.needsYou).length;
             return (
-              <section key={lane} className="v-lane" role="region" aria-label={S.board.of(name, list.length)}>
+              <button key={l} type="button" className="v-board__tab" aria-pressed={lane === l} onClick={() => { setLane(l); if (columns[li][0]) setActive(columns[li][0].key); }}>
+                {S.board.lanes[l]}<span className="v-num">{columns[li].length}</span>
+                {you > 0 && <span className="v-board__tabyou">{S.board.laneNeedsYou(you)}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {!err && cards && (
+        <div className="v-board__lanes">
+          {LANES.map((l, li) => {
+            const list = columns[li];
+            const name = S.board.lanes[l];
+            return (
+              <section key={l} className="v-lane" role="region" data-current={lane === l || undefined} aria-label={S.board.of(name, list.length)}>
                 <h2 className="v-lane__h">{name}<span className="v-num">{list.length}</span></h2>
                 {list.length === 0 ? <p className="v-lane__none">{S.board.empty}</p> : (
                   <ul className="v-lane__list">
