@@ -391,7 +391,7 @@ export function installFixture(mode = "") {
   const setKey = (id: string, saved: boolean) => { accounts = { ...accounts, accounts: accounts.accounts.map((a) => a.id === id ? { ...a, state: saved ? "key_saved" : "key_missing", credential: { ...a.credential, saved } } : a) }; };
   const preferenceView = (id: string | null) => {
     const overrides = id ? projects.get(id) ?? {} : {};
-    return { schema: "vajra.preferences/1", rev: revision, project_id: id, global, overrides, caps: { active_runs: 1, workers_per_run: 16, editable: false },
+    return { schema: "vajra.preferences/1", rev: revision, project_id: id, global, overrides, caps: { active_runs: 6, workers_per_run: 16, editable: false },
       effective: { ...global, ...overrides }, sources: Object.fromEntries(Object.keys(global).map(k => [k, k in overrides ? "project" : "global"])) };
   };
   const t: Transport = {

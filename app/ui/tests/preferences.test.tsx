@@ -140,6 +140,14 @@ describe("FG-08 preferences",()=>{
   expect(matchesShortcut(k({ctrlKey:true}),"Primary+K",false)).toBe(true);
   expect(matchesShortcut(k({metaKey:true}),"Primary+K",false)).toBe(false);
  });
+ // ADR-15 D5a (owner, 1 Dec 2026): runs are capped app-wide only, so the caps line says so and names the core's count.
+ it("states the app-wide run cap the core reports, with no one-run-per-project wording",async()=>{
+  setTransport(fakeIpc({preferences_read:{...view(),caps:{active_runs:6,workers_per_run:16,editable:false}}}).transport);
+  render(<PreferenceForm projectId={null} section="models"/>);
+  const line=await screen.findByText(/Read-only guard caps/);
+  expect(line.textContent).toContain("6 runs at once across the app");expect(line.textContent).toContain("one project can use all of them");
+  expect(line.textContent).not.toMatch(/\b1 active run\b/);
+ });
  it("supports the saved primary key but does not hijack composition or terminal keystrokes",()=>{
   expect(matchesShortcut(new KeyboardEvent("keydown",{key:"p",metaKey:true,shiftKey:true}),"Primary+Shift+P")).toBe(true);expect(matchesShortcut(new KeyboardEvent("keydown",{key:"p",metaKey:true,shiftKey:true,isComposing:true}),"Primary+Shift+P")).toBe(false);
   const terminal=document.createElement("textarea");terminal.className="xterm-helper-textarea";const e=new KeyboardEvent("keydown",{key:"k",metaKey:true,bubbles:true});let matched=true;terminal.addEventListener("keydown",x=>{matched=matchesShortcut(x,"Primary+K");});terminal.dispatchEvent(e);expect(matched).toBe(false);

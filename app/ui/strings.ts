@@ -312,6 +312,10 @@ export const S = {
   column: {
     label: (name: string) => `${name} project`,
     leading: (runId: string) => `Leading run ${runId}`,
+    /** Several runs of the project are live (ADR-15 D5a). */
+    leadingMany: (n: number) => `Leading ${n} runs`,
+    /** The heading over one live run's workers when several are live. */
+    runGroup: (runId: string) => `Run ${runId}`,
     noRun: "No run active",
     waiting: "Waiting for a request",
     progress: (n: number, m: number) => `${n} of ${m}`,
@@ -1043,7 +1047,7 @@ export const S = {
     workers: "Concurrent workers", rounds: "Fix rounds",
     autoClose: "Close finished workers automatically",
     autoCloseHint: "A finished worker is closed on its own only when its worktree is clean, everything is pushed and no terminal in its worktree is running anything. Idle terminals in it are closed with it. Workers with unsaved work or a busy terminal, and the Director-General, are never closed this way.",
-    caps: (runs: number, workers: number) => `Read-only guard caps: ${runs} active run, ${workers} workers per run. Preferences cannot raise these limits.`,
+    caps: (runs: number, workers: number) => `Read-only guard caps: ${runs} runs at once across the app by default (one project can use all of them), ${workers} workers per run. Preferences cannot raise these limits.`,
     defaultsHint: "Defaults apply to new tasks. System limits and native permissions still apply.",
     searchShortcut: "Search shortcut", settingsShortcut: "Settings shortcut",
     receipt: (state: string, id: string, reason?: string | null) => `Action ${state} · ${id}${reason ? ` · ${reason}` : ""}`,

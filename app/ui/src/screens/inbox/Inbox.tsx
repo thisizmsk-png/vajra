@@ -86,7 +86,9 @@ export function Inbox() {
     const project = itemProject(index, i) ?? null;
     // The link pins this project: the shell would otherwise place the campaign by its own folder.
     const pin: Record<string, string> = project ? { pin: "1" } : {};
-    if (i.kind !== "plan" && P.crew && P.crew.campaign === i.campaign) go("crew", { slug: i.campaign, id: P.crew.runId, ...pin }, project);
+    // The item's own live run, whichever of the project's runs it is (ADR-15 D5a).
+    const live = i.kind !== "plan" ? P.crews.find((c) => c.campaign === i.campaign) : undefined;
+    if (live) go("crew", { slug: i.campaign, id: live.runId, ...pin }, project);
     else go("review", { slug: i.campaign, ...pin }, project);
   };
   const set = (k: string, o: Outcome) => setOutcome((m) => ({ ...m, [k]: o }));

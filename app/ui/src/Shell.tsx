@@ -6,7 +6,7 @@ import { api } from "./ipc";
 import { toHash, useRoute } from "./router";
 import type { Screen } from "./router";
 import { REGISTRY } from "./screens/registry";
-import { ProjectsProvider, useProjects } from "./projects/store";
+import { ProjectsProvider, crewsOf, useProjects } from "./projects/store";
 import { useProjectState } from "./projects/state";
 import { proposalsFor } from "./screens/orch/dgApi";
 import { CurrentProject } from "./projects/current";
@@ -61,7 +61,7 @@ function Frame() {
   // the live run, else the first. A link that only carries the current project (History's rows) follows its campaign. `new` is the launcher for a folder that is not a project yet.
   const known = (id: string | null | undefined): id is string => !!id && P.projects.some((p) => p.id === id);
   const slug = route.params.slug;
-  const live = P.crew ? P.byCampaign[P.crew.campaign] : undefined;
+  const live = P.crews[0]?.project;
   const remembered = lastProject();
   const pid: string | null = route.params.new ? null
     : route.params.pin === "1" && known(route.project) ? route.project
@@ -79,18 +79,21 @@ function Frame() {
   const projectState = useProjectState(project?.registered ? project.id : null);
   const projected = projectState.proposals;
 
+  // Every live run of the open project, newest first, each with its own crew (ADR-15 D5a, P-06).
+  const crews = useMemo(() => crewsOf(P.crews, project?.id), [P.crews, project?.id]);
   const current: Current = useMemo(() => {
     const campaigns = project ? P.campaigns.filter((c) => P.byCampaign[c.slug] === project.id)
       .sort((a, b) => ((b.updated ?? b.created ?? "") > (a.updated ?? a.created ?? "") ? 1 : -1)) : [];
-    const mine = P.crew && project && P.byCampaign[P.crew.campaign] === project.id ? P.crew : null;
+    const mine = crews[0] ?? null;
     const dgRun = mine?.runId ?? campaigns.map((c) => P.runIds[c.slug]).find(Boolean) ?? null;
     // A registered project's come from its own projection, picked before any inbox cut (#90 review). Otherwise, or until
     // that answers: by the T1 id for a project the core has registered (#77), and by its full root for any project.
     const proposals = !project ? [] : project.registered && projected ? projected
       : proposalsFor(P.inbox, project.registered ? project.id : null, project.root);
     return { project, campaigns, focus: mine?.campaign ?? campaigns[0]?.slug ?? null, runId: mine?.runId ?? null, dgRun, proposals };
-  }, [project, P.campaigns, P.byCampaign, P.crew, P.runIds, P.inbox, projected]);
-  const crew = current.runId ? P.crew : null;
+  }, [project, P.campaigns, P.byCampaign, crews, P.runIds, P.inbox, projected]);
+  // The crew of a worker link: the run in the link, else the open project's newest live run.
+  const crewOfRun = (runId: string) => crews.find((c) => c.runId === runId) ?? P.crews.find((c) => c.runId === runId) ?? null;
   const focusCampaign = current.campaigns.find((c) => c.slug === current.focus) ?? null;
 
   // Worker tabs: one per worker you opened in this project, newest last, at most four.
@@ -99,10 +102,10 @@ function Frame() {
   const { worker: wParam = "", id: wRun = "", slug: wSlug = "" } = route.params;
   useEffect(() => {
     if (route.screen !== "worker" || !wParam || !wRun) return;
-    const name = P.crew?.workers.find((w) => w.id === wParam)?.name ?? wParam;
+    const name = P.crews.find((c) => c.runId === wRun)?.workers.find((w) => w.id === wParam)?.name ?? wParam;
     setWorkerTabs((ts) => (ts.some((t) => t.worker === wParam && t.id === wRun) ? ts
       : [...ts, { slug: wSlug, id: wRun, worker: wParam, name }].slice(-MAX_WORKER_TABS)));
-  }, [route.screen, wParam, wRun, wSlug, P.crew]);
+  }, [route.screen, wParam, wRun, wSlug, P.crews]);
   const closeTab = (t: WorkerTab) => {
     setWorkerTabs((ts) => ts.filter((x) => x !== t));
     if (route.screen === "worker" && route.params.worker === t.worker && route.params.id === t.id) go("orch", {}, pid);
@@ -222,7 +225,10 @@ function Frame() {
     (first ?? m).focus();
   };
   const Screen = REGISTRY[route.screen];
-  const workerRow = route.screen === "worker" ? P.crew?.workers.find((w) => w.id === wParam) ?? null : null;
+  // The worker's own run decides its row: two live runs may each have a worker with the same id.
+  const workerCrew = route.screen === "worker" ? crewOfRun(wRun) ?? crews[0] ?? null : null;
+  const workerRow = workerCrew?.workers.find((w) => w.id === wParam) ?? null;
+  const inspectorCrew = workerCrew ?? crews[0] ?? null;
 
   return (
     <PreferencesProvider projectId={preferenceScope(project)}>
@@ -248,9 +254,9 @@ function Frame() {
             <Search />
           </header>
           {showColumn && project && (
-            <ProjectColumn project={project} campaigns={current.campaigns} crew={crew} route={route} liveCampaigns={P.liveCampaigns ?? null}
+            <ProjectColumn project={project} campaigns={current.campaigns} crews={crews} route={route} liveCampaigns={P.liveCampaigns ?? null}
               onOrch={() => go("orch", {}, pid)}
-              onWorker={(w) => crew && go("worker", { slug: crew.campaign, id: crew.runId, worker: w.id }, pid)}
+              onWorker={(w, c) => go("worker", { slug: c.campaign, id: c.runId, worker: w.id }, pid)}
               onSession={(s) => go("review", { slug: s }, pid)} />
           )}
           <div className="v-center">
@@ -267,7 +273,7 @@ function Frame() {
                 </ErrorBoundary>
               </main>
               {filesSide && <FilesSide project={project} />}
-              {showInspector && project && <Inspector project={project} focus={focusCampaign} crew={crew} worker={workerRow} />}
+              {showInspector && project && <Inspector project={project} focus={focusCampaign} crew={inspectorCrew} worker={workerRow} />}
             </div>
             {/* Where the side panel cannot show (Settings), a picked file is shown in the Files view instead. */}
             <QuickOpenHost project={canOpenFile ? project : null}

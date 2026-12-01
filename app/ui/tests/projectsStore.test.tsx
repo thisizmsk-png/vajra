@@ -12,7 +12,7 @@ afterEach(cleanup);
 let view: ProjectsView | null = null;
 function Probe() {
   view = useProjects();
-  return <p>{view.state}:{view.campaigns.map((c) => c.slug).join(",")}:{view.crew?.runId ?? "none"}</p>;
+  return <p>{view.state}:{view.campaigns.map((c) => c.slug).join(",")}:{view.crews.map((c) => c.runId).join("+") || "none"}</p>;
 }
 
 describe("ProjectsProvider", () => {
@@ -110,6 +110,29 @@ describe("ProjectsProvider", () => {
     render(<ProjectsProvider><Probe /></ProjectsProvider>);
     await waitFor(() => expect(view?.inbox.length).toBe(1));
     expect(view!.inboxCampaignCount).toBeNull();
+  });
+
+  // P-06 (ADR-15 D5a): the store followed only the first live run. Every live run now has its own crew, keyed by its
+  // project and run, and the 2 s poll refreshes all of them.
+  it("Given two live runs in one project, When the store loads, Then it keeps one crew per run, each with its own workers", async () => {
+    const node = (id: string) => ({ id: `agent:${id}`, kind: "agent", title: id, role: id, status: "in_progress", children: [] });
+    const f = fakeIpc({
+      list_campaigns: { campaigns: [{ slug: "deliver-a", goal: "g", status: "active" }, { slug: "deliver-b", goal: "g", status: "active" }] },
+      resume_targets: { targets: { "deliver-a": { cwd: "/src/api", run_id: "20261201-0900" }, "deliver-b": { cwd: "/src/api", run_id: "20261201-0901" } } },
+      active_runs: { count: 2, runs: [{ run_id: "20261201-0900", campaign: "deliver-a" }, { run_id: "20261201-0901", campaign: "deliver-b" }] },
+      inbox: { count: 0, items: [] },
+      crew: (a?: Record<string, unknown>) => ({ id: "root", kind: "lead", title: "lead", status: "in_progress", children: [node(a?.slug === "deliver-a" ? "alpha" : "beta")] }),
+    });
+    setTransport(f.transport);
+    render(<ProjectsProvider><Probe /></ProjectsProvider>);
+    expect(await screen.findByText("ok:deliver-a,deliver-b:20261201-0900+20261201-0901")).toBeTruthy();
+    const [a, b] = view!.crews;
+    expect(a.project).toBeTruthy();
+    expect(a.project).toBe(b.project);
+    expect(a.workers.map((w) => w.name)).toEqual(["alpha"]);
+    expect(b.workers.map((w) => w.name)).toEqual(["beta"]);
+    expect(f.calls.filter((c) => c.cmd === "crew").map((c) => c.args?.runId).sort()).toEqual(["20261201-0900", "20261201-0901"]);
+    expect(view!.summaries.get(a.project!)?.pips).toHaveLength(2);
   });
 
   it("Given more waiting than the core sends, When the inbox loads, Then inboxCount is the core total, not the cut list", async () => {

@@ -3240,7 +3240,7 @@ mod runlog_tests;
 pub mod worker_host;
 mod instance;
 mod arrivals;
-mod caps;
+pub(crate) mod caps;
 mod closeout;
 pub use closeout::WorktreeTerminals;
 pub use proposals::StartOptions;

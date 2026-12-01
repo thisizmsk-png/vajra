@@ -208,8 +208,8 @@ fn two_and_three_runs_in_one_project_start_and_run_at_once() {
     let before = lock(&app.control).nonce(PSIDS[0]).map(str::to_string);
     let _ = app.crew("c-old", "20261101-0000");
     assert_eq!(lock(&app.control).nonce(PSIDS[0]).map(str::to_string), before);
-    for i in 0..3 {
-        app.sup.kill(&format!("run-{}", PSIDS[i])).unwrap();
+    for sid in PSIDS {
+        app.sup.kill(&format!("run-{sid}")).unwrap();
     }
 }
 
@@ -282,8 +282,8 @@ fn runs_of_one_project_never_share_a_worktree_branch_log_or_lead_folder() {
     }
     let logs: Vec<PathBuf> = fs::read_dir(data.join("runlog")).unwrap().map(|e| e.unwrap().path()).collect();
     assert_eq!(logs.len(), 3, "one log folder per run: {logs:?}");
-    for i in 0..3 {
-        app.sup.kill(&format!("run-{}", PSIDS[i])).unwrap();
+    for sid in PSIDS {
+        app.sup.kill(&format!("run-{sid}")).unwrap();
     }
 }
 
@@ -5345,7 +5345,7 @@ fn oversized_or_non_regular_git_metadata_is_refused_not_read() {
 }
 
 /// #80 sweep: a first launch at a location outside any pinned tree reads its `.git` once; metadata that exists but cannot be
-/// read (oversized, a FIFO, a link) refuses, and is never read as "a separate project" that skips the one-run-per-project cap.
+/// read (oversized, a FIFO, a link) refuses, and is never read as "a separate project" (which would mis-key its runs, records and preferences).
 #[test]
 fn unreadable_git_metadata_at_a_first_launch_refuses_instead_of_keying_a_separate_project() {
     let big = " ".repeat(200 * 1024);
@@ -6018,12 +6018,13 @@ fn a_resumed_run_counts_its_original_max_in_flight() {
     let t = Tmp::new();
     let app = t.app();
     let r = repos(&t, &["one", "two"]);
-    app.launch_kind(SIDS[0], RUNS[0], "c0", &r[0], |_| Ok(vec!["true".into()]), false, true, Engine::Claude, 6).unwrap();
+    app.launch_kind(SIDS[0], RUNS[0], "c0", &r[0], |_| Ok(vec!["true".into()]), false, true, Engine::Claude, 16).unwrap();
     app.sup.wait(&format!("run-{}", SIDS[0]), Duration::from_secs(5)).unwrap();
     app.reap_runs();
-    assert_eq!(app.original_workers(SIDS[0], "c0"), 6);
-    app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 4).unwrap();
-    // 6 (the resumed run as started) + 4 is over the ceiling of 8; counted at the default 4 it would not be.
+    assert_eq!(app.original_workers(SIDS[0], "c0"), 16);
+    app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 12).unwrap();
+    // 16 (the resumed run as started) + 12 is over the ceiling of 24; counted at the default 4 (4 + 12) it would not be.
+    assert!(16 + 12 > caps::WORKER_CEILING && caps::DEFAULT_RUN_WORKERS + 12 <= caps::WORKER_CEILING);
     let held = app.resume_run(SIDS[0], "c0", r[0].to_str().unwrap(), None).unwrap_err();
     assert_eq!((code(&held), held["reason"].as_str()), ("run_held", Some("workers_full")), "{held}");
     // A run recorded before this record existed, or one the guarded record does not vouch for, counts at the default.
