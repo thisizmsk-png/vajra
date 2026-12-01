@@ -155,6 +155,28 @@ impl Allowlist {
         Ok(file)
     }
 
+    /// Open a Claude Code session transcript, more narrowly than `open_allowlisted` (bhishma on #300, L1): the last
+    /// component must not be a symlink (lstat, before any resolution), and both the resolved name and the path the
+    /// open descriptor really is must lie under `~/.claude/projects`, never the app data dir. A transcript is a file
+    /// an agent can replace; following a link there would let it point the tail at a nonce or token file.
+    pub fn open_transcript(&self, path: &Path) -> Result<File, Denied> {
+        let md = std::fs::symlink_metadata(path).map_err(Denied::Io)?;
+        if md.file_type().is_symlink() {
+            return Err(Denied::NotAllowed);
+        }
+        let real = self.resolve(path)?;
+        let projects = self.claude.join("projects");
+        if !real.starts_with(&projects) {
+            return Err(Denied::NotAllowed);
+        }
+        let file = self.open_resolved(&real)?;
+        let at = fd_path(&file).map_err(Denied::Io)?;
+        if !at.starts_with(&projects) {
+            return Err(Denied::NotAllowed);
+        }
+        Ok(file)
+    }
+
     /// `real` is canonical, so it can be matched against canonical roots.
     fn permits(&self, real: &Path) -> bool {
         if real.starts_with(&self.app_data) {

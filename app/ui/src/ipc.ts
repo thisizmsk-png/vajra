@@ -13,7 +13,7 @@ import { S } from "../strings";
 export type IpcError = { error: string; detail?: string; [k: string]: unknown };
 export const isIpcError = (e: unknown): e is IpcError => typeof e === "object" && e !== null && typeof (e as IpcError).error === "string";
 
-const PLAIN = new Set(["not_a_git_repo", "agents_off", "lead_guard_missing", "turns_full", "not_a_project", "project_archived", "project_missing", "run_held"]);
+const PLAIN = new Set(["not_a_git_repo", "agents_off", "lead_guard_missing", "turns_full", "not_a_project", "project_archived", "project_missing", "run_held", "relay_refused", "run_lead_steered"]);
 
 /** A short line safe to show: the code and detail from the core, or a plain fallback. Never a stack. */
 export function errorText(e: unknown): string {
@@ -154,6 +154,18 @@ export type WorktreeInfo = { worker: string; worktree: string; branch: string | 
 /** ADR-15 2: one Director-General per project; `generation` is its conversation number (1, then +1 per "New conversation"). */
 export type AskStarted = { ask_id: string; state: string; stream: string; lead_session_id: string; project_id: string; project_name?: string | null; generation: number; name: string };
 export type DirectorGeneralState = "idle" | "thinking" | "running";
+/** One Director-General message to a run's Run lead, as the core recorded it. `owner_turn` is the owner message that
+ *  covered it, `owner_confirmed` once the owner confirmed a held one, or null while it is held. */
+export type Relay = {
+  action_id: string;
+  run_id: string;
+  session_id: string;
+  text: string;
+  owner_turn: string | null;
+  state: "queued" | "awaiting_human_confirm" | "delivered" | "not_delivered" | "delivery_unknown" | "refused";
+  reason: string | null;
+  created: string;
+};
 export type LeadStatus = {
   available: boolean; read_only_reason?: string; busy: boolean; ask_id?: string; name: string;
   state?: DirectorGeneralState; reason?: string; project_id?: string; generation?: number; stream?: string;
@@ -403,6 +415,14 @@ export const api = {
   controlStop: (worker: string, reason?: string) => call<Json>("control_stop", { worker, reason: reason ?? null }),
   confirmStop: (actionId: string) => call<Json>("confirm_stop", { actionId }),
   cancelStop: (actionId: string) => call<Json>("cancel_stop", { actionId }),
+  /** The Director-General's messages to Run leads in a project, newest last (bhishma steer verdict M4). */
+  relays: (projectId: string) => call<{ relays: Relay[] }>("relays", { projectId, runId: null }),
+  /** The same, for one run: what its Run lead pane lists. */
+  runRelays: (runId: string) => call<{ relays: Relay[] }>("relays", { projectId: null, runId }),
+  /** Send a held Director-General message to its Run lead (M3: no owner message covered it). */
+  confirmRelay: (actionId: string) => call<Json>("confirm_relay", { actionId }),
+  /** Drop a held Director-General message: it reaches no one. */
+  cancelRelay: (actionId: string) => call<Json>("cancel_relay", { actionId }),
   resumeWorker: (worker: string) => call<Json>("resume_worker", { worker }),
   ledger: () => call<{ records: Json[] }>("ledger"),
   kbSearch: (query: string, k: number, repo: string) => call<{ hits: unknown; code: number | null }>("kb_search", { query, k, repo }),

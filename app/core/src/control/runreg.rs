@@ -272,6 +272,15 @@ impl Drop for CallSlot {
     }
 }
 
+/// Which sessions a Service-route peer may reach (`RunRegistry::service_scope`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServiceScope {
+    /// The app itself or a Director-General's tree: the request's own binding decides.
+    Any,
+    /// A classic run's harness tree: only this run, whatever the request declares.
+    Run(String),
+}
+
 /// The live runs the socket serves `vajra-run` calls for.
 pub struct RunRegistry {
     runs: Mutex<HashMap<String, Entry>>,
@@ -281,7 +290,9 @@ pub struct RunRegistry {
     /// The processes the app started to use the Service route: the Director-General's harness for each ask and a
     /// classic run's harness. Only they, their descendants and the app itself pass `service_allowed`; a worker the app
     /// spawns is never one, so neither it nor anything it starts can steer another session. Pruned as each one goes.
-    service_roots: Mutex<Vec<LeadProc>>,
+    /// A classic run's harness is bound to its own run id (bhishma on #300, L5): it and everything it starts are served
+    /// for that run only, whatever binding a request declares. The Director-General's roots are unbound (`None`).
+    service_roots: Mutex<Vec<(LeadProc, Option<String>)>>,
     /// The peer check; `procid::descends_from` outside tests.
     descends: Box<dyn Fn(u32, LeadProc) -> bool + Send + Sync>,
 }
@@ -306,16 +317,27 @@ impl RunRegistry {
     /// A pid whose stamp cannot be read (it is already gone) records nothing. The app itself and its ancestors are
     /// refused: they would admit everything.
     pub fn allow_service(&self, pid: u32) -> bool {
+        self.allow_service_bound(pid, None)
+    }
+
+    /// `allow_service` for a classic run's harness: it, and every process it starts (its `--mcp` server, a worker's
+    /// shell), is served for `run` only (bhishma on #300, L5). A run id the caller declares is never trusted over this.
+    pub fn allow_service_for_run(&self, pid: u32, run: &str) -> bool {
+        crate::ids::valid_run_id(run) && self.allow_service_bound(pid, Some(run.to_string()))
+    }
+
+    fn allow_service_bound(&self, pid: u32, run: Option<String>) -> bool {
         let me = std::process::id();
         let Some(stamp) = crate::procid::start_stamp(pid) else { return false };
         if pid == me || crate::procid::descends_from(me, pid, stamp) {
             return false;
         }
         let mut roots = crate::lock(&self.service_roots);
-        roots.retain(|r| crate::procid::same_process(r.pid, r.stamp));
+        roots.retain(|(r, _)| crate::procid::same_process(r.pid, r.stamp));
         let root = LeadProc { pid, stamp };
-        if !roots.contains(&root) {
-            roots.push(root);
+        // A pid is recorded once, with the first binding it was given: a later call cannot widen or move it.
+        if !roots.iter().any(|(r, _)| *r == root) {
+            roots.push((root, run));
         }
         true
     }
@@ -410,16 +432,30 @@ impl RunRegistry {
     /// the app's descendant is not enough: a worker the app spawns, and anything it starts, is refused. A descendant
     /// that outlived its root is reparented away from it, so it can never prove it, on any connection.
     pub fn service_allowed(&self, peer: Option<Peer>) -> bool {
-        let Some(p) = peer else { return false };
+        self.service_scope(peer).is_some()
+    }
+
+    /// `service_allowed`, and which sessions the peer may reach: `None` when it may not use the Service route at all.
+    /// A peer under a Director-General root (or the app itself) is `Any`: its request's binding decides. A peer only
+    /// under a classic run's root is `Run`: that run alone (L5). Under roots of two different runs it is refused.
+    pub fn service_scope(&self, peer: Option<Peer>) -> Option<ServiceScope> {
+        let p = peer?;
         if !crate::procid::same_process(p.pid, p.stamp) || self.in_lead_tree(peer) {
-            return false;
+            return None;
         }
         let me = std::process::id();
         if p.pid == me {
-            return crate::procid::start_stamp(me) == Some(p.stamp);
+            return (crate::procid::start_stamp(me) == Some(p.stamp)).then_some(ServiceScope::Any);
         }
-        let roots: Vec<LeadProc> = crate::lock(&self.service_roots).clone();
-        roots.into_iter().any(|r| crate::procid::descends_from(p.pid, r.pid, r.stamp))
+        let roots: Vec<(LeadProc, Option<String>)> = crate::lock(&self.service_roots).clone();
+        let mine: Vec<Option<String>> =
+            roots.into_iter().filter(|(r, _)| crate::procid::descends_from(p.pid, r.pid, r.stamp)).map(|(_, run)| run).collect();
+        if mine.iter().any(Option::is_none) {
+            return Some(ServiceScope::Any);
+        }
+        let mut runs = mine.into_iter().flatten();
+        let first = runs.next()?;
+        runs.all(|r| r == first).then_some(ServiceScope::Run(first))
     }
 
     /// Resume: only the new token's hash is kept.

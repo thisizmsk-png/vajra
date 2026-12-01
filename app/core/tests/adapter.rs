@@ -54,7 +54,10 @@ fn resume_argv_takes_only_a_uuid() {
     // /vajra-deliver with the rotated nonce (not a bare "/vajra continue").
     let c = adapter_for(Engine::Claude).resume_argv(UUID, "20261105-1230", "deliver-20261105-1230", NONCE).unwrap();
     assert_eq!(&c[..3], ["claude", "--resume", UUID]);
-    assert!(c[3].starts_with("/vajra-deliver ") && c[3].contains(NONCE), "{c:?}");
+    // The Run lead framing (bhishma steer verdict M7) comes before the slash command, which stays last.
+    assert_eq!(c[3], "--append-system-prompt");
+    let last = c.last().unwrap();
+    assert!(last.starts_with("/vajra-deliver ") && last.contains(NONCE), "{c:?}");
     for bad in ["", "--last", "../x", "1b4e28ba-2fa1-41d2-883f-0016d3cca42Z", "1b4e28ba2fa141d2883f0016d3cca427"] {
         assert!(adapter_for(Engine::Claude).resume_argv(bad, "20261105-1230", "c", NONCE).is_err(), "{bad}");
     }

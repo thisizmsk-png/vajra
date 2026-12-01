@@ -49,6 +49,8 @@
 .v-props { display: flex; flex-direction: column; gap: var(--space-md); }
 .v-props__lede { margin: 0; color: var(--c-text-muted); font: 400 var(--text-sm)/16px var(--font-ui); }
 .v-prop { border: 1px solid var(--c-border-strong); border-radius: var(--radius-lg); background: var(--c-panel); box-shadow: inset 2px 0 0 var(--c-warning), 0 1px 2px var(--c-shadow-soft); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+/* A Director-General message to a Run lead that needs nothing from you: no warning edge. */
+.v-prop--quiet { box-shadow: 0 1px 2px var(--c-shadow-soft); }
 .v-prop__head { display: flex; align-items: center; gap: var(--space-sm); }
 .v-prop__t { margin: 0; font: 600 var(--text-lg)/20px var(--font-ui); color: var(--c-text); }
 .v-prop__label { margin: 4px 0 0; color: var(--c-text-muted); font: 500 12px/16px var(--font-ui); }
