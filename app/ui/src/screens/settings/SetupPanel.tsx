@@ -192,11 +192,13 @@ export function OneClick({ row, reload, opened, guided = false, label, why }: { 
       </dl>
   );
   const noteLines = p.notes.map((n) => notes[n] && <Text key={n} variant="body-sm" muted>{notes[n]}</Text>);
+  const keptSkills = s.at === "done" && s.report.kept_skills.map((name) => <Text key={name} variant="body-sm">{C.engineKeptSkill(name)}</Text>);
   const progress = (
     <>
       {s.at === "running" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.running}</Text></p>}
       {s.at === "done" && <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[s.report.outcome] ?? C.outcome.broken}</Text></p>}
       {s.at === "done" && s.report.backup && <Text variant="body-sm" muted>{C.engineBackup(s.report.backup)}</Text>}
+      {keptSkills}
     </>
   );
   if (guided) {
@@ -245,6 +247,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why }: { 
       {s.at === "done" && <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[s.report.outcome] ?? C.outcome.broken}</Text></p>}
       {s.at === "done" && eng && s.report.outcome === "installed" && <Text variant="body-sm" muted>{C.engineRestart}</Text>}
       {s.at === "done" && s.report.backup && <Text variant="body-sm" muted>{C.engineBackup(s.report.backup)}</Text>}
+      {keptSkills}
     </section>
   );
 }

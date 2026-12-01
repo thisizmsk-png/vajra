@@ -378,6 +378,8 @@ pub struct Done {
     pub report: Report,
     /// A previous copy kept because it had been changed (C5).
     pub backup: Option<String>,
+    /// Changed or replaced skills left in place as user-owned folders during recovery or rollback.
+    pub kept_skills: Vec<String>,
     pub case: &'static str,
 }
 
@@ -388,9 +390,14 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         Pin::Engine { case, .. } => *case,
         _ => "fresh",
     };
+    // Every exit reports folders retained by recovery, even when a later installer attempt fails.
+    let kept_skills = std::cell::RefCell::new(Vec::<String>::new());
     let done = |report: Report, backup: Option<String>| {
         audit(ctx, prep, case, &report);
-        Done { report, backup, case }
+        let mut kept_skills = kept_skills.borrow().clone();
+        kept_skills.sort();
+        kept_skills.dedup();
+        Done { report, backup, case, kept_skills }
     };
     let fail = |reason: &'static str| done(Report::new(Outcome::Failed, Some(reason), None), None);
     let Ok(place) = Place::open(m.home, m.data, m.uid) else { return fail("not_writable") };
@@ -411,7 +418,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         let back = place.workflows_dir(m.uid).is_ok_and(|wf| workflows::restore(&wf, &workflows::Snapshot(b.workflows.clone())).is_ok());
         let sig_back = restore_sig(m.home, &SigState { sig: b.sig.clone(), flag: b.flag });
         // The agents and skills that install was adding go too (only ones that are still what it wrote).
-        let extras_back = extras::remove(&place.claude, &place.skills, &place.work, m.uid, &b.added);
+        let extras_back = extras::remove(&place.claude, &place.skills, &place.work, m.uid, &b.added, &mut kept_skills.borrow_mut());
         if !(back && sig_back && extras_back) {
             let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, "rollback_failed");
             return done(Report::new(Outcome::Broken, Some("rollback_failed"), None), None);
@@ -477,7 +484,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
     let journal = match place.save_before(&journal, place::Before { workflows: snap.0.clone(), sig: sig.sig.clone(), flag: sig.flag, added: added.clone() }) {
         Ok(j) => j,
         Err(_) => {
-            let _ = extras::remove(&place.claude, &place.skills, &place.work, m.uid, &added);
+            let _ = extras::remove(&place.claude, &place.skills, &place.work, m.uid, &added, &mut kept_skills.borrow_mut());
             if place.roll_back(&journal).is_err() {
                 let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, "rollback_failed");
                 return done(Report::new(Outcome::Broken, Some("rollback_failed"), None), None);
@@ -503,7 +510,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         // Everything outside the folder goes back first; the journal is cleared only by the folder rollback, after it,
         // and only once the workflows and signature were confirmed (Codex P1 on #213). Otherwise the journal stays,
         // runs stay off and the next consented run restores them again from it.
-        let outside = workflows::restore(&wf, &snap).is_ok() & restore_sig(m.home, &sig) & extras::remove(&place.claude, &place.skills, &place.work, m.uid, &added);
+        let outside = workflows::restore(&wf, &snap).is_ok() & restore_sig(m.home, &sig) & extras::remove(&place.claude, &place.skills, &place.work, m.uid, &added, &mut kept_skills.borrow_mut());
         let ok = outside && place.roll_back(&journal).is_ok();
         if let Some(k) = key {
             let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, k);

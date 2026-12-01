@@ -251,42 +251,51 @@ fn a_successful_crash_retry_restores_all_consented_extras() {
 }
 
 #[test]
-fn crash_recovery_preserves_changed_skill_trees_and_reports_failure() {
-    for change in ["edit", "add", "remove", "link", "empty-dir"] {
-        let w = World::new(&format!("crash-changed-{change}"), GOOD);
-        let p = w.plan();
-        let place = w.place();
-        let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
-        let j = place.swap_in(&staged, &p.found).unwrap();
-        let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
-        place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added: added.clone() }).unwrap();
-        super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
-        let root = w.skills().join("spec");
-        match change {
-            "edit" => std::fs::write(root.join("SKILL.md"), "my edits").unwrap(),
-            "add" => std::fs::write(root.join("notes.md"), "my notes").unwrap(),
-            "remove" => std::fs::remove_file(root.join("SKILL.md")).unwrap(),
-            "link" => {
-                std::fs::remove_file(root.join("SKILL.md")).unwrap();
-                std::fs::write(w.root.join("outside"), "outside").unwrap();
-                std::os::unix::fs::symlink(w.root.join("outside"), root.join("SKILL.md")).unwrap();
+fn crash_recovery_preserves_changed_skill_trees_and_finishes() {
+    for (installer, outcome) in [(GOOD, Outcome::Installed), (FAILS, Outcome::RolledBack)] {
+        for change in ["edit", "add", "remove", "link", "empty-dir", "pycache"] {
+            let w = World::new(&format!("crash-changed-{change}-{outcome:?}"), installer);
+            let p = w.plan();
+            let place = w.place();
+            let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+            let j = place.swap_in(&staged, &p.found).unwrap();
+            let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+            place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added: added.clone() }).unwrap();
+            super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+            let root = w.skills().join("spec");
+            match change {
+                "edit" => std::fs::write(root.join("SKILL.md"), "my edits").unwrap(),
+                "add" => std::fs::write(root.join("notes.md"), "my notes").unwrap(),
+                "remove" => std::fs::remove_file(root.join("SKILL.md")).unwrap(),
+                "link" => {
+                    std::fs::remove_file(root.join("SKILL.md")).unwrap();
+                    std::fs::write(w.root.join("outside"), "outside").unwrap();
+                    std::os::unix::fs::symlink(w.root.join("outside"), root.join("SKILL.md")).unwrap();
+                }
+                "empty-dir" => std::fs::create_dir(root.join("notes")).unwrap(),
+                "pycache" => {
+                    std::fs::create_dir(root.join("__pycache__")).unwrap();
+                    std::fs::write(root.join("__pycache__/cached.pyc"), b"user cache").unwrap();
+                }
+                _ => unreachable!(),
             }
-            "empty-dir" => std::fs::create_dir(root.join("notes")).unwrap(),
-            _ => unreachable!(),
-        }
-        let retry = w.plan();
-        assert!(!adds(&retry).1.contains(&"spec".to_string()), "a changed skill is not a recovery-owned addition");
-        let d = w.run(&retry);
-        assert_eq!((d.report.outcome, d.report.reason), (Outcome::Broken, Some("rollback_failed")), "{change}: {:?}", d.report);
-        assert!(place.journal().is_some(), "keep recovery evidence");
-        assert!(root.is_dir(), "{change}: preserve the changed directory");
-        match change {
-            "edit" => assert_eq!(std::fs::read(root.join("SKILL.md")).unwrap(), b"my edits"),
-            "add" => assert_eq!(std::fs::read(root.join("notes.md")).unwrap(), b"my notes"),
-            "remove" => assert!(!root.join("SKILL.md").exists()),
-            "link" => assert!(root.join("SKILL.md").is_symlink()),
-            "empty-dir" => assert!(root.join("notes").is_dir()),
-            _ => unreachable!(),
+            let retry = w.plan();
+            assert!(!adds(&retry).1.contains(&"spec".to_string()), "a changed skill is not a recovery-owned addition");
+            let d = w.run(&retry);
+            assert_eq!(d.report.outcome, outcome, "{change}: {:?}", d.report);
+            assert!(place.journal().is_none(), "completed recovery clears the journal");
+            assert_eq!(d.kept_skills, ["spec"], "the result names the user-owned folder");
+            assert_eq!(w.run(&w.plan()).report.outcome, outcome, "a later install is not blocked");
+            assert!(root.is_dir(), "{change}: preserve the changed directory");
+            match change {
+                "edit" => assert_eq!(std::fs::read(root.join("SKILL.md")).unwrap(), b"my edits"),
+                "add" => assert_eq!(std::fs::read(root.join("notes.md")).unwrap(), b"my notes"),
+                "remove" => assert!(!root.join("SKILL.md").exists()),
+                "link" => assert!(root.join("SKILL.md").is_symlink()),
+                "empty-dir" => assert!(root.join("notes").is_dir()),
+                "pycache" => assert_eq!(std::fs::read(root.join("__pycache__/cached.pyc")).unwrap(), b"user cache"),
+                _ => unreachable!(),
+            }
         }
     }
 }
@@ -303,7 +312,9 @@ fn a_legacy_journal_cannot_authorise_removing_a_placed_skill_without_content_evi
         skill.as_object_mut().unwrap().remove("contents");
     }
     let legacy: Added = serde_json::from_value(json).unwrap();
-    assert!(!remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy));
+    let mut kept = Vec::new();
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy, &mut kept));
+    assert_eq!(kept, ["spec", "testing"]);
     assert_eq!(std::fs::read(w.skills().join("spec/SKILL.md")).unwrap(), b"# spec");
     assert_eq!(std::fs::read(w.skills().join("testing/SKILL.md")).unwrap(), b"# testing");
 }
@@ -338,7 +349,7 @@ fn an_identical_agent_appearing_after_staging_is_never_owned_by_rollback() {
     std::fs::create_dir_all(w.agents()).unwrap();
     std::fs::write(w.agents().join("arjuna.md"), b"# arjuna").unwrap();
     super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
-    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added));
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut Vec::new()));
     assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna");
     assert!(place.strays().is_empty(), "unused staged agents are discarded");
 }
@@ -355,9 +366,25 @@ fn a_hash_only_legacy_agent_journal_cannot_authorise_unlinking_an_identical_file
         json["agents"][name] = sha256_hex(bytes).into();
     }
     let legacy: Added = serde_json::from_value(json).unwrap();
-    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy));
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy, &mut Vec::new()));
     assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna");
     assert_eq!(std::fs::read(w.agents().join("bhima.md")).unwrap(), b"# bhima");
+}
+
+#[test]
+fn an_unchanged_skill_that_cannot_be_removed_still_reports_failed_rollback() {
+    let w = World::new("unchanged-removal-failed", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    private(&w.skills(), 0o555);
+    let mut kept = Vec::new();
+    let complete = remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut kept);
+    private(&w.skills(), 0o755);
+    assert!(!complete, "an unchanged tree's failed removal is a rollback failure");
+    assert!(kept.is_empty(), "not a changed user-owned folder");
+    assert!(w.skills().join("spec/SKILL.md").is_file());
 }
 
 /// A crash between staging and placing leaves the staged skills in the work area: recovery removes them too.
@@ -392,7 +419,7 @@ fn removal_leaves_anything_that_changed_since_it_was_placed() {
     std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
     std::fs::create_dir_all(w.skills().join("spec")).unwrap();
     std::fs::write(w.skills().join("spec/SKILL.md"), "replaced since").unwrap();
-    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added));
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut Vec::new()));
     assert_eq!(names(&w.agents()), ["arjuna.md"]);
     assert_eq!(std::fs::read_to_string(w.agents().join("arjuna.md")).unwrap(), "edited since");
     assert_eq!(names(&w.skills()), ["spec"]);

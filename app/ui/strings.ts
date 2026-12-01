@@ -1309,6 +1309,7 @@ export const S = {
     engineDiffers: (n: number) => (n === 0 ? "None. Every file matches the bundle." : n === 1 ? "1 file" : `${n} files`),
     engineRestart: "Restart any Claude Code session running in a terminal so it picks up the new engine.",
     engineBackup: (name: string) => `Your edited copy was kept in ~/.claude/.vajra-install/${name}.`,
+    engineKeptSkill: (name: string) => `Kept your changed skill folder as yours: ~/.claude/skills/${name}. Future engine installs will leave it alone.`,
     engineNote: {
       no_hooks: "Vajra's guard is not active in Claude Code. Run install.sh in a terminal to turn it on.",
       copies_workflows: "Copies the Vajra workflows into ~/.claude/workflows.",

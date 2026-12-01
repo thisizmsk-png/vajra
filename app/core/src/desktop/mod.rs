@@ -1353,7 +1353,7 @@ impl App {
             })
             .and_then(|r| r)
             .map_err(|c| fail(c, "setup refused"))?;
-        Ok(serde_json::json!({ "stream": run::stream(flow::ID), "report": done.report, "case": done.case, "backup": done.backup }))
+        Ok(serde_json::json!({ "stream": run::stream(flow::ID), "report": done.report, "case": done.case, "backup": done.backup, "kept_skills": done.kept_skills }))
     }
 
     /// `setup_plan` (`vajra.setup_plan/1`): the one-click plan for catalog harness `id` (ADR-17 rule 3: the exact

@@ -388,9 +388,9 @@ pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) ->
 
 /// Take away what `added` names, wherever the install got to: an agent only while it is a single regular file with
 /// the bytes that were written, a placed skill only while its identity and every name and byte match staging.
-/// Anything else is someone else's by now and stays. False reports a changed placed tree or a failed removal; the
-/// caller keeps the journal and reports Broken instead of silently treating an incomplete recovery as success.
-pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) -> bool {
+/// Anything else is someone else's by now and stays, with kept skill names returned for the install result. A changed
+/// tree is a completed recovery step; false is reserved for cleanup that could not be completed.
+pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added, kept_skills: &mut Vec<String>) -> bool {
     let mut ok = true;
     if !added.agents.is_empty() {
         if let Ok(AgentsDir::Ours(dir)) = agents_dir(claude, uid) {
@@ -412,13 +412,14 @@ pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) -
         match skills.stat_at(&k.name) {
             Ok(Some(st)) if (st.dev, st.ino) == (k.dev, k.ino) => {
                 if !skill_unchanged(skills, &k.name, k) {
-                    ok = false;
+                    kept_skills.push(k.name.clone());
                     continue;
                 }
                 let gone = format!("rolled-back-{}", random_hex());
                 ok &= skills.rename(&k.name, work, &gone, Rename::Exclusive).is_ok() && work.remove_tree(&gone).is_ok();
             }
-            Ok(_) => {}
+            Ok(Some(_)) => kept_skills.push(k.name.clone()),
+            Ok(None) => {}
             Err(_) => ok = false,
         }
     }

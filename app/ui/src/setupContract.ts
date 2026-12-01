@@ -174,7 +174,7 @@ export function parseSetupPlan(v: unknown): ParseResult<PlanAnswer> {
 
 export type RunOutcome = "installed" | "failed" | "rolled_back" | "broken";
 const OUTCOMES: readonly RunOutcome[] = ["installed", "failed", "rolled_back", "broken"];
-export interface RunReport { outcome: RunOutcome; reason: string | null; exit: number | null; version: string | null; /** Engine only: the folder an edited copy was kept in. */ backup: string | null }
+export interface RunReport { outcome: RunOutcome; reason: string | null; exit: number | null; version: string | null; /** Engine only: the folder an edited copy was kept in. */ backup: string | null; /** Engine only: skill folders preserved as user-owned during recovery. */ kept_skills: string[] }
 
 /** `setup_run`: an unknown outcome reads as broken, never as installed. */
 export function parseSetupRun(v: unknown): RunReport | null {
@@ -186,5 +186,7 @@ export function parseSetupRun(v: unknown): RunReport | null {
   const outcome = OUTCOMES.includes(r.outcome as RunOutcome) ? (r.outcome as RunOutcome) : "broken";
   // A backup is one plain folder name under the work area, nothing else.
   const backup = typeof v.backup === "string" && /^backup-[A-Za-z0-9._-]{1,80}$/.test(v.backup) ? v.backup : null;
-  return { outcome, reason, exit: typeof r.exit === "number" ? r.exit : null, version, backup };
+  const kept = v.kept_skills === undefined ? [] : texts(v.kept_skills, 256, 128);
+  if (!kept || kept.some((name) => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name))) return null;
+  return { outcome, reason, exit: typeof r.exit === "number" ? r.exit : null, version, backup, kept_skills: [...new Set(kept)] };
 }
