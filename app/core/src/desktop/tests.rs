@@ -3985,15 +3985,55 @@ fn a_launched_run_belongs_to_its_projects_director_general() {
 fn terminal_roots_are_the_run_dirs_of_runs_this_app_started_not_the_worker_writable_index() {
     let t = Tmp::new();
     let app = t.app();
-    assert!(app.terminal_roots().is_empty());
+    // The fixture's own project (`repo`) is the one registered root; no run has started.
+    let project = app.terminal_roots();
+    assert_eq!(project.len(), 1, "{project:?}");
     let (a, b) = (t.home().join("repo-a"), t.home().join("repo-b"));
     for (k, cwd) in [("s1", &a), ("s2", &a), ("s3", &b)] {
         lock(&app.runs).insert(k.into(), Run { session_id: k.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: cwd.clone(), nonces: Redactor::default() });
     }
-    assert_eq!(app.terminal_roots(), vec![a.clone(), b]);
+    let mut want = vec![a.clone(), b];
+    want.extend(project);
+    want.sort();
+    assert_eq!(app.terminal_roots(), want);
     // A line a worker appends to runs.jsonl names a dir; it grants nothing.
     fs::write(t.0.join("data/runs.jsonl"), format!("{{\"campaign\":\"c\",\"session_id\":\"x\",\"run_id\":\"20261105-1231\",\"cwd\":\"{}\"}}\n", t.home().join("elsewhere").display())).unwrap();
     assert!(!app.terminal_roots().iter().any(|r| r.ends_with("elsewhere")));
+}
+
+/// N-03 / V162-3: a registered project opens a terminal before any run started in it. The roots come from the app's
+/// project store; a folder that is no project, an archived project, a sibling that shares a prefix, and a root a
+/// worker names in the run index stay refused. A worker worktree below a registered root is allowed, as for a run root.
+#[test]
+fn a_registered_project_opens_a_terminal_with_no_run_and_nothing_else_does() {
+    use crate::terminal::policy::place;
+    let t = Tmp::new();
+    let app = t.app();
+    let data = t.0.join("data");
+    let repo = t.0.join("repo-p");
+    let pid = test_project(&data, &t.home(), &repo);
+    assert!(lock(&app.runs).is_empty(), "no run has started");
+    let roots = app.terminal_roots();
+    assert_eq!(roots.len(), 2, "the fixture's project and this one: {roots:?}");
+    assert!(place(&repo, &roots).is_ok(), "the project's own folder opens");
+    let wt = repo.join(".claude/worktrees/w1");
+    fs::create_dir_all(&wt).unwrap();
+    assert!(place(&wt, &roots).is_ok(), "a recorded worker worktree of the project opens");
+    // Deeper folders, siblings with a shared prefix and unrelated folders do not.
+    let deep = repo.join("src");
+    let sibling = t.0.join("repo-p-evil");
+    let other = t.0.join("other");
+    for d in [&deep, &sibling, &other] {
+        fs::create_dir_all(d).unwrap();
+        assert!(place(d, &roots).is_err(), "{} must stay refused", d.display());
+    }
+    // A worker-written index line grants nothing.
+    fs::write(data.join("runs.jsonl"), format!("{{\"campaign\":\"c\",\"session_id\":\"x\",\"run_id\":\"20261105-1231\",\"cwd\":\"{}\"}}\n", other.display())).unwrap();
+    assert!(place(&other, &app.terminal_roots()).is_err());
+    // Putting the project away takes its root away.
+    app.projects.archive(&pid, None).unwrap();
+    assert_eq!(app.terminal_roots().len(), 1);
+    assert!(place(&repo, &app.terminal_roots()).is_err());
 }
 
 /// FG-02c (decision Q1, 3.1 test 3 and 3.4 test 18): a run starts only in a project's folder. Elsewhere it is refused

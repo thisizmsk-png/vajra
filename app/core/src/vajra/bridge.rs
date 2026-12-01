@@ -33,6 +33,16 @@ pub enum Request {
     /// archived bundle, `--archived <slug> --head <40-hex>` with no repo.
     CheckEvidence { path: PathBuf, head: Option<String>, archived: Option<String>, repo: Option<PathBuf> },
     KbSearch { query: String, k: u32, repo: PathBuf },
+    /// J7 Memory inbox: `vajra_kb.py pending [--all] --json`, run in `repo` (read-only). Without `all`, only the store of
+    /// `repo` itself (the one `forget` acts on there); with it, every store's pending records.
+    KbPending { repo: PathBuf, all: bool },
+    /// J7 Memory inbox: `atman.sh review` (read-only; prints Atman's pending route, skill and agent proposals).
+    AtmanReview,
+    /// J7 Rules: `vajra_kb.py export`, run in `cwd` (read-only; every record of `cwd`'s store, with its status). The
+    /// global store is read from `/`, outside any repository, as the engine itself picks it.
+    KbExport { cwd: PathBuf },
+    /// J7 Rules: `vajra_kb.py show --json <id>`, run in `repo` (read-only; carries the `stale` flag, AC-7.2.3).
+    KbShow { id: String, repo: PathBuf },
     Doctor,
     /// `args` starts with a read-only subcommand.
     Git { cwd: PathBuf, args: Vec<String> },
@@ -279,6 +289,33 @@ impl Bridge {
                         "--".into(),
                         query.clone(),
                     ],
+                    Some(repo.clone()),
+                )
+            }
+            Request::KbPending { repo, all } => {
+                let mut argv = vec!["-I".into(), script("vajra_kb.py").to_string_lossy().into_owned(), "pending".into()];
+                if *all {
+                    argv.push("--all".into());
+                }
+                argv.push("--json".into());
+                (self.python.clone(), argv, Some(repo.clone()))
+            }
+            Request::AtmanReview => (script("atman.sh"), vec!["review".into()], None),
+            Request::KbExport { cwd } => {
+                if !cwd.is_absolute() {
+                    return Err(BridgeError::Invalid("export runs in an absolute folder".into()));
+                }
+                (self.python.clone(), vec!["-I".into(), script("vajra_kb.py").to_string_lossy().into_owned(), "export".into()], Some(cwd.clone()))
+            }
+            Request::KbShow { id, repo } => {
+                // Only a record id (`kb-` and 6 lower hex) ever reaches the script's argv.
+                let ok = id.len() == 9 && id.starts_with("kb-") && id[3..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+                if !ok {
+                    return Err(BridgeError::Invalid(format!("not a kb record id: {id:?}")));
+                }
+                (
+                    self.python.clone(),
+                    vec!["-I".into(), script("vajra_kb.py").to_string_lossy().into_owned(), "show".into(), "--json".into(), id.clone()],
                     Some(repo.clone()),
                 )
             }

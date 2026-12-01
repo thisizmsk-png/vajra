@@ -8,7 +8,8 @@
 //! data with `tail` / `read_spill`.
 //!
 //! ADR-9: closing the window hides it; runs keep going in this process.
-//! The menu bar item and the Cmd-Q prompt are M4.
+//! A menu bar item shows the live run count (POS-2.1), and a quit with runs live asks first (POS-2.1a); the decisions
+//! and the words are in `quit_gate`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -602,6 +603,25 @@ fn setup_run(app: State<'_, App>, id: String, token: String) -> Res {
     app.setup_run(&id, &token)
 }
 
+/// AC-3.4.10: the exact change that turns on Claude Code's OS sandbox with the engine's policy, as a list of changes.
+/// Read only. Main window only: the app manifest guards it and only the main window's capability allows it.
+#[tauri::command(async)]
+fn sandbox_plan(app: State<'_, App>) -> Res {
+    app.sandbox_plan()
+}
+
+/// The user's Apply click on the sandbox plan whose hash is `hash`: a single-use consent token. Main window only.
+#[tauri::command(async)]
+fn sandbox_consent(app: State<'_, App>, hash: String) -> Res {
+    app.sandbox_consent(&hash)
+}
+
+/// Apply the consented sandbox change: backup, atomic merge, doctor, rollback on failure. Main window only.
+#[tauri::command(async)]
+fn sandbox_apply(app: State<'_, App>, token: String) -> Res {
+    app.sandbox_apply(&token)
+}
+
 /// A CLI's own sign-in in a user terminal tab. The UI names a catalog harness id, never a program; the core builds the
 /// argv from the compiled catalog and the binary detection found.
 #[tauri::command(async)]
@@ -775,6 +795,25 @@ fn ledger(app: State<'_, App>) -> Res {
 #[tauri::command(async)]
 fn kb_search(app: State<'_, App>, query: String, k: u32, repo: String) -> Res {
     app.kb_search(&query, k, &repo)
+}
+
+/// J7 Memory inbox (AC-7.1.1): read-only. There is no approval command: approving, rejecting and forgetting happen in
+/// the owner's own terminal through the engine's human gate (AC-7.1.7).
+#[tauri::command(async)]
+fn memory_inbox(app: State<'_, App>, repo: String) -> Res {
+    app.memory_inbox(&repo)
+}
+
+/// J7 Rules (AC-7.2.1): read-only; Retire and Supersede happen in the owner's own terminal (AC-7.2.2).
+#[tauri::command(async)]
+fn memory_rules(app: State<'_, App>, repo: String) -> Res {
+    app.memory_rules(&repo)
+}
+
+/// J7 Rules (AC-7.2.3): the read-only stale flag of the visible rules.
+#[tauri::command(async)]
+fn memory_rules_stale(app: State<'_, App>, repo: String, ids: Vec<String>) -> Res {
+    app.memory_rules_stale(&repo, &ids)
 }
 
 #[tauri::command(async)]
@@ -959,7 +998,12 @@ fn main() {
             // shortly after launch without opening the Providers page (a slow Keychain delays nothing else).
             let discover = handle.clone();
             std::thread::spawn(move || discover.state::<App>().discover_usage_accounts());
+            // The menu bar item (POS-2.1). Without it the app still works; the window and the Dock icon stay.
+            if let Err(e) = build_tray(&handle) {
+                eprintln!("vajra-desktop: menu bar item: {e}");
+            }
             std::thread::spawn(move || {
+                let mut shown: Option<vajra_desktop::quit_gate::TrayModel> = None;
                 #[cfg(target_os = "macos")]
                 let mut nap = vajra_desktop::nap::NapGuard::new(vajra_desktop::nap::macos::ProcessInfo);
                 // Nothing runs at rest: with no live run (and past `AFTER_RUN`), the loop waits on the bus. A line, the
@@ -1000,6 +1044,7 @@ fn main() {
                         }
                         nap.update(app.active_run_count());
                     }
+                    refresh_tray(&handle, &mut shown);
                 }
             });
             Ok(())
@@ -1028,6 +1073,9 @@ fn main() {
             setup_plan,
             setup_consent,
             setup_run,
+            sandbox_plan,
+            sandbox_consent,
+            sandbox_apply,
             provider_key_saved,
             provider_key_save,
             provider_key_replace,
@@ -1063,6 +1111,9 @@ fn main() {
             resume_worker,
             ledger,
             kb_search,
+            memory_inbox,
+            memory_rules,
+            memory_rules_stale,
             take_over,
             active_runs,
             run_failures,
@@ -1151,6 +1202,15 @@ fn main() {
                 let _ = w.set_focus();
             }
         }
+        // Cmd-Q, the Dock menu's Quit and the menu bar's Quit come here with no exit code. With runs live the exit is held
+        // and the person is asked; an exit the app asked for itself (code set) is never held.
+        RunEvent::ExitRequested { code, api, .. } => {
+            let n = handle.state::<App>().active_run_count();
+            if let vajra_desktop::quit_gate::ExitGate::Ask(n) = vajra_desktop::quit_gate::gate(code, n) {
+                api.prevent_exit();
+                ask_to_quit(handle, n);
+            }
+        }
         RunEvent::Exit => {
             // The Director-General's asks, then every core run's lead, then core tickets (with their descendants), then
             // every session: `App::quit`.
@@ -1174,6 +1234,144 @@ fn app_origin(url: &tauri::Url, dev: Option<&tauri::Url>) -> bool {
         "http" | "https" => dev.is_some_and(|d| d.origin() == url.origin()),
         _ => false,
     }
+}
+
+/// Show the window again (the menu bar's Open Vajra, a click on a run).
+fn show_main(handle: &tauri::AppHandle) {
+    if let Some(w) = handle.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// Set while the question is on screen, so a second Cmd-Q does not stack a second one.
+static ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// "Quit and stop N runs?" with Keep running as the default button (POS-2.1a). The dialog does not block the event loop.
+/// Only the Stop button leads to an exit; closing the dialog any other way keeps the runs.
+fn ask_to_quit(handle: &tauri::AppHandle, n: usize) {
+    use std::sync::atomic::Ordering;
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    use vajra_desktop::quit_gate as q;
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // The question is about what is running, so show what is running behind it.
+    show_main(handle);
+    let h = handle.clone();
+    handle
+        .dialog()
+        .message(q::QUIT_BODY)
+        .title(q::quit_title(n))
+        .kind(MessageDialogKind::Warning)
+        // The first button is the default one: Return keeps the runs. The plugin turns every dismissal (Escape, the close
+        // control, a backend's fallback) into the label of the LAST slot, so the last slot is a harmless Cancel and Stop
+        // sits in the middle one, which a dismissal can never reach.
+        .buttons(MessageDialogButtons::YesNoCancelCustom(q::KEEP_RUNNING.into(), q::STOP_AND_QUIT.into(), q::CANCEL.into()))
+        .show_with_result(move |result| {
+            ASKING.store(false, Ordering::SeqCst);
+            // Only the Stop button's own label ends the runs. Cancel, Yes, No, Ok, an Escape or a closed dialog keep them.
+            let custom = match &result {
+                tauri_plugin_dialog::MessageDialogResult::Custom(s) => Some(s.as_str()),
+                _ => None,
+            };
+            if q::stop_chosen(custom) {
+                h.exit(0);
+            }
+        });
+}
+
+/// Quit from the menu bar: the same question as Cmd-Q when runs are live.
+fn quit_from_tray(handle: &tauri::AppHandle) {
+    match vajra_desktop::quit_gate::gate(None, handle.state::<App>().active_run_count()) {
+        vajra_desktop::quit_gate::ExitGate::Allow => handle.exit(0),
+        vajra_desktop::quit_gate::ExitGate::Ask(n) => ask_to_quit(handle, n),
+    }
+}
+
+const TRAY_ID: &str = "main";
+const OPEN_ID: &str = "open";
+const QUIT_ID: &str = "quit";
+
+fn tray_menu(handle: &tauri::AppHandle, m: &vajra_desktop::quit_gate::TrayModel) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    let menu = Menu::new(handle)?;
+    menu.append(&MenuItem::with_id(handle, OPEN_ID, "Open Vajra", true, None::<&str>)?)?;
+    if !m.lines.is_empty() {
+        menu.append(&PredefinedMenuItem::separator(handle)?)?;
+        // The runs list: shown, not acted on. Open Vajra is the way to a run.
+        for (i, l) in m.lines.iter().enumerate() {
+            menu.append(&MenuItem::with_id(handle, format!("run-{i}"), l, false, None::<&str>)?)?;
+        }
+    }
+    menu.append(&PredefinedMenuItem::separator(handle)?)?;
+    menu.append(&MenuItem::with_id(handle, QUIT_ID, "Quit Vajra", true, Some("CmdOrCtrl+Q"))?)?;
+    Ok(menu)
+}
+
+/// The one-colour menu bar mark, decoded to RGBA.
+fn menubar_mark() -> Result<tauri::image::Image<'static>, String> {
+    let bytes: &[u8] = include_bytes!("../icons/menubar/markTemplate-16@2x.png");
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(png::Transformations::EXPAND);
+    let mut reader = dec.read_info().map_err(|e| e.to_string())?;
+    let size = reader.output_buffer_size().ok_or("the mark is too large")?;
+    let mut buf = vec![0; size];
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return Err("the mark is not 8-bit RGBA".into());
+    }
+    buf.truncate(info.buffer_size());
+    Ok(tauri::image::Image::new_owned(buf, info.width, info.height))
+}
+
+fn build_tray(handle: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::tray::TrayIconBuilder;
+    let model = vajra_desktop::quit_gate::tray_model(0, &[]);
+    let icon = menubar_mark()?;
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(icon)
+        // A one-colour template image: macOS draws it dark or light with the menu bar.
+        .icon_as_template(true)
+        .tooltip(&model.tooltip)
+        .menu(&tray_menu(handle, &model).map_err(|e| e.to_string())?)
+        // A click opens the menu, as every menu bar item does; Open Vajra is its first line.
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            OPEN_ID => show_main(app),
+            QUIT_ID => quit_from_tray(app),
+            _ => {}
+        })
+        .build(handle)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Bring the menu bar item to the live runs. Rebuilt only when what it shows changed.
+fn refresh_tray(handle: &tauri::AppHandle, shown: &mut Option<vajra_desktop::quit_gate::TrayModel>) {
+    use vajra_desktop::quit_gate::{RunLine, tray_model};
+    let app = handle.state::<App>();
+    let count = app.active_run_count();
+    let lines: Vec<RunLine> = app
+        .active_runs()
+        .ok()
+        .and_then(|v| v["runs"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .map(|r| RunLine { run_id: r["run_id"].as_str().unwrap_or("").into(), name: r["campaign"].as_str().unwrap_or("").into() })
+        .collect();
+    let m = tray_model(count, &lines);
+    if shown.as_ref() == Some(&m) {
+        return;
+    }
+    let Some(tray) = handle.tray_by_id(TRAY_ID) else { return };
+    let _ = tray.set_title(m.title.as_deref());
+    let _ = tray.set_tooltip(Some(&m.tooltip));
+    if let Ok(menu) = tray_menu(handle, &m) {
+        let _ = tray.set_menu(Some(menu));
+    }
+    *shown = Some(m);
 }
 
 #[cfg(test)]
@@ -1219,6 +1417,13 @@ mod tests {
         let windows = conf["app"]["windows"].as_array().unwrap();
         assert_eq!(windows.len(), 1);
         assert_eq!((windows[0]["label"].as_str(), windows[0]["create"].as_bool()), (Some("main"), Some(false)));
+    }
+
+    #[test]
+    fn the_menu_bar_mark_decodes() {
+        let m = menubar_mark().expect("the embedded mark decodes");
+        assert_eq!((m.width(), m.height()), (32, 32));
+        assert_eq!(m.rgba().len(), 32 * 32 * 4);
     }
 
     #[test]

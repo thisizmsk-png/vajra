@@ -21,7 +21,9 @@ sha2 = "0.10"
 serde_json = "1"
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
+# Already in Cargo.lock through the Tauri build: decodes the one-colour menu bar mark (icons/menubar) at startup.
+png = "0.18"
 libc = "0.2"
 portable-pty = "0.9"
 serde = { version = "1", features = ["derive"] }
