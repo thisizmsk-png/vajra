@@ -1050,3 +1050,28 @@ await scenario('D2: a stopped task does not carry its commit into the next round
   assert.equal(r.result.status, 'need_input')
   assert.equal(r.result.artifacts.changes.t1, undefined, 'the stopped task has no recorded change')
 })
+// ADR-15 D5a (bhishma L1 on PR 326): runs in one repo share the engine's per-repo active-campaign pointer, and the last
+// run created sets it. So no command a run issues may fall back to it: every campaign or task command names this run's
+// campaign, either as the slug right after the verb or with --campaign.
+await scenario('D5a: every campaign and task command names its own campaign, never the shared active one', async () => {
+  const camp = { found: true, signature_valid: true, evidence_outside_guard: false, status: 'active', goal: 'g', features: [{ id: 'ac-1', description: 'export --json prints valid JSON', passes: true }, { id: 'ac-2', description: 'docs mention --json', passes: false }], progress_tail: '- created' }
+  for (const args of [ARGS, { ...ARGS, campaign: 'deliver-old1' }]) {
+    const r = await go(args, args.campaign ? { 'campaign.load': camp } : undefined)
+    assert.equal(r.result.status, 'done')
+    const want = args.campaign ?? `deliver-${RUN}`
+    let seen = 0
+    for (const c of r.calls) {
+      for (const line of own(c.prompt).split('\n')) {
+        // Only commands as run (the scripts' installed path), not prose that names a script.
+        for (const m of line.matchAll(/scripts\/(vajra-campaign\.sh|vajra_tasks\.py) ([a-z-]+)([^`\n]*)/g)) {
+          const [, tool, verb, rest] = m
+          if (verb === 'show' || verb === 'verify') continue // reads that name the slug themselves
+          seen++
+          const named = rest.includes(`--campaign ${want}`) || rest.trimStart().startsWith(want) || rest.includes(`--campaign ${'{{'}`)
+          assert.ok(named, `${c.label}: ${tool} ${verb} does not name campaign ${want}: ${line.slice(0, 200)}`)
+        }
+      }
+    }
+    assert.ok(seen > 5, `the scan saw the run's engine commands (${seen})`)
+  }
+})
