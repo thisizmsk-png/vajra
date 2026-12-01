@@ -4,6 +4,8 @@ import { setTransport } from "../src/ipc";
 import type { ReactElement } from "react";
 import { Crew } from "../src/screens/crew/Crew";
 import { CurrentProject } from "../src/projects/current";
+import { projectId } from "../src/projects/adapter";
+import { ProjectsProvider } from "../src/projects/store";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
 import { Live, liveRun } from "./liveRun";
@@ -75,12 +77,26 @@ describe("Crew tree (S2a, US-2.1)", () => {
 
   // V08: the fallback never reaches into another project, asks when this project has several, and names what it steers.
   const here = { project: { schema: "vajra.project/1", id: "p_here", name: "Harbor", root: "/src/h", created: null, archived: null, rev: 0 }, campaigns: [], focus: null, runId: null };
-  const inHere = (ui: ReactElement) => render(<CurrentProject.Provider value={here}>{ui}</CurrentProject.Provider>);
+  const inHere = (ui: ReactElement) => render(<ProjectsProvider><CurrentProject.Provider value={here}>{ui}</CurrentProject.Provider></ProjectsProvider>);
   const run = (id: string, campaign: string, project: string | null) => ({ stream: `s-${id}`, session_id: "s", run_id: id, campaign, project });
 
   it("without a route run, picks only from this project, never another project's first run", async () => {
     const f = open({ active_runs: { count: 2, runs: [run("r-other", "elsewhere", "p_other"), run("r-mine", "mine", "p_here")] }, crew: tree() });
     inHere(<Crew />);
+    await screen.findByRole("tree");
+    expect(f.calls.find((c) => c.cmd === "crew")?.args).toEqual({ slug: "mine", runId: "r-mine" });
+  });
+
+  // Review of 318: the core's pin on a run is a store id or a stand-in; the UI's id for an unregistered folder is neither.
+  // The UI's own campaign-to-project mapping decides, so a live run in this very project still opens.
+  it("opens this project's run in an unregistered folder, whatever pin the core put on it", async () => {
+    const mine = { ...here.project, id: projectId("/src/h") };
+    const f = open({
+      list_campaigns: { campaigns: [{ slug: "mine", goal: "g", status: "active" }] },
+      resume_targets: { targets: { mine: { session_id: "s", run_id: "r-mine", cwd: "/src/h" } } },
+      active_runs: { count: 1, runs: [run("r-mine", "mine", "k_standin")] }, crew: tree(),
+    });
+    render(<ProjectsProvider><CurrentProject.Provider value={{ ...here, project: mine }}><Crew /></CurrentProject.Provider></ProjectsProvider>);
     await screen.findByRole("tree");
     expect(f.calls.find((c) => c.cmd === "crew")?.args).toEqual({ slug: "mine", runId: "r-mine" });
   });

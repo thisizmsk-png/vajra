@@ -114,9 +114,11 @@ const withChildren = (n: CrewNodeDto, out: string[] = []): string[] => {
 
 export function Crew() {
   const [route, go] = useRoute();
-  const { liveRuns, campaigns, projects, byCampaign } = useProjects();
+  const { liveRuns, campaigns, projects, byCampaign, state: storeState } = useProjects();
   const here = useCurrentProject().project;
   const ownProject = here?.id ?? null;
+  const byCampaignRef = useRef(byCampaign);
+  byCampaignRef.current = byCampaign;
   const hereName = here?.name ?? null;
   const projectOf = (slug: string) => projects.find((p) => p.id === byCampaign[slug])?.name ?? null;
   const routed = route.params.slug && route.params.id ? { slug: route.params.slug, runId: route.params.id } : undefined;
@@ -178,14 +180,18 @@ export function Crew() {
   // Which run: the route's, else this project's active one. Never another project's: two runs here ask which (V08).
   const [choices, setChoices] = useState<Target[]>([]);
   useEffect(() => {
-    if (target !== undefined) return;
+    // Until the project list has answered, the campaign-to-project mapping is empty and would drop this project's run.
+    if (target !== undefined || (ownProject && storeState === "loading")) return;
     let live = true;
     api.activeRuns().then(
       (a) => {
         if (!live) return;
         setErr("");
         const mine = (a.runs as { run_id?: string; campaign?: string; project?: string | null }[])
-          .filter((r): r is { run_id: string; campaign: string; project?: string | null } => !!r.run_id && !!r.campaign && (!ownProject || r.project === ownProject));
+          .filter((r): r is { run_id: string; campaign: string; project?: string | null } => !!r.run_id && !!r.campaign
+            // The UI's own campaign-to-project mapping decides (it knows folders registered after the run began); the
+            // core's pin on the run is the answer only for a campaign the mapping does not know.
+            && (!ownProject || (byCampaignRef.current[r.campaign] ?? r.project) === ownProject));
         const all = mine.map((r) => ({ slug: r.campaign, runId: r.run_id }));
         setChoices(all.length > 1 ? all : []);
         setTarget(all.length === 1 ? all[0] : null);
@@ -193,7 +199,7 @@ export function Crew() {
       (e) => live && (setErr(problemDetail(e)), setTarget(null)),
     );
     return () => { live = false; };
-  }, [target, ownProject]);
+  }, [target, ownProject, storeState]);
 
   const load = useCallback(() => {
     if (!target) return;
