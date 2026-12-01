@@ -67,7 +67,7 @@ describe("FG-08 preferences",()=>{
   expect(screen.queryByLabelText("Default editor")).toBeNull();expect(screen.queryByLabelText("Terminal shell")).toBeNull();expect(screen.queryByText("Not built yet")).toBeNull();
   // Sections that do nothing yet are not listed, and an old link to one lands on Providers, not on an empty page.
   const listed=within(screen.getByRole("navigation",{name:"Settings sections"})).getAllByRole("link").map(a=>a.textContent);
-  expect(listed).toEqual(["Providers","General","Models and capacity","Appearance","Keyboard"]);
+  expect(listed).toEqual(["Providers","General","Models and capacity","Appearance","Keyboard","Projects"]);
   r.unmount();window.location.hash="#/settings?section=notifications";
   const n=render(<PreferencesProvider projectId={null}><Settings/></PreferencesProvider>);
   expect((await screen.findByRole("link",{name:"Providers"})).getAttribute("aria-current")).toBe("page");

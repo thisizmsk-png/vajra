@@ -80,7 +80,7 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
       // Campaigns and their folders decide the projects; without either, saying "no projects" would be wrong.
       const [camps, targets, active, inbox, store] = await Promise.allSettled([
         ownedRead("list_campaigns", () => api.listCampaigns()), ownedRead("resume_targets", () => api.resumeTargets()),
-        ownedRead("active_runs", () => api.activeRuns()), ownedRead("inbox", () => api.inbox()), ownedRead("project_list", () => api.projectList()),
+        ownedRead("active_runs", () => api.activeRuns()), ownedRead("inbox", () => api.inbox()), ownedRead("project_list", () => api.projectList(true)),
       ]);
       if (mine !== seq.current) return;
       if (camps.status === "rejected" || targets.status === "rejected") {
@@ -97,7 +97,10 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
       // The core's project store (#77) gives registered projects their T1 ids; an older core, or a failed read, leaves
       // every project as a folder placeholder, exactly as before.
       const registered = store.status === "fulfilled" && Array.isArray(store.value?.projects) ? store.value.projects : [];
+      // `project_list(true)` also returns the projects the person removed (archived): they are never shown again, and
+      // neither are the runs recorded in their folders (a removed project must not return as a folder placeholder).
       const index = groupProjects(campaigns, tmap, registered);
+      const shown = campaigns.filter((c) => c.slug in index.byCampaign);
       const runIds: Record<string, string> = {};
       for (const [slug, t] of Object.entries(tmap)) if (t && typeof t.run_id === "string") runIds[slug] = t.run_id;
       // The inbox and the live run add urgency; if they fail the projects still show, without those marks.
@@ -129,7 +132,7 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
       const listed = items.filter((i) => i.kind !== "run_proposal").length;
       const cc = inbox.status === "fulfilled" ? inbox.value?.campaign_count : undefined;
       const campaignCount = typeof cc === "number" && Number.isSafeInteger(cc) && cc >= listed && cc <= (inbox.status === "fulfilled" ? inbox.value.count : listed) ? cc : null;
-      setData({ state: "ok", error: "", down: false, ...index, runIds, campaigns, inbox: items, inboxCount: inbox.status === "fulfilled" && Number.isSafeInteger(inbox.value?.count) && inbox.value.count >= items.length ? inbox.value.count : items.length, inboxCampaignCount: campaignCount, inboxFailed: inbox.status === "rejected", crew, runs, liveRuns, liveCampaigns, summaries: summarize(index, campaigns, items, crew) });
+      setData({ state: "ok", error: "", down: false, ...index, runIds, campaigns: shown, inbox: items, inboxCount: inbox.status === "fulfilled" && Number.isSafeInteger(inbox.value?.count) && inbox.value.count >= items.length ? inbox.value.count : items.length, inboxCampaignCount: campaignCount, inboxFailed: inbox.status === "rejected", crew, runs, liveRuns, liveCampaigns, summaries: summarize(index, shown, items, crew) });
     })();
   }, []);
 

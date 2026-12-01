@@ -35,13 +35,30 @@ export function projectId(root: string): ProjectId {
 const whenOf = (c: Campaign) => c.updated ?? c.created ?? "";
 const firstSeen = (c: Campaign) => c.created ?? c.updated ?? "";
 
-export type ProjectIndex = { projects: Project[]; byCampaign: Record<string, ProjectId> };
+/** The folders of projects the person removed (the core keeps them archived): a run recorded there is not a project. */
+export function archivedRoots(store: StoreProject[] | undefined): string[] {
+  return (store ?? []).filter((p) => p && p.archived && typeof p.root === "string" && p.root.trim()).map((p) => normRoot(p.root));
+}
+/** True when `cwd` is one of `roots` or inside one. */
+export function underAny(roots: string[], cwd: unknown): boolean {
+  if (roots.length === 0 || typeof cwd !== "string" || !cwd.trim()) return false;
+  const c = normRoot(cwd);
+  return roots.some((r) => c === r || c.startsWith(r === "/" ? "/" : `${r}/`));
+}
+
+export type ProjectIndex ={ projects: Project[]; byCampaign: Record<string, ProjectId> };
 
 /**
  * One project per recorded run folder; campaigns with no folder go to the Unsorted bucket, never to a guessed project
  * (FG-01). Projects are ordered by their oldest campaign so a new run never moves a tab (⌘1..n stay put).
  */
 export function groupProjects(campaigns: Campaign[] | undefined, targets: Record<string, ResumeTarget> | undefined, store: StoreProject[] = []): ProjectIndex {
+  const hidden = archivedRoots(store);
+  const active = new Set((store ?? []).filter((p) => p && !p.archived && typeof p.root === "string").map((p) => normRoot(p.root)));
+  campaigns = (campaigns ?? []).filter((c) => {
+    const cwd = targets?.[c.slug]?.cwd;
+    return !underAny(hidden, cwd) || (typeof cwd === "string" && active.has(normRoot(cwd)));
+  });
   const roots = new Map<string, { root: string; first: string }>();
   const byCampaign: Record<string, ProjectId> = {};
   let unsorted = null as string | null;
