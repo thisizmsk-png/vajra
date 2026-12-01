@@ -1,7 +1,7 @@
 // The Files panel: the folder shown (the project's own or a worker copy), the tree, the open files and the viewer.
 // `side` sits next to any view (⌘E); `full` is the Files view. Its own chunk: an idle shell never loads it.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, RefObject } from "react";
 import { Icon, Switch } from "../../components/ui/base";
 import { S } from "../../strings";
 import { Empty, Problem } from "../screens/states";
@@ -50,16 +50,26 @@ function useChanges(projectId: string, worktree: string | null, refresh: number)
 function useRefresh(): [number, () => void] {
   const [n, setN] = useState(0);
   const bump = useCallback(() => setN((x) => x + 1), []);
+  const last = useRef(0);
   useEffect(() => {
-    window.addEventListener("focus", bump);
-    return () => window.removeEventListener("focus", bump);
+    // At most one refetch per FOCUS_REFRESH_MS on focus: switching windows back and forth must not hammer the core.
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - last.current < FOCUS_REFRESH_MS) return;
+      last.current = now;
+      bump();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, [bump]);
   return [n, bump];
 }
 
+export const FOCUS_REFRESH_MS = 5000;
+
 /** The open files as a row of buttons (each with its close button); Left/Right move between them. Closing one moves
- * focus to the tab now in its place (or the one before), or to the tree when none is left, never to the page. */
-function OpenTabs() {
+ * focus to the tab now in its place (or the one before), or to this panel's tree when none is left, never the page. */
+function OpenTabs({ panel }: { panel: RefObject<HTMLElement | null> }) {
   const f = useFiles();
   const list = useRef<HTMLUListElement>(null);
   const refocus = useRef<number | null>(null);
@@ -68,7 +78,7 @@ function OpenTabs() {
     if (i === null) return;
     refocus.current = null;
     const tabs = list.current?.querySelectorAll<HTMLButtonElement>(".v-files__tab > button:first-child");
-    const to = tabs?.length ? tabs[Math.min(i, tabs.length - 1)] : document.querySelector<HTMLElement>('.v-files [role="treeitem"][tabindex="0"]');
+    const to = tabs?.length ? tabs[Math.min(i, tabs.length - 1)] : panel.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]');
     to?.focus();
   }, [f.tabs]);
   if (!f.tabs.length) return null;
@@ -115,6 +125,7 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
   useEffect(() => (layout === "full" ? registerFullView() : undefined), [layout]);
   const [refresh, bump] = useRefresh();
   const changes = useChanges(projectId, worktree, refresh);
+  const section = useRef<HTMLElement>(null);
   const [showIgnored, setShowIgnored] = useState(false);
   const [filter, setFilter] = useState("");
   const active = f.tabs.find((t) => t.key === f.active) ?? null;
@@ -126,7 +137,7 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
   const open = (path: string) => openFileAt(path, undefined, { worktree, panel: layout === "side" ? true : f.panel });
 
   return (
-    <section className={`v-files v-files--${layout}`} aria-label={S.files.panel}>
+    <section ref={section} className={`v-files v-files--${layout}`} aria-label={S.files.panel}>
       <div className="v-files__head">
         {layout === "side" && <h2 className="v-files__title">{S.files.panel}</h2>}
         {options.length > 1 && (
@@ -160,11 +171,11 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
             </div>
           </div>
           <div className="v-files__main">
-            <OpenTabs />
+            <OpenTabs panel={section} />
             {active ? (
               <FileViewer key={active.key} projectId={projectId} worktree={active.worktree} path={active.path}
                 change={active.worktree === worktree ? changes.get(active.path) : undefined}
-                line={reveal?.line} seq={reveal?.seq}
+                line={reveal?.line} seq={reveal?.seq} refresh={refresh}
                 onOpenFile={(p) => openFileAt(p, undefined, { worktree: active.worktree, panel: layout === "side" ? true : f.panel })} />
             ) : (
               <Empty title={S.files.noFileTitle} at="panel">{S.files.noFile}</Empty>

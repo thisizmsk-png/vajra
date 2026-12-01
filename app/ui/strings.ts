@@ -139,6 +139,8 @@ export const S = {
     manifest: { name: "Name", version: "Version", description: "Description", edition: "Edition", scripts: "Scripts", deps: "Dependencies", devDeps: "Development dependencies", none: "None", unreadable: "This manifest could not be read; showing the source." },
     md: {
       depthCut: "Nested too deep to show here; open the source view to read the rest.",
+      tooNested: "This file nests too deeply to render; its source is shown instead.",
+      renderFailed: "This file could not be rendered; its source is shown instead.",
       taskDone: "Done",
       taskOpen: "Not done",
       remoteImage: (alt: string) => (alt ? `Remote image not loaded: ${alt}` : "Remote image not loaded"),

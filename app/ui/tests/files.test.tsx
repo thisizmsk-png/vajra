@@ -6,7 +6,11 @@ import { setTransport } from "../src/ipc";
 import { FileTree, deletedEntries } from "../src/files/FileTree";
 import { FileViewer, modesFor, noticeText } from "../src/files/FileViewer";
 import { MAX_DEPTH, Markdown, classifyLink, decodeEntities, resolveRelative } from "../src/files/Markdown";
-import { isLocalAddress, textMismatch } from "../src/files/links";
+import { claimedHost, isLocalAddress, textMismatch } from "../src/files/links";
+import { MAX_NESTING, nestingDepth, tooNested } from "../src/files/nesting";
+import { FOCUS_REFRESH_MS } from "../src/files/FilesPanel";
+import { FilesSide } from "../src/files/host";
+import { ErrorBoundary } from "../src/ErrorBoundary";
 import { HIGHLIGHT_MAX, hastToLines, highlight, languageFor, plainLines } from "../src/files/code";
 import { formatSize, prettyJson, summarize } from "../src/files/manifest";
 import { closeTab, filesState, openFileAt, resetFiles, setFilesPanel, setQuickOpen, tabKey } from "../src/files/open";
@@ -256,6 +260,24 @@ describe("Markdown is rendered safely", () => {
     for (const u of ["https://example.com/", "http://172.32.0.1/", "http://8.8.8.8/"]) expect(isLocalAddress(u), u).toBe(false);
   });
 
+  it("does not take a repo file name in link text for a site, and compares names in other scripts", () => {
+    for (const t of ["README.md", "main.rs", "src/app.tsx", "package.json", "Cargo.toml"]) {
+      expect(claimedHost(t), t).toBeNull();
+      expect(textMismatch(t, "https://github.com/x/y/blob/main/README.md"), t).toBe(false);
+    }
+    // With a scheme or www. in front, an ending like .md is still an address.
+    expect(textMismatch("https://notes.md", "https://evil.example/")).toBe(true);
+    // A name in another script is compared in the form the browser sends (xn--).
+    expect(textMismatch("пример.рф", "https://evil.example/")).toBe(true);
+    expect(textMismatch("пример.рф", "https://xn--e1afmkfd.xn--p1ai/")).toBe(false);
+  });
+
+  it("flags an IPv4 address written as IPv6, and the shared 100.64/10 range", () => {
+    for (const u of ["http://[::ffff:127.0.0.1]/", "http://[::ffff:7f00:1]/", "http://[::ffff:192.168.1.1]/", "http://100.64.0.1/", "http://100.127.255.255/"])
+      expect(isLocalAddress(u), u).toBe(true);
+    for (const u of ["http://[::ffff:8.8.8.8]/", "http://100.128.0.1/", "http://100.63.255.255/"]) expect(isLocalAddress(u), u).toBe(false);
+  });
+
   it("the confirm step warns on a mismatched link text and a local address", async () => {
     setTransport(fakeIpc({ files_read: { path: "docs/guide.md", size: 40, kind: "text", text: "[paypal.com](http://127.0.0.1:9000/)" } }).transport);
     render(<FileViewer projectId="p1" worktree={null} path="docs/guide.md" onOpenFile={vi.fn()} />);
@@ -372,6 +394,48 @@ describe("the Files panel", () => {
     act(() => { window.dispatchEvent(new Event("focus")); });
     await waitFor(() => expect(count()).toBe(3));
     expect(ipc.calls.filter((c) => c.cmd === "files_list" && c.args?.path === "").length).toBe(3);
+  });
+
+  it("a refresh also reads the open file and its changes again, keeping them on screen meanwhile", async () => {
+    const changed = { base: "abc", files: [{ path: "README.md", status: "M", from: null }], truncated: false };
+    const ipc = await panel({
+      files_changed: changed,
+      files_diff: { path: "README.md", kind: "text", base: "abc", text: "x\n", added: [1], removed: [], untracked: false, base_hidden: false, base_text: "old\n", notice: null },
+    });
+    act(() => { openFileAt("README.md"); });
+    await screen.findByText("x");
+    const reads = () => ipc.calls.filter((c) => c.cmd === "files_read").length;
+    expect(reads()).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: S.files.refresh }));
+    expect(screen.getByText("x")).toBeTruthy();
+    await waitFor(() => expect(reads()).toBe(2));
+    fireEvent.click(await screen.findByRole("radio", { name: S.files.modes.changes }));
+    await waitFor(() => expect(ipc.calls.filter((c) => c.cmd === "files_diff")).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: S.files.refresh }));
+    await waitFor(() => expect(ipc.calls.filter((c) => c.cmd === "files_diff")).toHaveLength(2));
+  });
+
+  it("refetches on window focus at most once per interval", async () => {
+    const now = vi.spyOn(Date, "now");
+    let t = 1_000_000;
+    now.mockImplementation(() => t);
+    try {
+      const ipc = await panel();
+      await screen.findByRole("treeitem", { name: "src" });
+      const count = () => ipc.calls.filter((c) => c.cmd === "files_changed").length;
+      await waitFor(() => expect(count()).toBe(1));
+      act(() => { window.dispatchEvent(new Event("focus")); });
+      await waitFor(() => expect(count()).toBe(2));
+      t += FOCUS_REFRESH_MS - 1;
+      act(() => { window.dispatchEvent(new Event("focus")); });
+      await act(async () => {});
+      expect(count()).toBe(2);
+      t += 2;
+      act(() => { window.dispatchEvent(new Event("focus")); });
+      await waitFor(() => expect(count()).toBe(3));
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("a failed roots load says so and Retry asks again", async () => {
@@ -541,6 +605,8 @@ describe("the viewer", () => {
     expect(noticeText("unchecked")).toBe(S.files.changes.notice.unchecked);
     expect(noticeText("too_large")).toBe(S.files.changes.notice.too_large);
     expect(noticeText("something_new")).toBe(S.files.changes.noticeOther);
+    expect(noticeText("constructor")).toBe(S.files.changes.noticeOther);
+    expect(noticeText("toString")).toBe(S.files.changes.noticeOther);
     expect(noticeText(null)).toBe("");
   });
 
@@ -588,6 +654,57 @@ describe("the viewer", () => {
     expect(modesFor("x/package.json", true)).toEqual(["summary", "source", "changes"]);
     expect(modesFor("a.json", false)).toEqual(["formatted", "source"]);
     expect(modesFor("a.ts", false)).toEqual(["source"]);
+  });
+});
+
+describe("a Markdown file that nests too deeply or fails to render", () => {
+  const view = (text: string) => {
+    setTransport(fakeIpc({ files_read: { path: "deep.md", size: text.length, kind: "text", text } }).transport);
+    render(<FileViewer projectId="p1" worktree={null} path="deep.md" onOpenFile={() => {}} />);
+  };
+
+  it("counts nesting before lexing: quotes, list indentation and inline marks", () => {
+    expect(nestingDepth("# Title\n\n> a\n>> b\n- x\n  - y\n")).toBe(2);
+    expect(nestingDepth(`${"> ".repeat(30)}x`)).toBe(30);
+    expect(nestingDepth(`${" ".repeat(80)}- item`)).toBe(40);
+    expect(nestingDepth("[".repeat(40))).toBe(40);
+    expect(tooNested("plain\n")).toBe(false);
+    expect(tooNested(`${">".repeat(MAX_NESTING + 1)} x`)).toBe(true);
+  });
+
+  it("a file of a few hundred thousand > shows its source, never crashing the window", async () => {
+    view(`${">".repeat(300_000)} deep\n`);
+    expect(await screen.findByText(S.files.md.tooNested)).toBeTruthy();
+    expect(screen.getByRole("region", { name: "deep.md" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a part that throws shows its fallback (the viewer's: the source view), not the window's error", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const Boom = () => { throw new RangeError("Maximum call stack size exceeded"); };
+    try {
+      render(<ErrorBoundary fallback={<p>source view</p>}><Boom /></ErrorBoundary>);
+      expect(screen.getByText("source view")).toBeTruthy();
+      expect(screen.queryByText(S.shell.errorTitle)).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("the side panel has its own boundary: a throw inside it leaves the rest of the window", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    setTransport(fakeIpc({ files_roots: () => { throw new TypeError("boom"); } }).transport);
+    const roots = vi.spyOn(await import("../src/files/api"), "filesApi", "get");
+    roots.mockReturnValue({ roots: () => { throw new TypeError("boom"); } } as never);
+    try {
+      act(() => setFilesPanel(true));
+      render(<div><p>rest of the window</p><FilesSide project={{ id: "p1", registered: true }} /></div>);
+      expect(await screen.findByRole("alert")).toBeTruthy();
+      expect(screen.getByText("rest of the window")).toBeTruthy();
+    } finally {
+      roots.mockRestore();
+      spy.mockRestore();
+    }
   });
 });
 
