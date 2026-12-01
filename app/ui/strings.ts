@@ -279,6 +279,8 @@ export const S = {
       needsEngineSummary: "After the engine is installed",
       body: "A local setting that keeps agents out of files outside your project. Vajra needs it before agents run. You see every line it changes before anything is written.",
       onBody: "The safety sandbox is on.",
+      recoveredBroken: "An interrupted change couldn't be confirmed or undone. Open to see what to do",
+      recoveredUndone: "An interrupted change was undone. Open to turn it on again",
     },
     ask: {
       title: "First run",

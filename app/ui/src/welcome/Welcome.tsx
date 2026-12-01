@@ -105,7 +105,7 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
   // The policy comes with the engine: read the sandbox again once the engine turns up.
   const engineIn = engineRead === true;
   useEffect(() => { if (engineIn) void reloadSandbox(); }, [engineIn, reloadSandbox]);
-  const sbx = sandboxRow(sandboxState(sandbox.answer));
+  const sbx = sandboxRow(sandboxState(sandbox.answer), sandbox.recovered?.outcome);
   // After an apply the sheet stays, so its result is still readable once the row reads On.
   const [sbxApplied, setSbxApplied] = useState(false);
   const m = derive({ repos, picked, tools, agents, engine: engineRead, engineLine: setup.list ? setup.list.engine.line !== null : undefined, notGit });

@@ -282,6 +282,25 @@ describe("welcome: the seven states in the design", () => {
     expect(screen.getByText(S.sandbox.outcome.rolled_back)).toBeTruthy();
   });
 
+  it("sandbox: a broken recovery reads on the closed row, never On, though nothing is left to change", async () => {
+    let first = true;
+    const plan = { schema: "vajra.sandbox_plan/1", busy: false, plan: { settings: "/Users/me/.claude/settings.json", policy: "/Users/me/.claude/skills/vajra/config/sandbox.json", exists: true, changes: [], hash: "ef".repeat(32) } };
+    boot({ pre: { rows: GIT_OK, start_enabled: true }, claude: "installed", login: "signed_in", engine: true, extra: {
+      sandbox_plan: () => {
+        const was = first;
+        first = false;
+        return was ? { ...plan, recovered: { outcome: "broken", reason: "recovered", backup: "/b.json", doctor: { active: false, hooks: false, lines: [] } } } : plan;
+      },
+    } });
+    fireEvent.click((await screen.findAllByRole("radio"))[0]);
+    await screen.findByText(W.ready);
+    const head = rowHead(W.sandbox.title);
+    await waitFor(() => expect(within(head).getByText(W.word.fail)).toBeTruthy());
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    expect(within(head).getByText(W.sandbox.recoveredBroken)).toBeTruthy();
+    expect(within(head).queryByText(W.sandbox.onSummary)).toBeNull();
+  });
+
   it("sandbox: after Apply the row reads On and the apply's result stays readable", async () => {
     let applied = false;
     const plan = { schema: "vajra.sandbox_plan/1", busy: false, plan: { settings: "/Users/me/.claude/settings.json", policy: "/Users/me/.claude/skills/vajra/config/sandbox.json", exists: false, changes: [{ path: "sandbox", op: "add", after: { enabled: true } }], hash: "ef".repeat(32) } };

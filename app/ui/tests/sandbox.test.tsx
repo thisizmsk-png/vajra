@@ -84,6 +84,10 @@ describe("state of the sandbox", () => {
     // Welcome: recommended, never a failing check, so Start run is never blocked by it.
     expect(sandboxRow("off").kind).toBe("warn");
     expect(sandboxRow("on").kind).toBe("pass");
+    // An interrupted change the core couldn't keep never reads as On.
+    expect(sandboxRow("on", "broken")).toMatchObject({ kind: "fail", on: false });
+    expect(sandboxRow("on", "rolled_back")).toMatchObject({ kind: "warn", on: false });
+    expect(sandboxRow("on", "applied")).toMatchObject({ kind: "pass", on: true });
   });
 });
 
