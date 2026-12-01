@@ -49,6 +49,7 @@
 .v-files__view { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .v-files__bar { display: flex; align-items: center; gap: var(--space-md); flex: none; min-height: 36px; padding: 0 var(--space-md); border-bottom: 1px solid var(--c-border); }
 .v-files__bar .v-seg { margin-left: auto; }
+.v-files__bar > .v-files__notice { flex: 1 1 auto; min-width: 0; padding: 0; border: 0; background: none; }
 .v-files__meta { color: var(--c-text-muted); font: 400 var(--text-xs)/14px var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .v-files__notice { flex: none; margin: 0; padding: 6px var(--space-md); border-bottom: 1px solid var(--c-border); background: var(--c-surface); color: var(--c-text-secondary); font: 400 var(--text-sm)/16px var(--font-ui); }
 .v-files__empty { display: grid; place-items: center; flex: 1; padding: var(--space-xl); color: var(--c-text-muted); font: 400 var(--text-md)/20px var(--font-ui); text-align: center; text-wrap: pretty; }

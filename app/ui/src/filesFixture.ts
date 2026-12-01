@@ -168,13 +168,18 @@ export function filesFixture(cmd: string, args?: Record<string, unknown>): unkno
       { path: "src/legacy/throttle.ts", status: "D", from: null },
     ], truncated: false };
   }
-  const notice = "Earlier content is hidden until the key check ships.";
   if (cmd === "files_diff") {
-    if (path === "src/legacy/throttle.ts") return { path, kind: "deleted", base: "4e1c9a2", base_hidden: true, notice };
+    // A deleted file whose earlier content the engine could not check: hidden, with the reason as a code.
+    if (path === "src/legacy/throttle.ts") return { path, kind: "deleted", base: "4e1c9a2", base_hidden: true, base_text: null, notice: "unchecked" };
     if (!TEXT[path]) throw refused("not_found", "no such file or folder");
-    const added = path === "src/middleware/rateLimit.ts" ? [6, 7, 18, 19, 20, 21, 22] : TEXT[path].split("\n").slice(0, -1).map((_, i) => i + 1);
-    const removed: Array<[number, number]> = path === "src/middleware/rateLimit.ts" ? [[17, 2]] : [];
-    return { path, kind: "text", base: "4e1c9a2", text: TEXT[path], added, removed, untracked: path.startsWith("test/rateLimit.redis"), base_hidden: true, notice };
+    const rate = path === "src/middleware/rateLimit.ts";
+    const added = rate ? [6, 7, 18, 19, 20, 21, 22] : TEXT[path].split("\n").slice(0, -1).map((_, i) => i + 1);
+    const removed: Array<[number, number]> = rate ? [[17, 2]] : [];
+    // A changed file the engine cleared shows what it held at the base; a new file has no base side.
+    const side = rate
+      ? { base_hidden: false, base_text: TEXT[path].split("\n").filter((_, i) => ![5, 6, 17, 18, 19, 20, 21].includes(i)).join("\n"), notice: null }
+      : { base_hidden: false, base_text: null, notice: null };
+    return { path, kind: "text", base: "4e1c9a2", text: TEXT[path], added, removed, untracked: path.startsWith("test/rateLimit.redis"), ...side };
   }
   if (cmd === "files_read") {
     if (path === ".env") throw refused("protected", "the app does not show this file");
