@@ -7,15 +7,22 @@ export type Turn = { role: Role; text: string };
 const TAGS: Record<string, Role> = { you: "you", lead: "dg", tool: "tool", error: "error" };
 
 export function turns(lines: string[]): Turn[] {
-  const out: Turn[] = [];
-  for (const line of lines) {
+  return turnRows(lines.map((text, seq) => ({ seq, text }))).map(({ role, text }) => ({ role, text }));
+}
+
+/** The same turns from rows that carry their stream seq. `id` is the seq of a turn's first row: it stays the same when
+ *  newer rows arrive, so a turn keeps its place in the view as older ones are paged in before it. */
+export type SeqTurn = Turn & { id: number };
+export function turnRows(rows: { seq: number; text: string }[]): SeqTurn[] {
+  const out: SeqTurn[] = [];
+  for (const { seq, text: line } of rows) {
     const tab = line.indexOf("\t");
     const tag = tab > 0 ? TAGS[line.slice(0, tab)] : undefined;
     const role: Role = tag ?? "dg";
     const text = tag ? line.slice(tab + 1) : line;
     const last = out[out.length - 1];
     if (last && last.role === role && role !== "you") last.text += `\n${text}`;
-    else out.push({ role, text });
+    else out.push({ role, text, id: seq });
   }
   return out;
 }

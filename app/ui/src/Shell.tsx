@@ -3,6 +3,8 @@ import { Icon, Kbd, ariaShortcut } from "../components/ui/base";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { PaletteHost, usePaletteOpener } from "./palette";
 import { api } from "./ipc";
+import { problemDetail } from "./screens/states";
+import { rememberRefusal } from "./screens/home/refusal";
 import { toHash, useRoute } from "./router";
 import type { Screen } from "./router";
 import { REGISTRY } from "./screens/registry";
@@ -126,8 +128,10 @@ function Frame() {
         if (typeof picked !== "string" || !picked) return;
         // Add project must add the project: a folder that only fills the launcher's field is "not a project" when Start
         // asks the core to run in it. A folder the core refuses (nested, home, ...) still fills the field, and Start says why.
-        try { await api.projectAdd(picked); P.reload(); } catch { /* the launcher's Start reports it */ }
-        go("orch", { new: "1", repo: picked, pick: `${Date.now()}-${++pickCount.current}` }, null);
+        // The path stays in the field either way; a refusal is said beside it at once, not held back until Start (V09).
+        const pick = `${Date.now()}-${++pickCount.current}`;
+        try { await api.projectAdd(picked); P.reload(); } catch (e) { rememberRefusal(pick, problemDetail(e)); }
+        go("orch", { new: "1", repo: picked, pick }, null);
         setAdding(true);
       },
       () => { go("orch", { new: "1" }, null); setAdding(true); },

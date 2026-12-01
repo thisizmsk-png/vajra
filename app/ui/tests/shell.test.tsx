@@ -396,6 +396,21 @@ describe("Shell B frame (FG-03)", () => {
     await screen.findByRole("heading", { name: S.home.start });
     fireEvent.click(screen.getByRole("button", { name: S.frame.addProject }));
     await waitFor(() => expect((screen.getByLabelText(S.home.repo) as HTMLInputElement).value).toBe("/Users/me"));
+    // V09: the core's refusal is said beside the path at once, not held back until Start.
+    const field = screen.getByLabelText(S.home.repo) as HTMLInputElement;
+    await waitFor(() => expect(field.getAttribute("aria-invalid")).toBe("true"));
+    expect(document.getElementById(field.getAttribute("aria-describedby")!.split(" ").pop()!)?.textContent).toContain("that folder cannot be a project");
+    // A different path is a new question: the old refusal goes.
+    fireEvent.change(field, { target: { value: "/Users/me/other" } });
+    expect(field.getAttribute("aria-invalid")).not.toBe("true");
+  });
+
+  it("the folder picker beside the path returns focus to the path", async () => {
+    boot("#/orch?new=1", { ...EMPTY, "plugin:dialog|open": "/Users/me/again" });
+    await screen.findByRole("heading", { name: S.home.start });
+    fireEvent.click(screen.getByRole("button", { name: S.folder.chooseLabel }));
+    await waitFor(() => expect((screen.getByLabelText(S.home.repo) as HTMLInputElement).value).toBe("/Users/me/again"));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(S.home.repo)));
   });
 
   it("cancelling the picker leaves everything as it was", async () => {

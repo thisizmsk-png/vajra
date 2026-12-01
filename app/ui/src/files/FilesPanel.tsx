@@ -2,6 +2,7 @@
 // `side` sits next to any view (⌘E); `full` is the Files view. Its own chunk: an idle shell never loads it.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
+import { onChangedPaced } from "../projects/poll";
 import { Button, Icon, Switch, Text } from "../../components/ui/base";
 import { S } from "../../strings";
 import { ErrorBoundary } from "../ErrorBoundary";
@@ -30,20 +31,42 @@ function useRoots(projectId: string) {
   return { roots, err, retry: () => setN((x) => x + 1) };
 }
 
+const CHANGE_MIN_GAP_MS = 2000;
+
+/** Whether a `changed` payload may mean this project's files moved: it names the project, or names nothing (anything
+ *  may have moved). A payload that only names streams, or only other projects, does not. */
+export function repoMoved(payload: unknown, projectId: string): boolean {
+  const p = (typeof payload === "object" && payload !== null ? payload : {}) as { streams?: unknown; projects?: unknown };
+  if (Array.isArray(p.projects)) return (p.projects as { project_id?: unknown }[]).some((x) => x?.project_id === projectId);
+  return !Array.isArray(p.streams);
+}
+
+/** The changed files of the folder shown. `refresh` re-reads them (the button, window focus); the repo's own change
+ *  signal does too, paced. A failed read is `failed`, never an empty map: no mark must not read as "clean". */
 function useChanges(projectId: string, worktree: string | null, refresh: number) {
   const [changes, setChanges] = useState<ReadonlyMap<string, Change>>(new Map());
+  // The repo's own signal has its own counter: it re-reads only these marks, never the tree or the open file.
+  const [signalled, setSignalled] = useState(0);
+  const [failed, setFailed] = useState(false);
   const shownFor = useRef("");
+  const seq = useRef(0);
   useEffect(() => {
-    let live = true;
+    const mine = ++seq.current;
     // Another folder starts empty; a refresh of the same folder keeps its marks until the new ones arrive.
     const at = `${projectId}\u0000${worktree ?? ""}`;
-    if (shownFor.current !== at) setChanges(new Map());
+    if (shownFor.current !== at) { setChanges(new Map()); setFailed(false); }
     shownFor.current = at;
-    // Without a base (no git, no commits) nothing is marked; the tree itself still works.
-    filesApi.changed(projectId, worktree).then((c) => live && setChanges(new Map(c.files.map((f) => [f.path, f]))), () => {});
-    return () => { live = false; };
-  }, [projectId, worktree, refresh]);
-  return changes;
+    // Only the newest read may set state: an older answer arriving late must not undo a newer one.
+    filesApi.changed(projectId, worktree).then(
+      (c) => { if (mine === seq.current) { setChanges(new Map(c.files.map((f) => [f.path, f]))); setFailed(false); } },
+      () => { if (mine === seq.current) { setChanges(new Map()); setFailed(true); } },
+    );
+    return () => { seq.current++; };
+  }, [projectId, worktree, refresh, signalled]);
+  // The repo moved: read again, at most once per gap, and not at all while the window is hidden. Output of a stream
+  // alone, and another project's revision, say nothing about this folder.
+  useEffect(() => onChangedPaced(CHANGE_MIN_GAP_MS, () => setSignalled((x) => x + 1), (p) => repoMoved(p, projectId)), [projectId]);
+  return { changes, failed };
 }
 
 /** A counter bumped by the refresh button and whenever the window comes back into focus: agents change files all the
@@ -140,7 +163,7 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
   // The full view shows the file itself, so opening one there leaves the side panel as it was.
   useEffect(() => (layout === "full" ? registerFullView() : undefined), [layout]);
   const [refresh, bump] = useRefresh();
-  const changes = useChanges(projectId, worktree, refresh);
+  const { changes, failed: changesFailed } = useChanges(projectId, worktree, refresh);
   const section = useRef<HTMLElement>(null);
   const [showIgnored, setShowIgnored] = useState(false);
   const [filter, setFilter] = useState("");
@@ -189,6 +212,12 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
                 <span aria-hidden="true">{S.files.showIgnoredShort}</span>
               </label>
             </div>
+            {changesFailed && (
+              <p role="status" className="v-files__unknown">
+                <span>{S.files.changesUnknown}</span>
+                <button type="button" className="v-files__retry" aria-label={S.files.changesRefresh} onClick={bump}>{S.files.changesRefreshShort}</button>
+              </p>
+            )}
             <div className="v-files__treebox">
               <FileTree projectId={projectId} worktree={worktree} showIgnored={showIgnored} filter={filter} changes={changes} selected={active?.worktree === worktree ? active.path : null} onOpen={open} refresh={refresh} />
             </div>
