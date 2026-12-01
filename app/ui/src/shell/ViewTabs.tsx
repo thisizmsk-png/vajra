@@ -41,6 +41,8 @@ export function ViewTabs({ route, project, review, workers, waiting = "", onClos
     { id: "inbox", label: waiting ? `${S.views.inbox} ${waiting}` : S.views.inbox, href: toHash("inbox", {}, project) },
     // Past runs: a visible way in, not only the ⌘K palette (walkthrough F7).
     { id: "history", label: S.views.history, href: toHash("history", {}, project) },
+    // J7: what runs propose to learn, waiting for the owner's approval.
+    { id: "memory", label: S.views.memory, href: toHash("memory", {}, project) },
     { id: "files", label: S.views.files, href: toHash("files", {}, project) },
   ];
   return (

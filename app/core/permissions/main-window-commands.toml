@@ -60,6 +60,7 @@ permissions = [
   "allow-resume-worker",
   "allow-ledger",
   "allow-kb-search",
+  "allow-memory-inbox",
   "allow-take-over",
   "allow-active-runs",
   "allow-run-failures",

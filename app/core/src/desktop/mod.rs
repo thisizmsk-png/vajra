@@ -3253,6 +3253,7 @@ mod sandbox;
 mod board;
 mod lead_acts;
 mod runindex;
+pub mod memory;
 mod runview;
 pub mod proof;
 mod proof_app;

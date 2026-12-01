@@ -476,3 +476,32 @@ vajra-119 UI pass (gap 10 polish).
 | Actions | Command palette, section label | everything else; a search shows one ranked list without labels |
 | The search stopped before it finished. | Welcome, repository search failed, when the core answered with no words | replaces "The app's core didn't answer." only in that case; a core that never answered still gets the no-answer words |
 | (no longer shown) a bare error code such as project_discover | Welcome, same box | a known code is said in words (core too old, or no answer); an unknown one shows the line above |
+
+vajra-156 J7 Memory inbox (US-7.1).
+
+| String | Where | Note |
+|---|---|---|
+| Memory | view tab, after History | new view |
+| What runs propose to learn, in this project and others. Nothing here shapes a run until you approve it. | Memory, under the bar | the inbox lists every project's pending records (PR 320 review) |
+| Another project / Another project: {name} / From another project. Approving it here still applies it to that project, not this one. | detail, Projects row and a note; list row in Other projects | a record in another project's store is never called "This project"; named only when it is a registered project (PR 320 review) |
+| Show proposals for (hidden legend); This project and global; Other projects ({n}) | Memory, view switch under the intro, and the list panel title | only shown when another project has proposals; this project with global is the default (PR 320 review) |
+| Nothing proposed for this project / Proposals from other projects are under Other projects. | Memory, empty for this project while others have proposals | |
+| Newest {n} of {total} | list panel count | per view; the bare total when all are shown. "Proposals" as the panel title is gone, the view name replaces it |
+| Before you answer y, check that the text the terminal prints is this proposal. | sheet, under the run-it line | bhishma L1 on #320 |
+| Another proposal has the same id, so a command from here could reach the wrong one. Approve or reject it from that project's own Memory view. | detail note, another project's record whose id is also pending elsewhere | ids are unique only per store (PR 320 review); no Approve or Reject is offered then |
+| Open a project to see its memory / Memory belongs to a project's folder. Pick a project in the sidebar. | Memory, no project | |
+| Nothing proposed / Lessons from fix rounds, decisions and route suggestions appear here for you to approve. | Memory, empty | |
+| Could not read the proposals. / The knowledge ledger could not be read, so its proposals are missing. / Atman's proposals could not be read, so routes are missing. | Memory, failures | |
+| Rule, Lesson, Decision, Delivery, Pitfall, Route, Skill note, Agent note | type badge | a ledger "fact" is called a rule (ADR-12) |
+| Knowledge ledger / Atman | detail bar, where the proposal is from | |
+| Written by an agent. Shown as plain text; nothing in it runs. | detail, first line | |
+| What it says; Paths; Every path in the project; Evidence; Scope; Projects; This project; Every project (global); When it applies; When relevant; Always | detail | |
+| requested by the agent | badge beside always, global or a broad path | AC-7.1.3 |
+| Where it came from; Fix round {n} fixed {id}, {criterion}; Session {id}; No run is recorded for it.; Open the run's evidence | detail, trigger | AC-7.4.1 |
+| Approve; Reject; Forget | detail actions | Forget only for this folder's own store |
+| Approve in your terminal / Reject in your terminal / Forget in your terminal | sheet title | AC-7.1.7 |
+| Run this in your own terminal. Vajra asks you there to confirm; the app writes no approval and runs nothing. | sheet | |
+| When relevant (narrowest); Always (requested by the agent) | sheet, applies choice | the narrowest is selected |
+| Yes, apply it in every project / Yes, apply it to {paths} / The agent asked for every project. / The agent asked for a broad path. / Choose above to see the command. / To keep it narrower, reject it instead. | sheet, widening | no command until the box is ticked |
+| Forget deletes the text and keeps a tombstone in the ledger. | sheet, Forget | |
+| Command for your terminal; Copy command; Copied. Paste it in your terminal.; Could not copy. Select the command and copy it.; I ran it, refresh; Close | sheet | |

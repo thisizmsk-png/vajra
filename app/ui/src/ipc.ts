@@ -164,6 +164,43 @@ export type AskStarted = { ask_id: string; state: string; stream: string; lead_s
 export type DirectorGeneralState = "idle" | "thinking" | "running";
 /** One Director-General message to a run's Run lead, as the core recorded it. `owner_turn` is the owner message that
  *  covered it, `owner_confirmed` once the owner confirmed a held one, or null while it is held. */
+/** One Memory inbox proposal (J7, `memory_inbox`). Every text field is the agent's: shown as plain text only. */
+export type MemoryItem = {
+  source: "kb" | "atman";
+  id: string;
+  /** `global` or a project's 16-hex kb store id. */
+  store: string;
+  /** True only for a record in this folder's own store; another project's record is never "this project". */
+  own_store: boolean;
+  /** "here" only for this folder's own record; "global" for the global store and Atman; "other" for another project. */
+  scope: "here" | "global" | "other";
+  /** For "other": the registered project whose store it is, when known; null when unknown. */
+  store_name: string | null;
+  /** True when this kb id is also pending in another store: its commands are then bound to this record's store, or
+   *  withheld when the app can't bind them (another project's store). */
+  same_id_elsewhere?: boolean;
+  type: "rule" | "lesson" | "decision" | "delivery" | "pitfall" | "route" | "skill" | "agent";
+  title: string;
+  body: string;
+  paths: string[];
+  requested_applies: "always" | "on_topic";
+  /** What the agent asked for beyond the narrowest default (AC-7.1.3). */
+  requested_wide: ("always" | "global" | "broad_paths")[];
+  since: string;
+  evidence?: string;
+  warning?: string;
+  trigger: {
+    session: string | null;
+    campaign?: string;
+    run_id?: string;
+    fix_round: { round: number; criterion: string; criterion_id: string | null } | null;
+  };
+  /** The exact command for the owner's own terminal, per action; null when the action does not apply. */
+  commands: { approve: string | null; approve_always: string | null; reject: string | null; forget: string | null };
+};
+/** Items hold this project with global first, then other projects, each capped at 200; `counts` are the totals of each. */
+export type MemoryInbox = { items: MemoryItem[]; total: number; counts: { ours: number; others: number }; problems: ("kb" | "atman")[] };
+
 export type Relay = {
   action_id: string;
   run_id: string;
@@ -440,6 +477,8 @@ export const api = {
   resumeWorker: (worker: string) => call<Json>("resume_worker", { worker }),
   ledger: () => call<{ records: Json[] }>("ledger"),
   kbSearch: (query: string, k: number, repo: string) => call<{ hits: unknown; code: number | null }>("kb_search", { query, k, repo }),
+  /** J7 Memory inbox (AC-7.1.1): read-only. Approving happens in the owner's own terminal (AC-7.1.7). */
+  memoryInbox: (repo: string) => call<MemoryInbox>("memory_inbox", { repo }),
   takeOver: (stream: string, on: boolean) => call<Json>("take_over", { stream, on }),
   /** The session and directory of each campaign this app started (absent: started elsewhere). */
   resumeTargets: () => call<{ targets: Record<string, ResumeTarget> }>("resume_targets"),
