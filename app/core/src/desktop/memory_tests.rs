@@ -227,6 +227,24 @@ fn actions_are_terminal_commands_and_forget_needs_this_store() {
     assert_eq!(route["commands"]["approve_always"], Value::Null);
 }
 
+// PR 320 review: a record in another project's store is never marked as this project's, and gets no Forget here.
+#[test]
+fn only_this_folders_records_are_marked_own_store() {
+    let t = Tmp::new();
+    let mine = rec("kb-000001", STORE, "3", json!({}));
+    let other = rec("kb-000002", "aaaaaaaaaaaaaaaa", "2", json!({}));
+    let global = rec("kb-000003", "global", "1", json!({}));
+    t.kb(&pending(&[mine.clone(), other, global]), &pending(&[mine]), 0);
+    let r = t.app().memory_inbox(&t.repo()).unwrap();
+    let own: Vec<(&str, bool)> = r["items"].as_array().unwrap().iter().map(|i| (i["id"].as_str().unwrap(), i["own_store"].as_bool().unwrap())).collect();
+    assert_eq!(own, [("kb-000001", true), ("kb-000002", false), ("kb-000003", false)]);
+    assert_eq!(r["items"][1]["commands"]["forget"], Value::Null, "another project's record can't be forgotten from here");
+    // This folder has no pending records of its own: nothing is this project's.
+    let t2 = Tmp::new();
+    t2.kb(&pending(&[rec("kb-000002", "aaaaaaaaaaaaaaaa", "2", json!({}))]), &pending(&[]), 0);
+    assert_eq!(t2.app().memory_inbox(&t2.repo()).unwrap()["items"][0]["own_store"], false);
+}
+
 #[test]
 fn commands_refuse_ids_that_are_not_ids() {
     assert_eq!(command_for("approve", "kb", "kb-00000g", false, None), None);

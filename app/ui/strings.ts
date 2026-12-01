@@ -529,7 +529,7 @@ export const S = {
   },
   memory: {
     title: "Memory",
-    intro: "What runs propose to learn for this project. Nothing here shapes a run until you approve it.",
+    intro: "What runs propose to learn, in this project and others. Nothing here shapes a run until you approve it.",
     refresh: "Refresh",
     proposals: "Proposals",
     count: (shown: number, total: number) => (total > shown ? `Newest ${shown} of ${total}` : `${total}`),
@@ -550,7 +550,8 @@ export const S = {
     evidence: "Evidence",
     scope: "Scope",
     where: "Projects",
-    store: (s: string) => (s === "global" ? "Every project (global)" : "This project"),
+    store: (s: string, own: boolean) => (s === "global" ? "Every project (global)" : own ? "This project" : "Another project"),
+    otherProject: "From another project. Approving it here still applies it to that project, not this one.",
     applies: { on_topic: "When relevant", always: "Always" },
     requested: "requested by the agent",
     trigger: "Where it came from",

@@ -112,6 +112,7 @@ function Detail({ item, onAct }: { item: MemoryItem; onAct: (a: Action) => void 
       </div>
       <div className="v-panel__body v-memory__body">
         <p className="v-memory__note">{M.untrusted}</p>
+        {item.store !== "global" && !item.own_store && <p role="note" className="v-memory__warn v-memory__other">{M.otherProject}</p>}
         {item.body && (
           <div>
             <h3 className="v-memory__h">{M.body}</h3>
@@ -122,7 +123,7 @@ function Detail({ item, onAct }: { item: MemoryItem; onAct: (a: Action) => void 
           <h3 className="v-memory__h">{M.scope}</h3>
           <dl className="v-memory__dl">
             <dt>{M.where}</dt>
-            <dd>{M.store(item.store)}{wide.has("global") && <> <Badge status="warning">{M.requested}</Badge></>}</dd>
+            <dd>{M.store(item.store, item.own_store)}{wide.has("global") && <> <Badge status="warning">{M.requested}</Badge></>}</dd>
             <dt>{M.paths}</dt>
             <dd>
               {item.paths.length === 0 ? M.noPaths : <ul className="v-memory__paths">{item.paths.map((p) => <li key={p}><code>{plain(p)}</code></li>)}</ul>}

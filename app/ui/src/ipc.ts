@@ -162,6 +162,8 @@ export type MemoryItem = {
   id: string;
   /** `global` or a project's 16-hex kb store id. */
   store: string;
+  /** True only for a record in this folder's own store; another project's record is never "this project". */
+  own_store: boolean;
   type: "rule" | "lesson" | "decision" | "delivery" | "pitfall" | "route" | "skill" | "agent";
   title: string;
   body: string;

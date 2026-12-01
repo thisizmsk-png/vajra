@@ -207,8 +207,14 @@ impl App {
                 Vec::new()
             }
         };
-        // This folder's own store: the one `forget` acts on when run here. Unknown means Forget is not offered.
-        let here: Option<String> = pending(false)?.and_then(|v| v.first().map(|r| str_of(r, "store").to_string()));
+        // This folder's own records (`pending` without `--all` lists only this folder's store): the ones this view may
+        // call "this project", and the ones `forget` acts on when run here. Matched by store and id, so a record in
+        // another project's store is never labelled as this one's (PR 320 review). Unknown means none are.
+        let own: std::collections::HashSet<(String, String)> = pending(false)?
+            .unwrap_or_default()
+            .iter()
+            .map(|r| (str_of(r, "store").to_string(), str_of(r, "id").to_string()))
+            .collect();
         // Atman is optional on older engines: a missing script is "not installed", not a failure of the inbox.
         if self.bridge.scripts_dir.join("atman.sh").is_file() {
             match self.bridge.run(&Request::AtmanReview) {
@@ -227,7 +233,8 @@ impl App {
         let dir = repo.to_string_lossy().into_owned();
         for it in &mut items {
             let (src, id) = (str_of(it, "source").to_string(), str_of(it, "id").to_string());
-            let own = here.as_deref().is_some_and(|h| h == str_of(it, "store"));
+            let own = src == "kb" && own.contains(&(str_of(it, "store").to_string(), id.clone()));
+            it["own_store"] = json!(own);
             it["commands"] = json!({
                 "approve": command_for("approve", &src, &id, false, None),
                 "approve_always": command_for("approve", &src, &id, true, None).filter(|_| src == "kb"),

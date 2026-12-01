@@ -29,7 +29,7 @@ const project = { schema: "vajra.project/1", id: "p_1", name: "proj", rev: 1, ro
 function item(over: Partial<MemoryItem> = {}): MemoryItem {
   const id = over.id ?? "kb-000001";
   return {
-    source: "kb", id, store: "7983064f57bae28f", type: "lesson", title: `title ${id}`, body: "body text", paths: ["src/a.rs"],
+    source: "kb", id, store: "7983064f57bae28f", own_store: true, type: "lesson", title: `title ${id}`, body: "body text", paths: ["src/a.rs"],
     requested_applies: "on_topic", requested_wide: [], since: "2026-12-01T09:00:00Z",
     trigger: { session: "11111111-2222-3333-4444-555555555555", fix_round: null },
     commands: { approve: `${KB} approve ${id}`, approve_always: null, reject: `${KB} reject ${id}`, forget: `cd '${ROOT}' && ${KB} forget ${id}` },
@@ -58,8 +58,18 @@ describe("Memory inbox", () => {
     expect(within(detail).getByText("body text")).toBeTruthy();
     expect(within(detail).getByText("src/a.rs")).toBeTruthy();
     expect(within(detail).getByText(M.applies.on_topic)).toBeTruthy();
-    expect(within(detail).getByText(M.store("7983064f57bae28f"))).toBeTruthy();
+    expect(within(detail).getByText(M.store("7983064f57bae28f", true))).toBeTruthy();
+    expect(within(detail).queryByText(M.otherProject)).toBeNull();
     expect(within(detail).getByText(M.session("11111111-2222-3333-4444-555555555555"))).toBeTruthy();
+  });
+
+  // PR 320 review: another project's proposal is never labelled this project.
+  it("labels another project's proposal as such, never as this project", async () => {
+    show(inbox([item({ store: "aaaaaaaaaaaaaaaa", own_store: false })]));
+    const detail = await screen.findByRole("region", { name: "title kb-000001" });
+    expect(within(detail).getByText("Another project")).toBeTruthy();
+    expect(within(detail).queryByText("This project")).toBeNull();
+    expect(within(detail).getByText(M.otherProject)).toBeTruthy();
   });
 
   it("says how many there are when more than 200 wait", async () => {

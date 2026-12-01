@@ -482,7 +482,8 @@ vajra-156 J7 Memory inbox (US-7.1).
 | String | Where | Note |
 |---|---|---|
 | Memory | view tab, after History | new view |
-| What runs propose to learn for this project. Nothing here shapes a run until you approve it. | Memory, under the bar | |
+| What runs propose to learn, in this project and others. Nothing here shapes a run until you approve it. | Memory, under the bar | the inbox lists every project's pending records (PR 320 review) |
+| Another project / From another project. Approving it here still applies it to that project, not this one. | detail, Projects row and a note | a record in another project's store is never called "This project" |
 | Proposals; Newest {n} of {total} | list panel title and count | the count is the bare total when all are shown |
 | Open a project to see its memory / Memory belongs to a project's folder. Pick a project in the sidebar. | Memory, no project | |
 | Nothing proposed / Lessons from fix rounds, decisions and route suggestions appear here for you to approve. | Memory, empty | |
