@@ -1525,7 +1525,7 @@ impl App {
         }
         let out = self.bridge.run(&Request::Doctor).ok().filter(|o| o.exit() == Some(0));
         let verdict = match out {
-            None => Err(LeadError::GuardMissing("vajra doctor does not pass".into())),
+            None => Err(LeadError::DoctorFailed),
             Some(o) if crate::providers::install::sandbox::rule_active(&o.stdout) => Ok(()),
             Some(_) => Err(LeadError::SandboxOff),
         };

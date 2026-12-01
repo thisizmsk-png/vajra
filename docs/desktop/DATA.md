@@ -99,7 +99,8 @@ Claude settings and credentials, the app's own data folder, `~/.ssh`, `~/.aws`, 
 `~/.docker/config.json`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, plus `.env` and SSH key files in the
 repo, and every other project's folder (`app/core/src/control/lead_settings.rs`). It will not start unless the install
 doctor passes and reports Claude Code's OS sandbox as active with its write-deny on the app's data folder; otherwise the app
-refuses the ask with `action: "enable_sandbox"` and a "Turn on the sandbox" button (`app/core/src/desktop/lead.rs`,
+refuses the ask with `reason: "sandbox_off"`, `action: "enable_sandbox"` and a "Turn on the safety sandbox" button; a
+doctor that fails outright answers `reason: "doctor_failed"` (setup not finished) instead (`app/core/src/desktop/lead.rs`,
 `doctor_ok`; `SANDBOX_NEEDED` in `app/core/src/control/lead.rs`).
 
 **Turning the sandbox on (AC-3.4.10).** Welcome, Settings > Providers and the Director-General's refusal offer the same

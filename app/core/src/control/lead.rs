@@ -31,6 +31,9 @@ pub enum LeadError {
     /// The doctor passes but doesn't report the OS sandbox with its denyWrite on the app dir as active (AC-3.4.10). Same
     /// code as `GuardMissing`, plus `action: "enable_sandbox"` so the window offers the reviewed settings change.
     SandboxOff,
+    /// vajra-doctor itself fails (for example the hooks aren't registered yet). Same code, `reason: "doctor_failed"`, so
+    /// the window can name the setup step rather than show free text.
+    DoctorFailed,
     ClaudeNotFound,
     NoInit,
     ToolsMismatch,
@@ -61,7 +64,7 @@ impl LeadError {
             Self::ReadOnly(_) => "read_only",
             Self::Busy => "lead_busy",
             Self::TurnsFull => "turns_full",
-            Self::GuardMissing(_) | Self::SandboxOff => "lead_guard_missing",
+            Self::GuardMissing(_) | Self::SandboxOff | Self::DoctorFailed => "lead_guard_missing",
             Self::ClaudeNotFound => "claude_not_found",
             Self::NoInit => "lead_no_init",
             Self::ToolsMismatch => "lead_tools_mismatch",
@@ -84,6 +87,7 @@ impl LeadError {
             Self::Invalid(d) | Self::GuardMissing(d) => Some(d.clone()),
             Self::ReadOnly(d) => Some((*d).to_string()),
             Self::SandboxOff => Some(SANDBOX_NEEDED.into()),
+            Self::DoctorFailed => Some(DOCTOR_FAILED.into()),
             Self::TurnsFull => Some("Two Director-General turns are running, the most the app runs at once. Ask again when one finishes.".into()),
             Self::NotAProject(_) => Some(NOT_A_PROJECT.into()),
             Self::ProjectArchived => Some(PROJECT_ARCHIVED.into()),
@@ -101,8 +105,12 @@ impl LeadError {
         if let Self::ProjectsUnavailable { detail, fix, path } = self {
             return serde_json::json!({"error": self.code(), "detail": detail, "fix": fix, "path": path});
         }
+        // Typed reasons, so the window maps them to a setup step instead of reading the detail text.
         if let Self::SandboxOff = self {
-            return serde_json::json!({"error": self.code(), "detail": SANDBOX_NEEDED, "action": "enable_sandbox"});
+            return serde_json::json!({"error": self.code(), "reason": "sandbox_off", "detail": SANDBOX_NEEDED, "action": "enable_sandbox"});
+        }
+        if let Self::DoctorFailed = self {
+            return serde_json::json!({"error": self.code(), "reason": "doctor_failed", "detail": DOCTOR_FAILED});
         }
         if let Self::StaleGeneration(g) = self {
             return serde_json::json!({"error": self.code(), "detail": STALE_CONVERSATION, "current_generation": g});
@@ -117,7 +125,8 @@ impl LeadError {
 /// What the human sees when the doctor doesn't report the OS sandbox (with its denyWrite on the app dir) as active. One
 /// line: why, and what to do. The window puts a "Turn on the sandbox" action beside it (AC-3.4.10); `/sandbox` alone
 /// doesn't add the denyWrite, so the line doesn't send the user there.
-pub const SANDBOX_NEEDED: &str = "Asking the Director-General needs Claude Code's OS sandbox, with Vajra's write rule on this app's data folder. Turn on the sandbox, review the change, then ask again.";
+pub const SANDBOX_NEEDED: &str = "The Director-General needs the safety sandbox: a local setting that keeps agents out of files outside your project, including this app's data. Turn it on in Setup, then ask again.";
+pub const DOCTOR_FAILED: &str = "Vajra's setup isn't finished, so the Director-General can't start yet. Finish the steps in Setup, then ask again.";
 pub const NOT_A_PROJECT: &str = "This folder is not a project. Add it as a project first.";
 pub const PROJECT_ARCHIVED: &str = "This project is archived. Restore it to use it again.";
 pub const PROJECT_MISSING: &str = "This project is no longer in the app's project list.";

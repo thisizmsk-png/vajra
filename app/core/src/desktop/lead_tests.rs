@@ -946,6 +946,7 @@ fn lead_is_unavailable_when_the_doctor_passes_but_the_sandbox_denywrite_is_off()
     assert_eq!(code(&e), "lead_guard_missing");
     assert!(e["detail"].as_str().unwrap_or_default()== SANDBOX_NEEDED, "{e}");
     assert_eq!(e["action"], "enable_sandbox", "the window offers the reviewed change, not a bare /sandbox");
+    assert_eq!(e["reason"], "sandbox_off", "a typed reason the window maps to the setup step");
     assert!(t.ledger().is_empty() && t.files("stdin.").is_empty(), "nothing recorded or spawned");
     // Once the sandbox is on, the same ask goes through.
     std::fs::write(&doctor, DOCTOR_OK).unwrap();
@@ -2264,6 +2265,18 @@ fn the_sandbox_change_is_refused_while_a_terminal_is_live() {
     // The token was spent on the refusal: a later apply needs a fresh click.
     app.set_terminals_live(Arc::new(|| false));
     assert_eq!(code(&app.sandbox_apply(&token).unwrap_err()), "consent_required");
+}
+
+#[test]
+fn a_failing_doctor_is_a_typed_reason_not_free_text() {
+    let t = Tmp::new();
+    let app = t.app();
+    let doctor = t.home().join(".claude/skills/vajra/scripts/vajra-doctor.sh");
+    std::fs::write(&doctor, "#!/bin/sh\necho 'FAIL  settings.json: does not exist'\nexit 1\n").unwrap();
+    let e = app.ask_lead(RUN_ID, "hi").unwrap_err();
+    assert_eq!((code(&e), e["reason"].as_str()), ("lead_guard_missing", Some("doctor_failed")), "{e}");
+    assert!(e.get("action").is_none(), "turning on the sandbox alone would not fix this");
+    assert!(t.ledger().is_empty() && t.files("stdin.").is_empty(), "nothing recorded or spawned");
 }
 
 #[test]

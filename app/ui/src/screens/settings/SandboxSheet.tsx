@@ -41,8 +41,9 @@ export function sandboxState(a: SandboxAnswer | null): "on" | "off" | "unknown" 
   return a.plan.changes.length === 0 ? "on" : "off";
 }
 
-/** The sheet. `start` opens it on its plan at once (the Director-General's action); `done` fires after an apply. */
-export function SandboxSheet({ start = false, done, autoFocus = false }: { start?: boolean; done?: (r: SandboxResult) => void; autoFocus?: boolean }) {
+/** The sheet. `start` opens it on its plan at once (the Director-General's action); `done` fires after an apply with
+ *  its result; `reload` (the setup step's refresh, same shape as the engine's one-click sheet) runs after any apply. */
+export function SandboxSheet({ start = false, done, reload, autoFocus = false }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const titleId = useId();
   const plan = useCallback(() => {
@@ -62,6 +63,7 @@ export function SandboxSheet({ start = false, done, autoFocus = false }: { start
       if (!result) return setS({ at: "error", detail: S.setup.unreadable });
       setS({ at: "done", plan: p, result });
       done?.(result);
+      await reload?.();
     } catch (e) {
       const words = isIpcError(e) ? C.refused[e.error] : undefined;
       setS({ at: "error", detail: words ?? problemDetail(e) });

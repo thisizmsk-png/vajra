@@ -87,10 +87,10 @@ describe("state of the sandbox", () => {
   });
 });
 
-function sheet(replies: Record<string, unknown>) {
+function sheet(replies: Record<string, unknown>, reload?: () => Promise<void>) {
   const ipc = fakeIpc(replies);
   setTransport(ipc.transport);
-  render(<SandboxSheet />);
+  render(<SandboxSheet reload={reload} />);
   return ipc;
 }
 
@@ -106,11 +106,12 @@ describe("the sandbox sheet", () => {
   });
 
   it("mints a token for the shown plan's hash on Apply and applies with that token only", async () => {
+    let reloaded = 0;
     const ipc = sheet({
       sandbox_plan: PLAN,
       sandbox_consent: { token: "t".repeat(32) },
       sandbox_apply: { outcome: "applied", reason: null, backup: "/data/sandbox-backups/settings-1.json", doctor: { active: true, exit: 0, lines: ["PASS  Vajra Desktop app dir write-protected by the OS sandbox (denyWrite active)"] } },
-    });
+    }, async () => { reloaded++; });
     fireEvent.click(screen.getByRole("button", { name: C.review }));
     fireEvent.click(await screen.findByRole("button", { name: C.apply }));
     expect(await screen.findByText(C.outcome.applied)).toBeTruthy();
@@ -119,6 +120,12 @@ describe("the sandbox sheet", () => {
     expect(ipc.calls[2].args).toEqual({ token: "t".repeat(32) });
     expect(screen.getByLabelText(C.doctorLines).textContent).toContain("denyWrite active");
     expect(screen.getByText(C.backup("/data/sandbox-backups/settings-1.json"))).toBeTruthy();
+    await waitFor(() => expect(reloaded).toBe(1));
+  });
+
+  it("never sends the user to another app or says cloud", () => {
+    const all = JSON.stringify(S.sandbox) + JSON.stringify(S.welcome.sandbox);
+    expect(all).not.toMatch(/\/sandbox|cloud sandbox|Claude Code|enable-sandbox/i);
   });
 
   it("says the old file was put back when the doctor check fails", async () => {
