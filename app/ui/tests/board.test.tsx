@@ -1,4 +1,6 @@
 // FG-06 (ADR-15 §4.2, D6 A, D7): one campaign's board, 4 lanes plus a needs-you badge, read-only.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
@@ -29,6 +31,7 @@ const ok = {
   inbox: { count: 1, items: [{ id: "i1", kind: "plan", campaign: "c1", origin: "app", created: "", age_s: 3, title: "Deploy to staging", body: "", actions: [] }] },  list_campaigns: { campaigns: [] },
   resume_targets: { targets: {} },
 };
+const switcher = () => screen.getByRole("group", { name: S.board.switchLane });
 const lane = (name: string) => screen.getByRole("region", { name: new RegExp(`^${name},`) });
 
 afterEach(() => { cleanup(); setTransport(); });
@@ -134,5 +137,92 @@ describe("Board", () => {
     await act(async () => { answerOld(overview); });
     expect(screen.getByText("Token bucket, newer")).toBeTruthy();
     expect(screen.queryByText("Design the limiter")).toBeNull();
+  });
+
+  // V10: at 960 px with the project column open four lanes would scroll sideways; a switcher shows one at a time.
+  it("has a lane switcher with each lane's count and what needs you, and the lane it selects is the one that shows", async () => {
+    mount(ok);
+    await screen.findByText("Token bucket");
+    const tabs = within(switcher()).getAllByRole("button");
+    expect(tabs.map((t) => t.textContent)).toEqual(expect.arrayContaining([expect.stringContaining(S.board.lanes.review)]));
+    const review = within(switcher()).getByRole("button", { name: new RegExp(`^${S.board.lanes.review}`) });
+    expect(review.textContent).toContain(S.board.laneNeedsYou(1));
+    expect(review.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(review);
+    expect(review.getAttribute("aria-pressed")).toBe("true");
+    expect(lane(S.board.lanes.review).hasAttribute("data-current")).toBe(true);
+    expect(lane(S.board.lanes.backlog).hasAttribute("data-current")).toBe(false);
+  });
+
+  it("arrow-right into the next lane switches to it, so focus is never left on a hidden card", async () => {
+    mount(ok);
+    await screen.findByText("Token bucket");
+    const docs = screen.getByRole("button", { name: /Docs/ });
+    docs.focus();
+    fireEvent.keyDown(docs, { key: "ArrowRight" });
+    expect(lane(S.board.lanes.running).hasAttribute("data-current")).toBe(true);
+    expect(within(lane(S.board.lanes.running)).getAllByRole("button").some((b) => b === document.activeElement)).toBe(true);
+  });
+
+  it("keeps the one tab stop on a card of the lane that shows, even when the active card is in another lane", async () => {
+    mount(ok);
+    await screen.findByText("Token bucket");
+    const docs = screen.getByRole("button", { name: /Docs/ });
+    fireEvent.focus(docs); // the active card is in Backlog
+    fireEvent.click(within(switcher()).getByRole("button", { name: new RegExp(`^${S.board.lanes.done}`) }));
+    const stops = within(lane(S.board.lanes.done)).getAllByRole("button").filter((b) => b.getAttribute("tabindex") === "0");
+    expect(stops.length).toBe(1);
+    expect(docs.getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("the stylesheet folds the lanes into one under 880 px and shows only the chosen lane", () => {
+    const css = readFileSync(resolve(__dirname, "../src/shell/frame.css"), "utf8");
+    expect(css).toMatch(/@container board \(max-width: 879px\)/);
+    expect(css).toMatch(/\.v-lane:not\(\[data-current\]\) \{ display: none; \}/);
+    expect(css).toMatch(/\.v-board__switch \{ display: none; \}/);
+  });
+
+  // V06: a failed source is unknown or stale, never "nothing", and says so where its cards are counted.
+  it("a failed evidence read is said, not shown as no criteria; Retry reads it again", async () => {
+    let fail = true;
+    const ipc = fakeIpc({ ...ok, evidence_list: () => { if (fail) throw { error: "boom" }; return ok.evidence_list; } });
+    setTransport(ipc.transport);
+    render(<ProjectsProvider><CurrentProject.Provider value={current}><Board /></CurrentProject.Provider></ProjectsProvider>);
+    const note = await screen.findByText(S.board.evidenceFailed(null));
+    expect(screen.getByText("Token bucket")).toBeTruthy();
+    fail = false;
+    fireEvent.click(within(note.closest("p")!).getByRole("button", { name: S.states.retry }));
+    await waitFor(() => expect(screen.queryByText(S.board.evidenceFailed(null))).toBeNull());
+    expect(within(lane(S.board.lanes.done)).getByText("Design the limiter")).toBeTruthy();
+  });
+
+  it("when the evidence read fails after one worked, the last answer stays, stamped with its time", async () => {
+    let fail = false;
+    const ipc = fakeIpc({ ...ok, evidence_list: () => { if (fail) throw { error: "boom" }; return ok.evidence_list; } });
+    setTransport(ipc.transport);
+    render(<ProjectsProvider><CurrentProject.Provider value={current}><Board /></CurrentProject.Provider></ProjectsProvider>);
+    await screen.findByText("Design the limiter");
+    fail = true;
+    act(() => { ipc.emit("changed", {}); });
+    const note = await screen.findByText(/Done and criteria counts are from /);
+    expect(note.textContent).toMatch(/\d/);
+    expect(within(lane(S.board.lanes.done)).getByText("Design the limiter")).toBeTruthy();
+    expect(screen.getByText(S.board.criteria(1, 2))).toBeTruthy();
+  });
+
+  it("a failed inbox read says the needs-you cards are unknown, and keeps the last ones", async () => {
+    let fail = false;
+    const ipc = fakeIpc({ ...ok, inbox: () => { if (fail) throw { error: "boom" }; return ok.inbox; } });
+    setTransport(ipc.transport);
+    render(<ProjectsProvider><CurrentProject.Provider value={current}><Board /></CurrentProject.Provider></ProjectsProvider>);
+    await screen.findByText("Deploy to staging");
+    fail = true;
+    act(() => { ipc.emit("changed", { snapshot_needed: true }); });
+    await screen.findByText(/The inbox could not be read/);
+    expect(screen.getByText("Deploy to staging")).toBeTruthy();
+    const note = screen.getByText(/The inbox could not be read/);
+    fail = false;
+    fireEvent.click(within(note.closest("p")!).getByRole("button", { name: S.states.retry }));
+    await waitFor(() => expect(screen.queryByText(/The inbox could not be read/)).toBeNull());
   });
 });

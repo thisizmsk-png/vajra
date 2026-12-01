@@ -3,6 +3,8 @@ import { Icon, Kbd, ariaShortcut } from "../components/ui/base";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { PaletteHost, usePaletteOpener } from "./palette";
 import { api } from "./ipc";
+import { problemDetail } from "./screens/states";
+import { rememberRefusal } from "./screens/home/refusal";
 import { toHash, useRoute } from "./router";
 import type { Screen } from "./router";
 import { REGISTRY } from "./screens/registry";
@@ -15,6 +17,7 @@ import type { Current } from "./projects/current";
 import { ProjectTabs, stateText } from "./shell/ProjectTabs";
 import { ProjectColumn } from "./shell/ProjectColumn";
 import { FindRepos } from "./shell/FindRepos";
+import { ImportWorktrees } from "./shell/ImportWorktrees";
 
 // Only a first launch needs the welcome, so it is its own chunk: the idle shell never loads it.
 const Welcome = lazy(() => import("./welcome/Welcome").then((m) => ({ default: m.Welcome })));
@@ -126,13 +129,17 @@ function Frame() {
         if (typeof picked !== "string" || !picked) return;
         // Add project must add the project: a folder that only fills the launcher's field is "not a project" when Start
         // asks the core to run in it. A folder the core refuses (nested, home, ...) still fills the field, and Start says why.
-        try { await api.projectAdd(picked); P.reload(); } catch { /* the launcher's Start reports it */ }
-        go("orch", { new: "1", repo: picked, pick: `${Date.now()}-${++pickCount.current}` }, null);
+        // The path stays in the field either way; a refusal is said beside it at once, not held back until Start (V09).
+        const pick = `${Date.now()}-${++pickCount.current}`;
+        try { await api.projectAdd(picked); P.reload(); } catch (e) { rememberRefusal(pick, problemDetail(e)); }
+        go("orch", { new: "1", repo: picked, pick }, null);
         setAdding(true);
       },
       () => { go("orch", { new: "1" }, null); setAdding(true); },
     );
   };
+  // Import existing worktrees (US-1.4): beside Add project in the title bar and in the palette.
+  const [importing, setImporting] = useState(false);
   const onLauncher = route.screen === "orch" && !!route.params.new;
   useEffect(() => {
     if (!adding || !onLauncher) return;
@@ -213,6 +220,7 @@ function Frame() {
     ...(project && route.screen !== "files" ? [{ id: "v-files", label: S.frame.show(S.views.files), group: "go" as const, run: () => go("files", {}, pid) }] : []),
     ...(route.screen === "settings" ? [] : [{ id: "settings", label: S.frame.openSettings, keys: ["⌘", ","], run: () => openSettings() }]),
     { id: "add", label: S.frame.addProject, run: addProject },
+    { id: "import", label: S.frame.importer.open, run: () => setImporting(true) },
   ];
 
   const skip = () => {
@@ -234,7 +242,12 @@ function Frame() {
           <a className="v-skip" href="#v-main" onClick={(e) => { e.preventDefault(); skip(); }}>{S.shell.skip}</a>
           <header className="v-tb" data-tauri-drag-region>
             {P.projects.length > 0 ? (
-              <ProjectTabs projects={P.projects} summaries={P.summaries} current={pid} view={route.screen} onAdd={addProject} />
+              <>
+                <ProjectTabs projects={P.projects} summaries={P.summaries} current={pid} view={route.screen} onAdd={addProject} />
+                <button type="button" className="v-icon-btn" aria-label={S.frame.importer.open} title={S.frame.importer.open} onClick={() => setImporting(true)}>
+                  <Icon name="branch" />
+                </button>
+              </>
             ) : (
               <>
                 {/* With no project, orch and launch both show Home, which says the core is down once, with one retry for
@@ -243,9 +256,12 @@ function Frame() {
                 {P.state === "error" && !homeShown && <button type="button" className="v-sb-btn" onClick={P.reload}>{S.states.retry}</button>}
                 {P.state === "ok" && !welcoming && <FindRepos onAdded={P.reload} />}
                 <button type="button" className="v-tb__add" onClick={addProject}><Icon name="plus" size={12} />{S.frame.addProject}</button>
+                {P.state === "ok" && <button type="button" className="v-tb__add" onClick={() => setImporting(true)}><Icon name="branch" size={12} />{S.frame.importer.open}</button>}
               </>
             )}
             <Search />
+            {/* Mounted only while open: nothing of it lives in the idle window. */}
+            {importing && <ImportWorktrees open={true} onClose={() => setImporting(false)} onImported={P.reload} onAddByPath={addProject} />}
           </header>
           {showColumn && project && (
             <ProjectColumn project={project} campaigns={current.campaigns} crew={crew} route={route} liveCampaigns={P.liveCampaigns ?? null}
