@@ -98,8 +98,13 @@ Legend: `●` in progress, `◐` claimed, `◌` ready, `○` pending, `✓` done
 +----------------------------------------------------------------------------------------+
 ```
 
-960x600: the form keeps one column; Preflight collapses to one summary line ("4 of 4 checks pass,
-sandbox off") that expands on click; Resume list scrolls below.
+960x600: the form keeps one column; Resume list scrolls below.
+
+**Changed 2026-12-01 (owner; AC-1.3.8).** The Preflight panel drawn above is no longer on the main
+path at any width. Under the form the screen shows one line: "Ready", or the one thing in the way in
+plain words with one button ("Continue setup"). Every check, pass or fail, with its version, location
+and fix command, is behind a small "Details". Reason: nobody should read nine rows to learn that one
+needs a click, and no fix on the main path is a command to type.
 
 ### 4.2 Crew view (J2)
 
@@ -283,9 +288,21 @@ in "..." and open their confirm or form. 560 px wide, centered; at 960 it is 520
 
 ## 5. Key flows
 
+**F0 Setup, then the first run** (AC-1.3.9, AC-1.3.10, AC-1.1.8; owner 2026-12-01)
+1. First launch opens Setup: five steps (project folder, Claude Code, engine, safety, agents). The one
+   that needs you is open, with its button first and one sentence on why. Details holds the rest.
+2. Each step turns Ready by itself (a sign-in ending, an install finishing, coming back to the window).
+   Leaving for any view and returning, or reopening the app, shows the same steps at once.
+3. With all five ready, Setup says so and opens the Director-General. You say what you want, in as few
+   words as you like. It drafts a run proposal: title, plan, acceptance criteria.
+4. You press Start run on the proposal. The Director-General never starts a run.
+The chat is usable before setup is finished; it carries one line naming the step that needs you, and a
+proposal's Start run is held, with that reason beside it, until setup is done.
+
 **F1 Start a run** (US-1.1, US-1.3)
 1. Cmd-1 opens Home; focus lands on Ask.
-2. Preflight runs on open (cached 60 s). Any FAIL disables Start run and names the fix.
+2. Preflight runs on open (cached 60 s). Any FAIL disables Start run; the screen names one blocker with
+   the button that fixes it, and the rows are in Details (AC-1.3.8).
 3. Pick repository (recent list) and base branch; max rounds defaults to 3; Advanced holds workers at once.
 4. Cmd-Enter starts. The app creates the run session and shows Crew with the Run node selected and its
    terminal read-only. Crew's action bar names the run and its status.

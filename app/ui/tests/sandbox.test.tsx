@@ -84,7 +84,8 @@ describe("state of the sandbox", () => {
     // Setup's safety step: off needs you (the Director-General cannot be asked without it), on is ready, and before
     // the engine is in it waits for the engine rather than being a blocker of its own.
     const engine = { installed: true, command: "", state: "installed" as const, one_click: true, reason: null, line: null, agents_missing: 0 };
-    const at = (sandbox: "on" | "off" | "needsEngine") => derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [], engine, sandbox }).steps.safety;
+    const claude = { row: { id: "claude", name: "Claude Code", state: "installed" as const, version: "2.1", path: null, reason_code: null, commands: [], docs_url: "https://x.y", can_sign_in: true, one_click: false }, login: "signed_in" as const, startable: true };
+    const at = (sandbox: "on" | "off" | "needsEngine") => derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [claude], engine, sandbox }).steps.safety;
     expect([at("off").kind, at("off").ready]).toEqual(["warn", false]);
     expect([at("on").kind, at("on").ready]).toEqual(["pass", true]);
     expect([at("needsEngine").kind, at("needsEngine").ready]).toEqual(["todo", false]);

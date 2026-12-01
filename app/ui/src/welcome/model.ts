@@ -118,7 +118,10 @@ export function derive(i: Inputs): Model {
     : (eng.agents_missing ?? 0) > 0 ? need("agents", C.agents.missingSummary(eng.agents_missing!))
     : pass("agents", C.agents.readySummary);
 
-  const steps = { folder, claude, engine, safety, agents };
+  const all = { folder, claude, engine, safety, agents };
+  const first = STEPS.find((s) => !all[s].ready) ?? null;
+  // One blocker at a time: only the first step that needs you says so. A later one keeps its summary and reads "Not yet".
+  const steps = Object.fromEntries(STEPS.map((s) => [s, s !== first && all[s].kind === "warn" && !all[s].ready ? { ...all[s], kind: "todo" as const, word: C.word.todo } : all[s]])) as Record<StepId, Step>;
   const loading = i.agents === "loading" || i.engine === "loading" || i.sandbox === "loading";
-  return { steps, first: STEPS.find((s) => !steps[s].ready) ?? null, ready: STEPS.filter((s) => steps[s].ready).length, loading };
+  return { steps, first, ready: STEPS.filter((s) => steps[s].ready).length, loading };
 }

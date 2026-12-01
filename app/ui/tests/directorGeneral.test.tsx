@@ -708,3 +708,63 @@ describe("messages to Run leads (the Director-General passes on what you asked)"
     expect(screen.queryByRole("article", { name: S.dg.relay.card("20261106-2140") })).toBeNull();
   });
 });
+
+// The owner types a few words; the Director-General drafts the run; the owner clicks Start. The Director-General
+// never starts one itself, and what was typed is never what the engine is asked.
+describe("a run drafted by the Director-General", () => {
+  const drafted = "Add a dark mode\n\nPlan:\n1. Add a theme token set\n2. Wire the toggle in Settings\n\nAcceptance criteria:\n- The toggle switches every screen\n- Contrast stays at 4.5:1";
+
+  it("shows the drafted title, plan and acceptance criteria as one proposal, and only Start run starts it", async () => {
+    const item = proposal({ title: "Add a dark mode", ask: drafted, body: drafted });
+    const { f } = mount({ stream_window: win(["you\tdark mode", "lead\tI drafted a run for it."]), start_proposal: { action_id: "x", state: "started", run: {} } }, cur({ proposals: [item] }));
+    const card = await screen.findByRole("article", { name: S.dg.proposal });
+    // The three-word ask the person typed is in the transcript; the card carries the drafted run.
+    expect(screen.getByText("dark mode")).toBeTruthy();
+    expect(within(card).getByRole("heading", { name: "Add a dark mode" })).toBeTruthy();
+    const ask = card.querySelector(".v-prop__ask")!;
+    expect(ask.textContent).toBe(drafted);
+    expect(ask.textContent).toMatch(/Plan:[\s\S]*Acceptance criteria:/);
+    expect(screen.getByText(S.dg.proposalLede)).toBeTruthy();
+    // Reading it starts nothing.
+    expect(f.calls.some((c) => /start/.test(c.cmd))).toBe(false);
+    fireEvent.click(within(card).getByRole("button", { name: S.dg.start }));
+    await waitFor(() => expect(f.calls.filter((c) => c.cmd === "start_proposal")).toHaveLength(1));
+    expect(f.calls.find((c) => c.cmd === "start_proposal")?.args).toMatchObject({ id: item.id, proposalSha256: item.proposal_sha256 });
+  });
+
+  it("takes an ask of any length: three letters are sent as typed, with no minimum shown", async () => {
+    const { f } = mount({ ask_lead: { ask_id: "k1", stream: STREAM, generation: 3 } });
+    const box = composer();
+    await waitFor(() => expect(box.hasAttribute("readonly")).toBe(false));
+    fireEvent.change(box, { target: { value: "fix" } });
+    fireEvent.click(screen.getByRole("button", { name: S.dg.send }));
+    await waitFor(() => expect(f.calls.some((c) => c.cmd === "ask_lead")).toBe(true));
+    expect((f.calls.find((c) => c.cmd === "ask_lead")?.args as { text: string }).text).toBe("fix");
+    expect(document.body.textContent).not.toMatch(/at least|characters|say a little more/i);
+    expect(box.getAttribute("placeholder")).toBe(S.dg.askPlaceholder);
+  });
+
+  it("while setup is unfinished, Start run is held with the reason and the way to setup beside it; Dismiss still works", async () => {
+    const item = proposal({ title: "Add a dark mode", ask: drafted });
+    const { f } = mount({ dismiss_proposal: { action_id: "x", state: "done" } }, cur({ proposals: [item], setup: true, setupNext: "engine" }));
+    const card = await screen.findByRole("article", { name: S.dg.proposal });
+    const start = within(card).getByRole("button", { name: S.dg.start });
+    expect(start.getAttribute("aria-disabled")).toBe("true");
+    const why = within(card).getByText(S.dg.startNeedsSetup, { exact: false });
+    expect(start.getAttribute("aria-describedby")).toBe(why.id);
+    expect(within(card).getByRole("link", { name: S.dg.setup.open }).getAttribute("href")).toBe("#/p/p_1/launch?setup=1");
+    fireEvent.click(start);
+    expect(f.calls.some((c) => c.cmd === "start_proposal")).toBe(false);
+    // The one line above the chat names the step.
+    expect(screen.getByText(S.dg.setup.next.engine)).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: S.dg.dismiss }));
+    await waitFor(() => expect(f.calls.some((c) => c.cmd === "dismiss_proposal")).toBe(true));
+  });
+
+  it("with setup done, there is no setup line and Start run is on", async () => {
+    mount({}, cur({ proposals: [proposal()] }));
+    const card = await screen.findByRole("article", { name: S.dg.proposal });
+    expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).not.toBe("true");
+    expect(screen.queryByRole("link", { name: S.dg.setup.open })).toBeNull();
+  });
+});

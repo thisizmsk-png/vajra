@@ -117,7 +117,7 @@ function EngineFacts({ p }: { p: SetupPlan }) {
 /** `guided` (the setup flow): the plan is read as soon as the sheet shows (reading it changes nothing), so installing is
  * one click; the sheet says in a sentence what will be added, and the exact command, hash and file lists are under
  * Details, there before the click. `label` names the button. Settings leaves both out and shows everything. */
-export function OneClick({ row, reload, opened, guided = false, label }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string }) {
+export function OneClick({ row, reload, opened, guided = false, label, why }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const titleId = useId();
   const out = useOutput(`setup-${row.id}`, s.at === "running");
@@ -151,12 +151,15 @@ export function OneClick({ row, reload, opened, guided = false, label }: { row: 
     }
     await reload();
   };
+  if (s.at === "idle" && guided) return why ? <Text variant="body-sm" muted>{why}</Text> : null;
   if (s.at === "idle") {
     return <div className="v-setup__actions"><Button size="sm" onClick={plan}>{eng ? C.enginePlan : C.planOneClick(row.name)}</Button></div>;
   }
-  if (s.at === "planning") return <LoadingRows rows={2} label={eng ? C.enginePlanning : C.planning} />;
-  if (s.at === "error") return <Problem title={C.planFailed} detail={s.detail} retry={plan} />;
-  if (s.at === "manual") return <Text variant="body-sm" muted>{(eng ? C.engineManual[s.code] : C.manual[s.code]) ?? C.manualOther}</Text>;
+  // The step's sentence stays under whatever the sheet is showing, so the step never reads as a bare spinner or error.
+  const whyLine = guided && why ? <Text variant="body-sm" muted>{why}</Text> : null;
+  if (s.at === "planning") return <><LoadingRows rows={1} label={eng ? C.enginePlanning : C.planning} />{whyLine}</>;
+  if (s.at === "error") return <><Problem title={C.planFailed} detail={s.detail} retry={plan} />{whyLine}</>;
+  if (s.at === "manual") return <><Text variant="body-sm" muted>{(eng ? C.engineManual[s.code] : C.manual[s.code]) ?? C.manualOther}</Text>{whyLine}</>;
   const p = s.plan;
   const verb = eng ? C.engineVerb[p.engine?.case ?? "fresh"] ?? C.engineVerb.fresh : row.state === "broken" ? C.repair(row.name) : C.install(row.name);
   const notes = eng ? C.engineNote : C.note;
@@ -208,6 +211,7 @@ export function OneClick({ row, reload, opened, guided = false, label }: { row: 
         )}
         {p.needs_admin && <Text variant="body-sm">{C.admin[p.needs_admin.reason] ?? C.admin.not_writable}</Text>}
         {progress}
+        {why && <Text variant="body-sm" muted>{why}</Text>}
         <details className="v-wel__details">
           <summary>{S.welcome.details}</summary>
           <div className="v-wel__detailsbody">

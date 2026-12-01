@@ -164,8 +164,7 @@ export function ClaudeBody({ agents, tools, onInstallTools, reload, error }: Cla
     if (row?.one_click) {
       return (
         <>
-          <OneClick row={row} reload={reload} opened={() => undefined} guided label={C.claude.install} />
-          <Text variant="body-sm" muted>{C.claude.installWhy}</Text>
+          <OneClick row={row} reload={reload} opened={() => undefined} guided label={C.claude.install} why={C.claude.installWhy} />
         </>
       );
     }
@@ -213,10 +212,10 @@ export function EngineBody({ engine, reload, why = C.engine.why, label }: { engi
   const offer = engine.one_click || opened;
   return (
     <>
-      {offer && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} guided label={label} />}
+      {offer && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} guided label={label} why={why} />}
       {!offer && !engine.installed && !engine.line && <Text variant="body-sm">{engine.reason === "leftover_folder" ? C.engine.leftover : C.engine.noBundle}</Text>}
       {!offer && !engine.installed && engine.line && <Text variant="body-sm">{C.engine.cannotInstall}</Text>}
-      <Text variant="body-sm" muted>{why}</Text>
+      {!offer && <Text variant="body-sm" muted>{why}</Text>}
       {!engine.installed && !offer && <TerminalLine engine={engine} />}
     </>
   );
@@ -239,8 +238,9 @@ export function SafetyBody({ sandbox, guardOff, line, reload }: { sandbox: Read<
   // The sheet reads the exact change at once (reading changes nothing) and shows it with its Apply button.
   return (
     <>
+      {/* The sentence first here: the change under it is long, and its Apply button sits at its end. */}
+      <Text variant="body-sm">{C.safety.why}</Text>
       {sandbox !== "needsEngine" && <SandboxSheet start reload={reload} autoFocus />}
-      <Text variant="body-sm" muted>{C.safety.why}</Text>
     </>
   );
 }

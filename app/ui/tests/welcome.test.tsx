@@ -629,6 +629,16 @@ describe("setup: what each step means (pure)", () => {
     expect(derive({ ...done, engine: eng({ agents_missing: 4 }) }).steps.agents.summary).toBe(W.agents.missingSummary(4));
   });
 
+  // "Show ONE blocker": two steps can be unfinished, but only the first says it needs you.
+  it("only one step says Needs you at a time: a later unfinished step reads Not yet and keeps its summary", () => {
+    const m = derive({ ...done, agents: [agent("installed", "signed_out")], engine: eng({ installed: false, state: "missing" }), sandbox: "needsEngine" });
+    expect(m.first).toBe("claude");
+    expect(Object.values(m.steps).filter((s) => s.kind === "warn").map((s) => s.id)).toEqual(["claude"]);
+    expect([m.steps.engine.kind, m.steps.engine.word, m.steps.engine.summary]).toEqual(["todo", W.word.todo, W.engine.missingSummary]);
+    const none = derive({ ...done, picked: null, agents: [agent("installed", "signed_out")] });
+    expect(Object.values(none.steps).filter((s) => s.kind === "warn").map((s) => s.id)).toEqual(["folder"]);
+  });
+
   it("safety and agents wait for the engine instead of each being a blocker", () => {
     const m = derive({ ...done, engine: eng({ installed: false, state: "missing", agents_missing: null }), sandbox: "needsEngine" });
     expect(m.first).toBe("engine");
