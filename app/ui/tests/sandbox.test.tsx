@@ -146,6 +146,19 @@ describe("the sandbox sheet", () => {
     expect(screen.queryByText(C.restart)).toBeNull();
   });
 
+  it.each([null, "/backup.json"])("reports a newer settings save without asking to overwrite it (backup: %s)", async (backup) => {
+    const ipc = sheet({ sandbox_plan: PLAN, sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: { outcome: "broken", reason: "settings_changed", backup, doctor: { active: false, lines: ["WARN sandbox inactive"] } } });
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    fireEvent.click(await screen.findByRole("button", { name: C.apply }));
+    expect(await screen.findByText(/Your newer changes were left alone/)).toBeTruthy();
+    expect(screen.queryByText(C.outcome.broken)).toBeNull();
+    if (backup) expect(screen.getByText(C.backup(backup))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    await screen.findByRole("button", { name: C.apply });
+    expect(ipc.calls.filter((c) => c.cmd === "sandbox_plan").length).toBe(2);
+  });
+
   it("asks again when the consent is refused, and offers no Apply while something is live", async () => {
     sheet({ sandbox_plan: PLAN, sandbox_consent: { token: "t".repeat(32) }, sandbox_apply: () => { throw { error: "consent_required", detail: "x" }; } });
     fireEvent.click(screen.getByRole("button", { name: C.review }));

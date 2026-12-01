@@ -103,6 +103,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false }:
       )}
       {s.at === "applying" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.applying}</Text></p>}
       {s.at === "done" && <Result r={s.result} />}
+      {s.at === "done" && s.result.reason === "settings_changed" && <Button size="sm" onClick={plan}>{C.review}</Button>}
     </section>
   );
 }
@@ -110,7 +111,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false }:
 function Result({ r }: { r: SandboxResult }) {
   return (
     <>
-      <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[r.outcome] ?? C.outcome.broken}</Text></p>
+      <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{r.reason === "settings_changed" ? C.settingsChanged : C.outcome[r.outcome] ?? C.outcome.broken}</Text></p>
       {r.doctor && r.doctor.lines.length > 0 && (
         <pre className="v-setup__output" aria-label={C.doctorLines}>{r.doctor.lines.join("\n")}</pre>
       )}

@@ -252,6 +252,45 @@ fn a_failing_doctor_on_a_fresh_home_leaves_no_settings_file() {
 }
 
 #[test]
+fn a_save_during_the_doctor_is_preserved_with_a_conflict_and_the_backup_retained() {
+    for existed in [false, true] {
+        for save in ["in_place", "atomic", "identical_replacement", "deleted", "link"] {
+            let h = Home::new();
+            let before = existed.then(|| h.write_settings(&json!({"model": "before"})));
+            let p = prepared(&h);
+            let newer = if save == "identical_replacement" { p.after.clone() } else { b"{\"model\":\"newer save\"}\n".to_vec() };
+            let external = h.0.join("external-settings.json");
+            std::fs::write(&external, &newer).unwrap();
+            let doctor = || {
+                match save {
+                    "in_place" => std::fs::write(h.settings(), &newer).unwrap(),
+                    "atomic" | "identical_replacement" => { fsx::write_atomic(&h.home().join(".claude"), "settings.json", &newer).unwrap(); }
+                    "deleted" => std::fs::remove_file(h.settings()).unwrap(),
+                    "link" => {
+                        std::fs::remove_file(h.settings()).unwrap();
+                        std::os::unix::fs::symlink(&external, h.settings()).unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+                inactive()
+            };
+            let r = apply(&h.home(), &h.data(), &p, 77, &doctor);
+            if save == "deleted" {
+                assert!(!h.settings().exists(), "the external deletion stays");
+            } else {
+                assert_eq!(std::fs::read(h.settings()).unwrap(), newer, "{existed} {save}: preserve the external save");
+                assert_eq!(h.settings().is_symlink(), save == "link");
+            }
+            assert_eq!((r.outcome, r.reason), ("broken", Some("settings_changed")), "{existed} {save}");
+            match before {
+                Some(bytes) => assert_eq!(std::fs::read(r.backup.unwrap()).unwrap(), bytes, "keep the original backup"),
+                None => assert!(r.backup.is_none()),
+            }
+        }
+    }
+}
+
+#[test]
 fn a_failing_write_rolls_back_and_never_runs_the_doctor() {
     let h = Home::new();
     let old = h.write_settings(&json!({"model": "a"}));

@@ -4,7 +4,8 @@
 //! file `scripts/enable-sandbox.sh` prints. Nothing here carries a policy of its own. `plan` is read-only: it merges that
 //! block into Claude Code's user settings file in memory and lists every change. `apply` runs only after the caller has
 //! spent a consent token on the plan's hash; it backs the file up, writes the merge atomically, reads it back, runs the
-//! doctor and rolls back to the exact old bytes when any step fails.
+//! doctor and rolls back to the exact old bytes on failure only while the target is still the file this apply wrote.
+//! A newer external save stays in place, with a conflict reported and the original backup retained.
 //!
 //! Merge, never replace: an object is merged key by key, a list keeps every entry the user has and gains the policy's
 //! missing ones, and a plain value the policy names is set to the policy's. A key the policy doesn't name is never
@@ -233,6 +234,17 @@ fn backup(data: &Path, bytes: &[u8], now_ms: u64) -> std::io::Result<PathBuf> {
     fsx::write_atomic(&dir, &format!("settings-{now_ms}.json"), bytes)
 }
 
+/// The target must still have the identity and bytes of our atomic write. Keeping the original descriptor prevents
+/// inode reuse from making a replacement look like ours; the no-follow read refuses links and special files.
+fn still_our_write(path: &Path, written: &std::fs::File, expected: &[u8]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(ours) = written.metadata() else { return false };
+    let same = |m: std::fs::Metadata| m.is_file() && m.nlink() == 1 && (m.dev(), m.ino()) == (ours.dev(), ours.ino());
+    std::fs::symlink_metadata(path).is_ok_and(same)
+        && fsx::read_nofollow_capped(path, expected.len() as u64).is_ok_and(|bytes| bytes == expected)
+        && std::fs::symlink_metadata(path).is_ok_and(same)
+}
+
 /// Put the old state back: the old bytes, or no file when there was none. True when confirmed.
 fn restore(home: &Path, before: Option<&[u8]>) -> bool {
     let dir = home.join(".claude");
@@ -247,7 +259,7 @@ fn restore(home: &Path, before: Option<&[u8]>) -> bool {
 }
 
 /// Apply `prep`, already re-planned by the caller with the consented hash. `doctor` re-runs vajra-doctor.sh after the
-/// write; anything but the rule reported active rolls the file back.
+/// write; an inactive rule rolls back only while no external save has changed the written file.
 pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor) -> Applied {
     let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
     if prep.plan.changes.is_empty() {
@@ -267,18 +279,29 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
     if std::fs::symlink_metadata(home.join(SETTINGS)).is_ok_and(|m| !m.file_type().is_file()) {
         return done("rolled_back", Some("settings_link"), &saved, None);
     }
-    let wrote = std::fs::create_dir_all(&dir).is_ok() && fsx::write_atomic(&dir, "settings.json", &prep.after).is_ok() && std::fs::read(home.join(SETTINGS)).is_ok_and(|b| b == prep.after);
-    let (reason, d) = if !wrote {
-        ("write_failed", None)
-    } else {
-        let d = doctor();
-        if d.active {
-            return done("applied", None, &saved, Some(d));
+    let written = match std::fs::create_dir_all(&dir).and_then(|()| fsx::write_atomic_held(&dir, "settings.json", &prep.after)) {
+        Ok((_, file)) => file,
+        Err(_) => {
+            // No successful write means no ownership evidence: never restore over a concurrent external save.
+            let unchanged = current(home).is_ok_and(|now| now.map(|(bytes, _)| bytes).as_deref() == prep.before.as_deref());
+            return done(if unchanged { "rolled_back" } else { "broken" }, Some(if unchanged { "write_failed" } else { "settings_changed" }), &saved, None);
         }
-        ("doctor_failed", Some(d))
     };
+    let path = home.join(SETTINGS);
+    if !still_our_write(&path, &written, &prep.after) {
+        return done("broken", Some("settings_changed"), &saved, None);
+    }
+    let d = doctor();
+    if d.active {
+        return done("applied", None, &saved, Some(d));
+    }
+    // The doctor can take long enough for an editor or an external agent session to save new settings. Their file
+    // is theirs even if the bytes match our write, and an in-place edit is theirs even if the inode is unchanged.
+    if !still_our_write(&path, &written, &prep.after) {
+        return done("broken", Some("settings_changed"), &saved, Some(d));
+    }
     let back = restore(home, prep.before.as_deref());
-    done(if back { "rolled_back" } else { "broken" }, Some(reason), &saved, d)
+    done(if back { "rolled_back" } else { "broken" }, Some("doctor_failed"), &saved, Some(d))
 }
 
 #[cfg(test)]

@@ -192,6 +192,12 @@ pub fn read_nofollow_capped(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
 /// O_EXCL | O_NOFOLLOW, then rename. Readers (the hook) see all or nothing.
 /// The temp name starts with a dot so the hook's `*.json` glob skips it.
 pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    write_atomic_held(dir, name, bytes).map(|(path, _)| path)
+}
+
+/// The same atomic write, retaining the original descriptor as ownership evidence for a later conditional rollback.
+/// Its identity is established before rename and remains held even if another process replaces the target.
+pub fn write_atomic_held(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(PathBuf, File)> {
     let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let _ = fs::remove_file(&tmp);
     let res = (|| {
@@ -200,7 +206,7 @@ pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf>
         f.sync_all()?;
         let dst = dir.join(name);
         fs::rename(&tmp, &dst)?;
-        Ok(dst)
+        Ok((dst, f))
     })();
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
