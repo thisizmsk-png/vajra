@@ -7,6 +7,8 @@ import { S } from "../../strings";
 import "./importWorktrees.css";
 
 const T = S.frame.importer;
+/** Items per `import_confirm` call: the core's own limit (`MAX_CONFIRM` in the desktop import commands). */
+export const CONFIRM_BATCH = 200;
 
 /** One thing the person can import: a repository's main folder, a linked worktree, or a Claude Code session. */
 type Row = { key: string; item: ImportItem; title: string; detail: string; meta: string[]; already: string | null; depth: 0 | 1 };
@@ -98,21 +100,27 @@ export function ImportWorktrees({ open, onClose, onImported, onAddByPath }: {
 
   const run = async (rows: Row[]) => {
     setBusy(true);
-    try {
-      const r = await api.importConfirm(rows.map((x) => x.item));
-      const got: Record<string, ImportResult> = {};
-      rows.forEach((x, i) => { got[x.key] = r?.results?.[i] ?? { outcome: "refused" }; });
-      setResults((old) => ({ ...old, ...got }));
-      const ok = Object.values(got).filter((x) => x.outcome !== "refused").length;
-      imported.current += ok;
-      setNote(T.result(ok, rows.length - ok));
-      setPicked((p) => new Set([...p].filter((k) => got[k]?.outcome === "refused")));
-    } catch {
-      setNote(T.refused(""));
-    } finally {
-      setBusy(false);
-      setReviewing(false);
+    const got: Record<string, ImportResult> = {};
+    // The core takes at most CONFIRM_BATCH items per call and refuses a larger one whole, so a reviewed selection is
+    // sent in parts and their per-row answers are merged. A part that fails marks its own rows (and any not yet sent)
+    // not imported; the rows earlier parts recorded keep their answers.
+    for (let i = 0; i < rows.length; i += CONFIRM_BATCH) {
+      const part = rows.slice(i, i + CONFIRM_BATCH);
+      try {
+        const r = await api.importConfirm(part.map((x) => x.item));
+        part.forEach((x, j) => { got[x.key] = r?.results?.[j] ?? { outcome: "refused" }; });
+      } catch {
+        rows.slice(i).forEach((x) => { got[x.key] = { outcome: "refused" }; });
+        break;
+      }
     }
+    setResults((old) => ({ ...old, ...got }));
+    const ok = Object.values(got).filter((x) => x.outcome !== "refused").length;
+    imported.current += ok;
+    setNote(T.result(ok, rows.length - ok));
+    setPicked((p) => new Set([...p].filter((k) => !got[k] || got[k].outcome === "refused")));
+    setBusy(false);
+    setReviewing(false);
   };
 
   const unknown = scan && (scan.layout.git === "unrecognised" || scan.layout.transcripts === "unrecognised");

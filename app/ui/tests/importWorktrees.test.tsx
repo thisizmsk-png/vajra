@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { setTransport } from "../src/ipc";
 import type { ImportScan } from "../src/ipc";
-import { ImportWorktrees } from "../src/shell/ImportWorktrees";
+import { CONFIRM_BATCH, ImportWorktrees } from "../src/shell/ImportWorktrees";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
 
@@ -101,6 +101,27 @@ describe("Import existing worktrees", () => {
     ] });
     await screen.findByText(T.result(2, 0));
   });
+
+  it("sends a selection larger than the core's limit in parts and merges every row's answer", async () => {
+    // One more than a call may carry: the fewest rows that need two calls (each click re-renders every row).
+    const N = CONFIRM_BATCH + 1;
+    const sid = (i: number) => `${String(i).padStart(8, "0")}-d9cb-469f-a165-70867728950e`;
+    const many: ImportScan = { ...SCAN, repos: [{ ...SCAN.repos[0], project: true, worktrees: [{ ...SCAN.repos[0].worktrees[1],
+      sessions: Array.from({ length: N }, (_, i) =>({ session_id: sid(i), cwd: "/Users/me/Development/alpha-feat", started: null, last_activity: now, known: false })) }] }] };
+    // Like the core: more than 200 items is refused whole.
+    const { f } = boot(many, (a) => {
+      const items = a!.items as unknown[];
+      if (items.length > CONFIRM_BATCH) throw { error: "invalid_args", detail: "items: confirm between 1 and 200 items" };
+      return { results: items.map(() => ({ outcome: "created" })) };
+    });
+    await screen.findByRole("region", { name: "alpha" });
+    for (const b of screen.getAllByRole("checkbox") as HTMLInputElement[]) if (!b.disabled) fireEvent.click(b);
+    fireEvent.click(screen.getByRole("button", { name: T.review(N) }));
+    fireEvent.click(screen.getByRole("button", { name: T.confirm(N) }));
+    await screen.findByText(T.result(N, 0), {}, { timeout: 10_000 });
+    expect(confirms(f).map((c) => (c.args!.items as unknown[]).length)).toEqual([CONFIRM_BATCH, 1]);
+    expect(screen.getAllByText(T.done)).toHaveLength(N);
+  }, 60_000);
 
   it("shows a refusal on its row and keeps it selectable", async () => {
     boot(SCAN, () => ({ results: [{ outcome: "refused", detail: "the folder is gone" }] }));
