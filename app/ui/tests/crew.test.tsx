@@ -1,8 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setTransport } from "../src/ipc";
+import type { ReactElement } from "react";
 import { Crew } from "../src/screens/crew/Crew";
 import { CurrentProject } from "../src/projects/current";
+import { projectId } from "../src/projects/adapter";
 import { ProjectsProvider } from "../src/projects/store";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
@@ -71,6 +73,59 @@ describe("Crew tree (S2a, US-2.1)", () => {
     render(<Crew />);
     await screen.findByRole("tree");
     expect(f.calls.find((c) => c.cmd === "crew")?.args).toEqual({ slug: "other", runId: "r9" });
+  });
+
+  // V08: the fallback never reaches into another project, asks when this project has several, and names what it steers.
+  const here = { project: { schema: "vajra.project/1", id: "p_here", name: "Harbor", root: "/src/h", created: null, archived: null, rev: 0 }, campaigns: [], focus: null, runId: null };
+  const inHere = (ui: ReactElement) => render(<ProjectsProvider><CurrentProject.Provider value={here}>{ui}</CurrentProject.Provider></ProjectsProvider>);
+  const run = (id: string, campaign: string, project: string | null) => ({ stream: `s-${id}`, session_id: "s", run_id: id, campaign, project });
+
+  it("without a route run, picks only from this project, never another project's first run", async () => {
+    const f = open({ active_runs: { count: 2, runs: [run("r-other", "elsewhere", "p_other"), run("r-mine", "mine", "p_here")] }, crew: tree() });
+    inHere(<Crew />);
+    await screen.findByRole("tree");
+    expect(f.calls.find((c) => c.cmd === "crew")?.args).toEqual({ slug: "mine", runId: "r-mine" });
+  });
+
+  // Review of 318: the core's pin on a run is a store id or a stand-in; the UI's id for an unregistered folder is neither.
+  // The UI's own campaign-to-project mapping decides, so a live run in this very project still opens.
+  it("opens this project's run in an unregistered folder, whatever pin the core put on it", async () => {
+    const mine = { ...here.project, id: projectId("/src/h") };
+    const f = open({
+      list_campaigns: { campaigns: [{ slug: "mine", goal: "g", status: "active" }] },
+      resume_targets: { targets: { mine: { session_id: "s", run_id: "r-mine", cwd: "/src/h" } } },
+      active_runs: { count: 1, runs: [run("r-mine", "mine", "k_standin")] }, crew: tree(),
+    });
+    render(<ProjectsProvider><CurrentProject.Provider value={{ ...here, project: mine }}><Crew /></CurrentProject.Provider></ProjectsProvider>);
+    await screen.findByRole("tree");
+    expect(f.calls.find((c) => c.cmd === "crew")?.args).toEqual({ slug: "mine", runId: "r-mine" });
+  });
+
+  it("with runs only in other projects, says no run is active and asks for no crew", async () => {
+    const f = open({ active_runs: { count: 1, runs: [run("r-other", "elsewhere", "p_other")] } });
+    inHere(<Crew />);
+    expect(await screen.findByText(S.crew.noRun)).toBeTruthy();
+    expect(f.calls.some((c) => c.cmd === "crew")).toBe(false);
+  });
+
+  it("with several runs in this project, asks which, and opens the one chosen", async () => {
+    const f = open({ active_runs: { count: 2, runs: [run("r1", "first", "p_here"), run("r2", "second", "p_here")] }, crew: tree() });
+    inHere(<Crew />);
+    const list = await screen.findByRole("list", { name: S.crew.chooseRun });
+    expect(f.calls.some((c) => c.cmd === "crew")).toBe(false);
+    fireEvent.click(within(list).getByRole("button", { name: /second/ }));
+    await waitFor(() => expect(window.location.hash).toContain("id=r2"));
+  });
+
+  it("names the project and the run beside the message box", async () => {
+    window.location.hash = "#/crew?slug=camp&id=r1";
+    open({ crew: tree() });
+    inHere(<Crew />);
+    await screen.findByRole("tree");
+    fireEvent.click(screen.getByRole("treeitem", { name: new RegExp(S.views.orch) }));
+    const scope = await screen.findByText(S.dg.steering("Harbor", "Run 20261106-1000"));
+    const box = document.getElementById("lead-ask")!;
+    expect(box.getAttribute("aria-describedby")).toContain(scope.id);
   });
 
   it("with no run at all, says so and does not ask for a crew", async () => {

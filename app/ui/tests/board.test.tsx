@@ -163,4 +163,48 @@ describe("Board", () => {
     expect(screen.getByText("Token bucket, newer")).toBeTruthy();
     expect(screen.queryByText("Design the limiter")).toBeNull();
   });
+
+  // V06: a failed source is unknown or stale, never "nothing", and says so where its cards are counted.
+  it("a failed evidence read is said, not shown as no criteria; Retry reads it again", async () => {
+    let fail = true;
+    const ipc = fakeIpc({ ...ok, evidence_list: () => { if (fail) throw { error: "boom" }; return ok.evidence_list; } });
+    setTransport(ipc.transport);
+    render(<ProjectsProvider><CurrentProject.Provider value={current}><Board /></CurrentProject.Provider></ProjectsProvider>);
+    const note = await screen.findByText(S.board.evidenceFailed(null));
+    expect(screen.getByText("Token bucket")).toBeTruthy();
+    fail = false;
+    fireEvent.click(within(note.closest("p")!).getByRole("button", { name: S.states.retry }));
+    await waitFor(() => expect(screen.queryByText(S.board.evidenceFailed(null))).toBeNull());
+    expect(within(lane(S.board.lanes.done)).getByText("Design the limiter")).toBeTruthy();
+  });
+
+  it("when the evidence read fails after one worked, the last answer stays, stamped with its time", async () => {
+    let fail = false;
+    const ipc = fakeIpc({ ...ok, evidence_list: () => { if (fail) throw { error: "boom" }; return ok.evidence_list; } });
+    setTransport(ipc.transport);
+    render(<ProjectsProvider><CurrentProject.Provider value={current}><Board /></CurrentProject.Provider></ProjectsProvider>);
+    await screen.findByText("Design the limiter");
+    fail = true;
+    act(() => { ipc.emit("changed", {}); });
+    const note = await screen.findByText(/Done and criteria counts are from /);
+    expect(note.textContent).toMatch(/\d/);
+    expect(within(lane(S.board.lanes.done)).getByText("Design the limiter")).toBeTruthy();
+    expect(screen.getByText(S.board.criteria(1, 2))).toBeTruthy();
+  });
+
+  it("a failed inbox read says the needs-you cards are unknown, and keeps the last ones", async () => {
+    let fail = false;
+    const ipc = fakeIpc({ ...ok, inbox: () => { if (fail) throw { error: "boom" }; return ok.inbox; } });
+    setTransport(ipc.transport);
+    render(<ProjectsProvider><CurrentProject.Provider value={current}><Board /></CurrentProject.Provider></ProjectsProvider>);
+    await screen.findByText("Deploy to staging");
+    fail = true;
+    act(() => { ipc.emit("changed", { snapshot_needed: true }); });
+    await screen.findByText(/The inbox could not be read/);
+    expect(screen.getByText("Deploy to staging")).toBeTruthy();
+    const note = screen.getByText(/The inbox could not be read/);
+    fail = false;
+    fireEvent.click(within(note.closest("p")!).getByRole("button", { name: S.states.retry }));
+    await waitFor(() => expect(screen.queryByText(/The inbox could not be read/)).toBeNull());
+  });
 });

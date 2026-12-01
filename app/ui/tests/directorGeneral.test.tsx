@@ -677,3 +677,121 @@ describe("messages to Run leads (the Director-General passes on what you asked)"
     expect(screen.queryByRole("article", { name: S.dg.relay.card("20261106-2140") })).toBeNull();
   });
 });
+
+// V07: a long conversation can be read from its first turn, a page at a time, without losing the reader's place.
+describe("Director-General scrollback", () => {
+  const row = (seq: number, text: string) => ({ seq, text });
+  const win2 = (lines: { seq: number; text: string }[], first = 1) => ({ lines, head_seq: lines[lines.length - 1]?.seq ?? 0, first_seq: first, at_start: lines[0]?.seq === first, at_end: true, gap: false });
+  const tailRows = [row(101, "you\tQ101"), row(102, "lead\tA102")];
+  const olderRows = [row(98, "you\tQ98"), row(99, "lead\tA99"), row(100, "tool\tRead x")];
+  const stream = (from: number | null, tail = tailRows) => (from === null ? win2(tail, 98) : win2(olderRows.filter((r) => r.seq >= from && r.seq < from + 50), 98));
+
+  it("offers earlier messages, pages them in above by seq, and keeps the turns it already showed", async () => {
+    const { f } = mount({ stream_window: (a: { from: number | null }) => stream(a.from) });
+    const log = await screen.findByRole("log", { name: S.dg.transcript });
+    const q101 = await within(log).findByText("Q101");
+    fireEvent.click(await screen.findByRole("button", { name: S.dg.showEarlier }));
+    await within(log).findByText("Q98");
+    const asked = f.calls.filter((c) => c.cmd === "stream_window").map((c) => c.args as { from: number | null; maxLines: number });
+    // The page ends right before the oldest row held, and never starts before the oldest the core keeps.
+    expect(asked.some((a) => a.from === 98 && a.maxLines === 3)).toBe(true);
+    expect(log.textContent!.indexOf("Q98")).toBeLessThan(log.textContent!.indexOf("A99"));
+    expect(log.textContent!.indexOf("A99")).toBeLessThan(log.textContent!.indexOf("Q101"));
+    // The turn that was on screen is the same element: a stable id, not an index that shifted.
+    expect(within(log).getByText("Q101")).toBe(q101);
+    // Nothing earlier is left, so the control goes.
+    expect(screen.queryByRole("button", { name: S.dg.showEarlier })).toBeNull();
+  });
+
+  // Review of 318: the newest window slides as the conversation grows; rows that slide out must not vanish.
+  it("after paging earlier, new output that slides the window forward leaves no hole", async () => {
+    let tail = tailRows;
+    const { f } = mount({ stream_window: (a: { from: number | null }) => stream(a.from, tail) });
+    const log = await screen.findByRole("log", { name: S.dg.transcript });
+    fireEvent.click(await screen.findByRole("button", { name: S.dg.showEarlier }));
+    await within(log).findByText("Q98");
+    // The window now starts after 102: 101 and 102 are in neither the new window nor the older page.
+    tail = [row(103, "you\tQ103"), row(104, "lead\tA104")];
+    act(() => f.emit("changed", { streams: [STREAM] }));
+    await within(log).findByText("Q103");
+    const text = log.textContent!;
+    for (const t of ["Q98", "A99", "Q101", "A102", "Q103", "A104"]) expect(text).toContain(t);
+    expect(text.indexOf("A102")).toBeLessThan(text.indexOf("Q103"));
+    expect(text.indexOf("Q98")).toBeLessThan(text.indexOf("Q101"));
+  });
+
+  // Review of 318, second round: the window can jump past more rows than it holds; the rows between are fetched.
+  it("after paging earlier, a window that jumps ahead has the rows between it and the held rows fetched", async () => {
+    const mid = [row(103, "you\tQ103"), row(104, "lead\tA104"), row(105, "you\tQ105"), row(106, "lead\tA106")];
+    let tail = tailRows;
+    const all = [...olderRows, ...tailRows, ...mid];
+    const read = (a: { from: number | null; maxLines: number }) => (a.from === null ? win2(tail, 98) : win2(all.filter((r) => r.seq >= a.from! && r.seq < a.from! + a.maxLines), 98));
+    const { f } = mount({ stream_window: read });
+    const log = await screen.findByRole("log", { name: S.dg.transcript });
+    fireEvent.click(await screen.findByRole("button", { name: S.dg.showEarlier }));
+    await within(log).findByText("Q98");
+    tail = [row(107, "you\tQ107"), row(108, "lead\tA108")];
+    act(() => f.emit("changed", { streams: [STREAM] }));
+    await within(log).findByText("Q107");
+    const text = log.textContent!;
+    for (const t of ["Q98", "Q101", "A102", "Q103", "A104", "Q105", "A106", "Q107"]) expect(text).toContain(t);
+    expect(text.indexOf("A106")).toBeLessThan(text.indexOf("Q107"));
+    expect(text.indexOf("A102")).toBeLessThan(text.indexOf("Q103"));
+  });
+
+  it("says when earlier messages could not be loaded, and the button stays to try again", async () => {
+    let fail = true;
+    mount({ stream_window: (a: { from: number | null }) => { if (a.from !== null && fail) throw { error: "boom" }; return stream(a.from); } });
+    fireEvent.click(await screen.findByRole("button", { name: S.dg.showEarlier }));
+    expect(await screen.findByText(S.dg.earlierFailed)).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: S.dg.showEarlier }));
+    expect(await screen.findByText("Q98")).toBeTruthy();
+  });
+
+  it("keeps what the reader was looking at where it was when older rows land above it", async () => {
+    const { container } = mount({ stream_window: (a: { from: number | null }) => stream(a.from) });
+    await screen.findByText("Q101");
+    const pane = container.querySelector(".v-dgv__scroll") as HTMLElement;
+    let top = 40;
+    Object.defineProperty(pane, "scrollTop", { get: () => top, set: (v: number) => { top = v; }, configurable: true });
+    // The older turns add 600 px above the reader: the column is 1000 px before and 1600 px after.
+    Object.defineProperty(pane, "scrollHeight", { get: () => (document.body.textContent?.includes("Q98") ? 1600 : 1000), configurable: true });
+    Object.defineProperty(pane, "clientHeight", { value: 400, configurable: true });
+    // The reader scrolled up from the end to read, so nothing pins them to the bottom.
+    top = 600; fireEvent.scroll(pane);
+    top = 40; fireEvent.scroll(pane);
+    fireEvent.click(await screen.findByRole("button", { name: S.dg.showEarlier }));
+    await screen.findByText("Q98");
+    expect(top).toBe(640);
+  });
+
+  it("tells a reader who is away from the bottom that there is new output, and the button takes them back", async () => {
+    let tail = tailRows;
+    const { container, f } = mount({ stream_window: (a: { from: number | null }) => stream(a.from, tail) });
+    await screen.findByText("Q101");
+    const pane = container.querySelector(".v-dgv__scroll") as HTMLElement;
+    let top = 0;
+    Object.defineProperty(pane, "scrollTop", { get: () => top, set: (v: number) => { top = v; }, configurable: true });
+    Object.defineProperty(pane, "scrollHeight", { value: 2000, configurable: true });
+    Object.defineProperty(pane, "clientHeight", { value: 400, configurable: true });
+    top = 900; fireEvent.scroll(pane);
+    top = 300; fireEvent.scroll(pane); // upward: the reader left the end
+    expect(screen.queryByRole("button", { name: S.dg.newOutput })).toBeNull();
+    tail = [...tailRows, row(103, "lead\tA103 fresh")];
+    act(() => f.emit("changed", { streams: [STREAM] }));
+    const jump = await screen.findByRole("button", { name: S.dg.newOutput });
+    fireEvent.click(jump);
+    expect(screen.queryByRole("button", { name: S.dg.newOutput })).toBeNull();
+  });
+
+  it("does not announce new output to a reader who is at the bottom", async () => {
+    let tail = tailRows;
+    const { f } = mount({ stream_window: (a: { from: number | null }) => stream(a.from, tail) });
+    await screen.findByText("Q101");
+    tail = [...tailRows, row(103, "lead\tA103 fresh")];
+    act(() => f.emit("changed", { streams: [STREAM] }));
+    await screen.findByText(/A103 fresh/);
+    expect(screen.queryByRole("button", { name: S.dg.newOutput })).toBeNull();
+  });
+});

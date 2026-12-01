@@ -14,6 +14,7 @@ import { useCommands } from "../../palette";
 import { useRoute } from "../../router";
 import { useCurrentProject } from "../../projects/current";
 import { FolderField } from "../FolderField";
+import { refusalFor } from "./refusal";
 import { useNotGit } from "../useNotGit";
 import { PreflightList } from "../PreflightList";
 import { ProviderControls, limitText, useProviders } from "../ProviderControls";
@@ -101,7 +102,9 @@ export function Home() {
   const pickedRepo = route.params.repo;
   // `pick` is a fresh value for every pick, so choosing the same folder again, after the field was edited, still applies.
   const pickId = route.params.pick;
-  useEffect(() => { if (pickedRepo) { setAddPath(""); setD((x) => (x.repo === pickedRepo ? x : { ...x, repo: pickedRepo })); } }, [pickedRepo, pickId]);
+  // What the core said about the picked folder at Add project, shown beside the path until the path changes (V09).
+  const [refusal, setRefusal] = useState(() => refusalFor(pickId));
+  useEffect(() => { if (pickedRepo) { setAddPath(""); setRefusal(refusalFor(pickId)); setD((x) => (x.repo === pickedRepo ? x : { ...x, repo: pickedRepo })); } }, [pickedRepo, pickId]);
   // The preference scope whose defaults the form holds, or which the user has edited (PR 100 review): switching projects
   // applies the next project's defaults once its own view arrives, and an edit keeps them only within its scope.
   const scope = preferenceScope(project);
@@ -120,6 +123,7 @@ export function Home() {
     if (k === "rounds" || k === "maxInFlight") defaultsFor.current = scope;
     // The "Add this folder" offer names the folder Start refused: a different folder in the field is a new question.
     if (k === "repo" && v.trim() !== addPath) setAddPath("");
+    if (k === "repo" && v !== pickedRepo) setRefusal("");
     setD((x) => ({ ...x, [k]: v }));
   };
   const errs = validate(d);
@@ -254,7 +258,7 @@ export function Home() {
               <Input type="textarea" rows={3} label={S.home.ask} placeholder={S.home.ask} value={d.ask} onChange={set("ask")} error={err("ask")} />
             </div>
             <div className="v-launch__row">
-              <div className="v-launch__repo"><FolderField label={S.home.repo} hint={S.home.repoHint} value={d.repo} onChange={set("repo")} error={err("repo") ?? (notGit ? S.folder.notGit : undefined)} /></div>
+              <div className="v-launch__repo"><FolderField label={S.home.repo} hint={S.home.repoHint} value={d.repo} onChange={set("repo")} error={err("repo") ?? (refusal || undefined) ?? (notGit ? S.folder.notGit : undefined)} /></div>
               <div className="v-launch__base"><Input label={S.home.base} hint={S.home.baseHint} value={d.base} onChange={set("base")} error={err("base")} /></div>
               <div className="v-launch__rounds">
                 {/* The fieldset's legend names the group for screen readers; this is the same word for the eye. */}
