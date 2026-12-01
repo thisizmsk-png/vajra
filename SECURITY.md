@@ -145,9 +145,16 @@ Vajra Desktop never opens or reads the key. It only looks up the key file's
 identity (device and inode) to refuse the key under another name, such as a
 hard link. Its Files panel shows a project's files read-only. It refuses the git
 folder, the app's data folder, the agent home and the key, and walks every path
-without following links. Its diff view sends only the current file and changed-line
-numbers, never what a file held at the base commit, because a copy of the key
-committed into a repository has its own identity there.
+without following links. A copy of the key committed into a repository has its
+own identity there, so before the diff view sends what a file held at the base
+commit, the app hands those bytes to `vajra-campaign.sh holds-key` on stdin. The
+script, which already holds the key, answers only yes or no; it keeps its copy of
+those bytes in the key's own folder, never the shared temp folder. The earlier
+content is sent only on a clean no; a yes, an engine without the check, a key
+file that cannot be read, a timeout or any other failure sends the current file
+and changed-line numbers alone. The check finds the key as written, in any case
+and with whitespace anywhere; it does not look for an encoded copy (base64, raw
+bytes, a hex dump), which only someone who could already read the key would make.
 
 ## What is not guaranteed
 
@@ -158,8 +165,9 @@ committed into a repository has its own identity there.
   OS sandbox is what holds against a determined attacker.
 - **Same-user trust boundary.** The HMAC key lives under your UID. The guard
   blocks the agent from reading it, and the sandbox `denyRead` entry in
-  `config/sandbox.json` enforces that at the OS level; without the sandbox, the
-  signatures give tamper evidence, not tamper proofing.
+  `config/sandbox.json` enforces that at the OS level. The signatures and the
+  hash chain record changes, but without the sandbox an agent that can read the
+  key can forge them.
 - **The desktop's git reads rest on the data dir being agent-proof.** Vajra
   Desktop runs its read-only git calls (status, diff, log and the rest) with the
   repository's own config files unread. Each call gets a private git folder,

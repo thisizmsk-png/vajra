@@ -327,6 +327,58 @@ for vd_case in "0:$VSIG" "3:$(printf '%064d' 0)" "2:"; do
 done
 [ ! -s "$WORK/vd-err-0" ]; check "verify-digest: a valid check writes nothing to stderr (no unbound variable from the trap)" $?
 
+# --- holds-key: does this content carry the key (stdin only; exit 0 no, 3 yes, 2 misuse; prints nothing) ---
+printf 'innocent text\n' | C holds-key >"$WORK/hk-out" 2>&1; check "holds-key: other content is exit 0" $?
+[ ! -s "$WORK/hk-out" ]; check "holds-key: prints nothing" $?
+printf '%s\n' "$KEY" | C holds-key >"$WORK/hk-out" 2>&1; [ $? -eq 3 ]; check "holds-key: the key file's content is exit 3" $?
+! grep -qF "$KEY" "$WORK/hk-out"; check "holds-key: the key is never printed" $?
+printf 'before %s after' "$KEY" | C holds-key >/dev/null 2>&1; [ $? -eq 3 ]; check "holds-key: the key inside other text is exit 3" $?
+printf '%s' "$KEY" | tr 'a-f' 'A-F' | C holds-key >/dev/null 2>&1; [ $? -eq 3 ]; check "holds-key: the key in capitals is exit 3" $?
+{ printf '\0\1bin'; printf '%s' "$KEY"; } | C holds-key >/dev/null 2>&1; [ $? -eq 3 ]; check "holds-key: the key in binary content is exit 3" $?
+printf '%s' "$KEY" | fold -w 16 | sed 's/^/  /' | C holds-key >/dev/null 2>&1; [ $? -eq 3 ]; check "holds-key: the key broken over indented lines is exit 3" $?
+printf '%s' "${KEY%?}" | C holds-key >/dev/null 2>&1; check "holds-key: part of the key is exit 0" $?
+printf '' | C holds-key >/dev/null 2>&1; check "holds-key: empty input is exit 0" $?
+printf 'x' | C holds-key extra >/dev/null 2>&1; [ $? -eq 2 ]; check "holds-key: any argument is exit 2" $?
+head -c 1048577 /dev/zero | C holds-key >/dev/null 2>&1; [ $? -eq 2 ]; check "holds-key: over 1 MiB is exit 2" $?
+head -c 1048576 /dev/zero | C holds-key >/dev/null 2>&1; check "holds-key: exactly 1 MiB is checked (exit 0)" $?
+HKH="$WORK/hk-home"; mkdir -p "$HKH"
+printf 'x' | HOME="$HKH" C holds-key >/dev/null 2>&1; check "holds-key: no key file is exit 0" $?
+[ ! -e "$HKH/.claude/vajra/.hmac-key" ]; check "holds-key: never creates a key" $?
+head -c 1048577 /dev/zero | HOME="$HKH" C holds-key >/dev/null 2>&1; [ $? -eq 2 ]; check "holds-key: over 1 MiB is exit 2 with no key file too" $?
+# bhishma M1: a key file that is there but cannot be read is a failure (exit 1), never a clean "no".
+HKK="$WORK/hk-keys"; mkdir -p "$HKK/.claude/vajra"
+cp "$HOME/.claude/vajra/.hmac-key" "$HKK/.claude/vajra/.hmac-key"; chmod 000 "$HKK/.claude/vajra/.hmac-key"
+printf 'x' | HOME="$HKK" C holds-key >/dev/null 2>&1; [ $? -eq 1 ]; check "holds-key: an unreadable key file is exit 1" $?
+rm -f "$HKK/.claude/vajra/.hmac-key"; mkdir -p "$HKK/.claude/vajra/.hmac-key/x"
+printf 'x' | HOME="$HKK" C holds-key >/dev/null 2>&1; [ $? -eq 1 ]; check "holds-key: a key path that is a folder is exit 1" $?
+rm -rf "$HKK/.claude/vajra/.hmac-key"; : > "$HKK/.claude/vajra/.hmac-key"
+printf 'x' | HOME="$HKK" C holds-key >/dev/null 2>&1; [ $? -eq 1 ]; check "holds-key: an empty key file is exit 1" $?
+rm -f "$HKK/.claude/vajra/.hmac-key"; ln -s "$WORK/nowhere" "$HKK/.claude/vajra/.hmac-key"
+printf 'x' | HOME="$HKK" C holds-key >/dev/null 2>&1; [ $? -eq 1 ]; check "holds-key: a key path that is a dangling link is exit 1" $?
+# bhishma recheck: a folder on the way that cannot be searched hides the key; that is exit 1, never "absent".
+rm -f "$HKK/.claude/vajra/.hmac-key"; cp "$HOME/.claude/vajra/.hmac-key" "$HKK/.claude/vajra/.hmac-key"
+chmod 000 "$HKK/.claude/vajra"
+printf 'x' | HOME="$HKK" C holds-key >/dev/null 2>&1; rc=$?; chmod 700 "$HKK/.claude/vajra"
+[ "$rc" -eq 1 ]; check "holds-key: a state folder without its search bit is exit 1" $?
+chmod 000 "$HKK/.claude"
+printf 'x' | HOME="$HKK" C holds-key >/dev/null 2>&1; rc=$?; chmod 700 "$HKK/.claude"
+[ "$rc" -eq 1 ]; check "holds-key: a .claude folder without its search bit is exit 1" $?
+HKN="$WORK/hk-noclaude"; mkdir -p "$HKN"
+printf 'x' | HOME="$HKN" C holds-key >/dev/null 2>&1; check "holds-key: no .claude folder at all is exit 0 (truly absent)" $?
+# bhishma L1: the candidate bytes never go to the shared temp folder, and no copy is left in the key's folder.
+HKT="$WORK/hk-tmp"; mkdir -p "$HKT"
+printf '%s' "$KEY" | TMPDIR="$HKT" C holds-key >/dev/null 2>&1
+[ -z "$(ls -A "$HKT")" ]; check "holds-key: nothing is written to the temp folder" $?
+[ -z "$(ls -A "$HOME/.claude/vajra" | grep '^\.holds-key\.')" ]; check "holds-key: no copy left in the key's folder" $?
+# A copy left by a run killed at the timeout is swept once it is over a minute old.
+: > "$HOME/.claude/vajra/.holds-key.stale1"; touch -t 202001010000 "$HOME/.claude/vajra/.holds-key.stale1"
+printf 'x' | C holds-key >/dev/null 2>&1
+[ ! -e "$HOME/.claude/vajra/.holds-key.stale1" ]; check "holds-key: an old copy from a killed run is swept" $?
+# A copy cut short (here a 4 KiB file-size limit standing in for a full disk) with the key past the cut is exit 1, not 0.
+{ head -c 8192 /dev/zero | tr '\0' 'a'; printf '%s' "$KEY"; } | (trap '' XFSZ; ulimit -f 8; C holds-key >/dev/null 2>&1); rc=$?
+[ "$rc" -eq 1 ]; check "holds-key: a copy that cannot be written in full is exit 1" $?
+[ -z "$(ls -A "$HOME/.claude/vajra" | grep '^\.holds-key\.')" ]; check "holds-key: no copy left after a failed write" $?
+
 # --- the active pointer is per repo: two concurrent runs in different repos never see each other's campaign ---
 if command -v git >/dev/null 2>&1; then
   RA="$WORK/repo-a"; RB="$WORK/repo-b"; NR="$WORK/no-repo"

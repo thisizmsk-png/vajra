@@ -27,6 +27,7 @@
 #   vajra-campaign.sh close [slug] [--status done|abandoned]
 #   vajra-campaign.sh report --campaign slug --bytes N --check FNV32 --base64 B64
 #   vajra-campaign.sh archive-evidence <slug> <evidence-dir> <head> <setup-json>
+#   vajra-campaign.sh holds-key < bytes
 #   vajra-campaign.sh unlock <slug> --if-stale
 #
 # Exit codes: 0 ok, 1 error, 2 usage, 3 signature/integrity failure.
@@ -591,6 +592,71 @@ cmd_verify_digest() {
   [ -n "$got" ] && [ "$got" = "$sig" ] || exit 3
 }
 
+# holds-key: does this content carry the HMAC key? The desktop core asks before it shows a file's content from git's
+# object store (a key committed through a hard link lives on in a blob with its own identity, so the core's inode check
+# cannot see it, and the app may never read the key itself: NFR-SEC-2). stdin is the candidate content, at most
+# HOLDS_KEY_CAP bytes. Exit 0 = it does not hold the key, 3 = it holds the key (case-insensitive, anywhere in it),
+# 2 = no arguments allowed or too large, 1 = the check could not run (a key file that exists but cannot be read).
+# Nothing is printed either way. The key never reaches an argv: grep reads the pattern from a pipe fed by a builtin.
+# No key file at all means nothing can hold it, and no key is created.
+HOLDS_KEY_CAP=1048576
+cmd_holds_key() {
+  [ $# -eq 0 ] || { echo "holds-key takes no arguments" >&2; exit 2; }
+  local tmp size rc
+  # Only a key file that is truly absent is a "no". One that is there but is not a readable regular file, cannot be
+  # read, or is empty is a failure (exit 1), which the core reads as "could not check": it fails closed.
+  # "Absent" is only believed when every folder on the way can be searched: a folder without its search bit makes
+  # the key look absent while it is there. So walk home, .claude, then the state folder: the first one missing means
+  # the key is truly absent; each one that exists must be a searchable folder.
+  local hk_dir hk_absent=0
+  for hk_dir in "$HOME" "$HOME/.claude" "$VAJRA_DIR"; do
+    if [ ! -e "$hk_dir" ] && [ ! -L "$hk_dir" ]; then hk_absent=1; break; fi
+    { [ -d "$hk_dir" ] && [ -x "$hk_dir" ]; } || die "holds-key: cannot search $hk_dir"
+  done
+  if [ "$hk_absent" -eq 1 ] || { [ ! -e "$KEY_FILE" ] && [ ! -L "$KEY_FILE" ]; }; then
+    size="$(head -c $((HOLDS_KEY_CAP + 1)) | wc -c | tr -d ' ')"
+    [ "$size" -le "$HOLDS_KEY_CAP" ] || { echo "holds-key: input over $HOLDS_KEY_CAP bytes" >&2; exit 2; }
+    exit 0
+  fi
+  { [ -f "$KEY_FILE" ] && [ -r "$KEY_FILE" ]; } || die "holds-key: cannot read the key"
+  KEY="$(tr -d ' \r\n' < "$KEY_FILE")" || die "holds-key: cannot read the key"
+  [ -n "$KEY" ] || die "holds-key: the key is empty"
+  # The candidate bytes may be the key itself, so their copy lives in the key's own folder (denied to agents), never
+  # in the shared temp folder. A run killed at the timeout cannot clean up, so copies over a minute old are swept first.
+  find "$VAJRA_DIR" -maxdepth 1 -type f -name '.holds-key.*' -mmin +1 -exec rm -f {} + 2>/dev/null
+  local tmp2 got st
+  tmp="$(umask 077; mktemp "$VAJRA_DIR/.holds-key.XXXXXX")" || die "cannot create a temp file"
+  HK_TMP="$tmp"
+  trap 'rm -f "${HK_TMP:-}" "${HK_TMP2:-}"' EXIT
+  # A copy cut short (a full disk or quota after mktemp) could leave the key out of what is scanned, so every step that
+  # writes or measures a copy has its status checked, and the bytes counted on the way in must equal the copy's size:
+  # any failure or mismatch is "could not check" (exit 1), never a "no".
+  got="$(head -c $((HOLDS_KEY_CAP + 1)) | tee "$tmp" | wc -c; st="${PIPESTATUS[*]}"; [ "$st" = "0 0 0" ])" \
+    || die "holds-key: cannot copy the input"
+  got="${got//[[:space:]]/}"
+  size="$(wc -c < "$tmp")" || die "holds-key: cannot copy the input"
+  size="${size//[[:space:]]/}"
+  { [ -n "$got" ] && [ "$size" = "$got" ]; } || die "holds-key: the copy is short"
+  [ "$size" -le "$HOLDS_KEY_CAP" ] || { echo "holds-key: input over $HOLDS_KEY_CAP bytes" >&2; exit 2; }
+  # As it is, and with all whitespace taken out (a key broken over lines or spaced out still counts). The pattern comes
+  # through a pipe from a builtin (never an argv), with that write checked too: an empty pattern would match nothing.
+  printf '%s\n' "$KEY" | LC_ALL=C grep -a -q -i -F -f - "$tmp"; st="${PIPESTATUS[*]}"; rc="${st##* }"
+  [ "${st%% *}" = 0 ] || die "holds-key: the check failed"
+  if [ "$rc" -eq 1 ]; then
+    tmp2="$(umask 077; mktemp "$VAJRA_DIR/.holds-key.XXXXXX")" || die "cannot create a temp file"
+    HK_TMP2="$tmp2"
+    got="$(LC_ALL=C tr -d ' \t\r\n\v\f' < "$tmp" | tee "$tmp2" | wc -c; st="${PIPESTATUS[*]}"; [ "$st" = "0 0 0" ])" \
+      || die "holds-key: cannot copy the input"
+    got="${got//[[:space:]]/}"
+    size="$(wc -c < "$tmp2")" || die "holds-key: cannot copy the input"
+    size="${size//[[:space:]]/}"
+    { [ -n "$got" ] && [ "$size" = "$got" ]; } || die "holds-key: the copy is short"
+    printf '%s\n' "$KEY" | LC_ALL=C grep -a -q -i -F -f - "$tmp2"; st="${PIPESTATUS[*]}"; rc="${st##* }"
+    [ "${st%% *}" = 0 ] || die "holds-key: the check failed"
+  fi
+  case "$rc" in 0) exit 3 ;; 1) exit 0 ;; *) die "holds-key: the check failed" ;; esac
+}
+
 # E7: before cleanup removes the worktree, keep the verification bundle and the exact setup list
 # the workflow ran. Only allowlisted regular files are copied (never through a symlink); the
 # manifest is HMAC-signed so the app can check it through E3 check-evidence --archived.
@@ -618,6 +684,7 @@ case "$cmd" in
   resume)     cmd_resume "$@" ;;
   verify)     cmd_verify "$@" ;;
   verify-digest) cmd_verify_digest "$@" ;;
+  holds-key)  cmd_holds_key "$@" ;;
   close)      cmd_close "$@" ;;
   report)     cmd_report "$@" ;;
   archive-evidence) cmd_archive_evidence "$@" ;;
