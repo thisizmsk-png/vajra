@@ -319,6 +319,25 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(f.calls.some((c) => c.cmd === "sandbox_consent" || c.cmd === "sandbox_apply")).toBe(false);
   });
 
+  // vajra-157's sheet fix, kept through the new flow: the apply's result must not vanish when the step turns Ready.
+  it("safety: after Apply the step reads On, stays open, and the apply's result stays readable", async () => {
+    let applied = false;
+    boot({ engine: engineRow(true), extra: {
+      sandbox_plan: () => (applied ? SBX_ON : SBX_OFF),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => { applied = true; return { outcome: "applied", reason: null, backup: null, doctor: { active: true, lines: ["PASS  x (denyWrite active)"] } }; },
+    } });
+    await pickFirstRepo();
+    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
+    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.onSummary)).toBeTruthy());
+    expect(isOpen(W.safety.title)).toBe(true);
+    expect(screen.getByText(S.sandbox.outcome.applied)).toBeTruthy();
+    expect(screen.getByLabelText(S.sandbox.doctorLines).textContent).toContain("denyWrite active");
+    expect(screen.getByText(S.sandbox.restart)).toBeTruthy();
+    expect(await screen.findByText(W.readyLine)).toBeTruthy();
+  });
+
   it("safety, sandbox on but Vajra's guard not registered: stays the one blocker and says so plainly, with the Terminal way under Details", async () => {
     boot({ engine: engineRow(true), sandbox: SBX_ON, pre: { rows: [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: false } });
     await pickFirstRepo();

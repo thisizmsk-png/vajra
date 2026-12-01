@@ -96,6 +96,8 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false }:
       {s.at === "plan" && (
         <div className="v-setup__actions">
           <Button size="sm" onClick={() => void apply(p)} disabled={s.busy} data-autofocus>{C.apply}</Button>
+          {/* Busy is read once with the plan: once the run or terminal has closed, read it again here. */}
+          {s.busy && <Button size="sm" variant="ghost" onClick={plan}>{C.checkAgain}</Button>}
           <Text as="span" variant="body-sm" muted>{C.consentHint}</Text>
         </div>
       )}
@@ -122,6 +124,9 @@ function Result({ r }: { r: SandboxResult }) {
 export function SandboxPanel() {
   const sb = useSandboxPlan();
   const state = sandboxState(sb.answer);
+  // Once an apply ran, the sheet stays so its result (the check's lines, the backup, the restart note) is still there
+  // after the refreshed state reads On.
+  const [applied, setApplied] = useState(false);
   const chip = state === "on" ? "installed" : state === "off" ? "broken" : "manual";
   return (
     <section aria-labelledby="v-settings-sandbox" className="v-panel v-settings__checks">
@@ -133,7 +138,7 @@ export function SandboxPanel() {
         <Text variant="body-sm" muted>{C.lede}</Text>
         {/* No second retry box on the page: "Review the change" below reads the plan again. */}
         {sb.error && <Text variant="body-sm" muted>{`${C.failed} ${sb.error}`}</Text>}
-        {state !== "on" && <SandboxSheet done={() => void sb.reload()} />}
+        {(state !== "on" || applied) && <SandboxSheet done={() => { setApplied(true); void sb.reload(); }} />}
       </div>
     </section>
   );

@@ -44,8 +44,11 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   useRefreshOnReturn(!done);
 
   // The step that needs you is open. Opening or closing one by hand holds until the blocker moves on.
-  const open = manual && manual.at === m.first ? manual.id : m.first;
-  const toggle = (id: StepId) => setManual({ at: m.first, id: open === id ? null : id });
+  // A step that has just shown a result (the safety change's check) stays open until you move, so the result is not
+  // swept away by the next step opening.
+  const [held, setHeld] = useState<StepId | null>(null);
+  const open = held ?? (manual && manual.at === m.first ? manual.id : m.first);
+  const toggle = (id: StepId) => { setHeld(null); setManual({ at: m.first, id: open === id ? null : id }); };
 
   // Focus follows the work, and never takes it from a control the person is using.
   const focusKey = `${m.first}:${f.repos.at}:${f.setup ? 1 : 0}`;
@@ -91,7 +94,7 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
     folder: <FolderBody repos={f.repos} picked={picked} onUse={(p) => void use(p)} busy={addBusy} error={addErr} onLookAgain={() => scanRepos(true)} />,
     claude: <ClaudeBody agents={agents} tools={toolsOf(f.pre)} error={f.setupError} reload={refreshFacts} onInstallTools={() => api.installDevTools().then(() => C.claude.toolsStarted)} />,
     engine: <EngineBody engine={engine} reload={refreshFacts} />,
-    safety: <SafetyBody sandbox={sandbox} guardOff={m.guardOff} line={hooksFix} reload={refreshFacts} />,
+    safety: <SafetyBody sandbox={sandbox} guardOff={m.guardOff} line={hooksFix} reload={refreshFacts} onApplied={() => setHeld("safety")} />,
     agents: <AgentsBody engine={engine} reload={refreshFacts} />,
   };
   return (
