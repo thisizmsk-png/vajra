@@ -21,6 +21,12 @@ pub fn gate(code: Option<i32>, active_runs: usize) -> ExitGate {
     }
 }
 
+/// Whether the dialog's answer stops the runs: true only for the custom button labelled `STOP_AND_QUIT`. Every other
+/// answer (the other button, a plain Cancel, a dismissed dialog) keeps them.
+pub fn stop_chosen(custom_label: Option<&str>) -> bool {
+    custom_label == Some(STOP_AND_QUIT)
+}
+
 /// "1 run" or "3 runs".
 fn runs(n: usize) -> String {
     if n == 1 { "1 run".into() } else { format!("{n} runs") }
@@ -111,6 +117,14 @@ mod tests {
     fn an_exit_the_app_asked_for_is_never_held_so_the_answer_is_not_asked_twice() {
         assert_eq!(gate(Some(0), 3), ExitGate::Allow);
         assert_eq!(gate(Some(1), 3), ExitGate::Allow);
+    }
+
+    #[test]
+    fn only_the_stop_button_stops_runs_and_any_other_answer_keeps_them() {
+        assert!(stop_chosen(Some(STOP_AND_QUIT)));
+        assert!(!stop_chosen(Some(KEEP_RUNNING)));
+        assert!(!stop_chosen(Some("")));
+        assert!(!stop_chosen(None), "a plain Cancel, an Escape or a closed dialog");
     }
 
     #[test]

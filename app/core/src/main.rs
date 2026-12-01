@@ -1189,9 +1189,14 @@ fn ask_to_quit(handle: &tauri::AppHandle, n: usize) {
         .kind(MessageDialogKind::Warning)
         // The first button is the default one: Return keeps the runs.
         .buttons(MessageDialogButtons::OkCancelCustom(q::KEEP_RUNNING.into(), q::STOP_AND_QUIT.into()))
-        .show(move |keep| {
+        .show_with_result(move |result| {
             ASKING.store(false, Ordering::SeqCst);
-            if !keep {
+            // Only the Stop button's own label ends the runs. Cancel, Yes, No, Ok, an Escape or a closed dialog keep them.
+            let custom = match &result {
+                tauri_plugin_dialog::MessageDialogResult::Custom(s) => Some(s.as_str()),
+                _ => None,
+            };
+            if q::stop_chosen(custom) {
                 h.exit(0);
             }
         });
