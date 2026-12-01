@@ -23,6 +23,7 @@ pub mod control;
 pub mod crew;
 pub mod desktop;
 pub mod files;
+pub mod import;
 pub mod projects;
 pub mod providers;
 pub mod sessions;

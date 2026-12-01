@@ -76,6 +76,8 @@ permissions = [
   "allow-app-info",
   "allow-project-list",
   "allow-project-discover",
+  "allow-import-scan",
+  "allow-import-confirm",
   "allow-project-for-folder",
   "allow-folder-is-git",
   "allow-project-add",

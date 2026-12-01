@@ -11,7 +11,7 @@ import { forgetRead, ownedRead } from "../reads";
 import type { Campaign, CrewNodeDto, InboxItem } from "../ipc";
 import { problemDetail } from "../screens/states";
 import { parseWorkerProvider } from "../workerProvider";
-import { groupProjects, summarize } from "./adapter";
+import { groupProjects, normRoot, summarize } from "./adapter";
 import { onChangedPaced, usePoll } from "./poll";
 import type { ProjectIndex } from "./adapter";
 import type { ActiveCrew, Project, ProjectId, ProjectSummary, WorkerRow } from "./contract";
@@ -46,6 +46,11 @@ export type ProjectsView = {
   liveRunInfo?: Record<string, { stream: string; campaign: string }>;
   /** The campaigns a process of this app runs now; null or absent when that could not be read. */
   liveCampaigns?: string[] | null;
+  /** The project ids the core pinned on the live runs (`active_runs[].project`): a run with no resume target (Codex) is
+   * still known by its project. A removal checks these before the campaign mapping. */
+  liveProjects?: string[];
+  /** A folder placeholder's registered owner, when the core says its folder belongs to one (a linked worktree). */
+  canonical?: Record<ProjectId, ProjectId>;
   summaries: Map<ProjectId, ProjectSummary>;
   reload: () => void;
 };
@@ -67,6 +72,30 @@ export function workersOf(root: CrewNodeDto): WorkerRow[] {
   return out;
 }
 
+const MAX_OWNER_READS = 24;
+/** The store project that owns each recorded folder that is not exactly a registered project's folder. `ownerCache`
+ * keeps answers for as long as the project list (ids and removed flags) is the same, so a poll asks nothing again. */
+async function ownersOf(ownerCache: Map<string, string | null>, campaigns: Campaign[], targets: Record<string, { cwd?: unknown }>, store: { id: string; root: string; archived?: unknown }[]): Promise<Record<string, string>> {
+  const own = new Set((store ?? []).map((p) => normRoot(p.root)));
+  const sig = (store ?? []).map((p) => `${p.id}:${p.archived ? 1 : 0}`).join(",");
+  const roots = new Set<string>();
+  for (const c of campaigns) {
+    const cwd = targets?.[c.slug]?.cwd;
+    if (typeof cwd === "string" && cwd.trim() && !own.has(normRoot(cwd))) roots.add(normRoot(cwd));
+  }
+  const out: Record<string, string> = {};
+  await Promise.all([...roots].slice(0, MAX_OWNER_READS).map(async (root) => {
+    const key = `${sig}|${root}`;
+    let id = ownerCache.get(key);
+    if (id === undefined) {
+      try { const r = await api.projectForFolder(root); id = typeof r?.project_id === "string" ? r.project_id : null; } catch { return; }
+      ownerCache.set(key, id);
+    }
+    if (id && id !== "p_unsorted") out[root] = id;
+  }));
+  return out;
+}
+
 const EMPTY: ProjectIndex = { projects: [], byCampaign: {} };
 const Ctx = createContext<ProjectsView>({
   state: "loading", error: "", down: false, ...EMPTY, runIds: {}, campaigns: [], inbox: [], inboxCount: 0, inboxCampaignCount: null, inboxFailed: false, crew: null, runs: 0, liveRuns: [], summaries: new Map(), reload: () => {},
@@ -75,6 +104,7 @@ const Ctx = createContext<ProjectsView>({
 export function ProjectsProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<Omit<ProjectsView, "reload">>({ state: "loading", error: "", down: false, ...EMPTY, runIds: {}, campaigns: [], inbox: [], inboxCount: 0, inboxCampaignCount: null, inboxFailed: false, crew: null, runs: 0, liveRuns: [], summaries: new Map() });
   const seq = useRef(0);
+  const ownerCache = useRef(new Map<string, string | null>());
 
   const load = useCallback(() => {
     const mine = ++seq.current;
@@ -82,7 +112,7 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
       // Campaigns and their folders decide the projects; without either, saying "no projects" would be wrong.
       const [camps, targets, active, inbox, store] = await Promise.allSettled([
         ownedRead("list_campaigns", () => api.listCampaigns()), ownedRead("resume_targets", () => api.resumeTargets()),
-        ownedRead("active_runs", () => api.activeRuns()), ownedRead("inbox", () => api.inbox()), ownedRead("project_list", () => api.projectList()),
+        ownedRead("active_runs", () => api.activeRuns()), ownedRead("inbox", () => api.inbox()), ownedRead("project_list", () => api.projectList(true)),
       ]);
       if (mine !== seq.current) return;
       if (camps.status === "rejected" || targets.status === "rejected") {
@@ -99,7 +129,17 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
       // The core's project store (#77) gives registered projects their T1 ids; an older core, or a failed read, leaves
       // every project as a folder placeholder, exactly as before.
       const registered = store.status === "fulfilled" && Array.isArray(store.value?.projects) ? store.value.projects : [];
-      const index = groupProjects(campaigns, tmap, registered);
+      // `project_list(true)` also returns the projects the person removed (archived): they are never shown again, and
+      // neither are the runs recorded in their folders (a removed project must not return as a folder placeholder).
+      // Who owns each recorded folder that is no project's own folder: a linked worktree of a registered (or removed)
+      // repository belongs to it. Read only; a folder the core cannot answer for stays a placeholder.
+      const owners = await ownersOf(ownerCache.current, campaigns, tmap, registered);
+      if (mine !== seq.current) return;
+      const index = groupProjects(campaigns, tmap, registered, owners);
+      const liveProjects = active.status === "fulfilled" && Array.isArray(active.value?.runs)
+        ? (active.value.runs as { project?: unknown }[]).map((r) => r.project).filter((p): p is string => typeof p === "string")
+        : [];
+      const shown = campaigns.filter((c) => c.slug in index.byCampaign);
       const runIds: Record<string, string> = {};
       for (const [slug, t] of Object.entries(tmap)) if (t && typeof t.run_id === "string") runIds[slug] = t.run_id;
       // The inbox and the live run add urgency; if they fail the projects still show, without those marks.
@@ -139,7 +179,7 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
       const listed = items.filter((i) => i.kind !== "run_proposal").length;
       const cc = inbox.status === "fulfilled" ? inbox.value?.campaign_count : undefined;
       const campaignCount = typeof cc === "number" && Number.isSafeInteger(cc) && cc >= listed && cc <= (inbox.status === "fulfilled" ? inbox.value.count : listed) ? cc : null;
-      setData({ state: "ok", error: "", down: false, ...index, runIds, campaigns, inbox: items, inboxCount: inbox.status === "fulfilled" && Number.isSafeInteger(inbox.value?.count) && inbox.value.count >= items.length ? inbox.value.count : items.length, inboxCampaignCount: campaignCount, inboxFailed: inbox.status === "rejected", crew, runs, liveRuns, liveRunInfo, liveCampaigns, summaries: summarize(index, campaigns, items, crew) });
+      setData({ state: "ok", error: "", down: false, ...index, runIds, campaigns: shown, inbox: items, inboxCount: inbox.status === "fulfilled" && Number.isSafeInteger(inbox.value?.count) && inbox.value.count >= items.length ? inbox.value.count : items.length, inboxCampaignCount: campaignCount, inboxFailed: inbox.status === "rejected", crew, runs, liveRuns, liveRunInfo, liveCampaigns, liveProjects, summaries: summarize(index, shown, items, crew) });
     })();
   }, []);
 

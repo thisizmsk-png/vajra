@@ -217,7 +217,10 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
         context={
           <>
             <span>{m.ready === 3 ? C.ready : C.progress(m.ready)}</span>
-            <span className="v-wel__hint"><Kbd keys={["↑"]} decorative /><Kbd keys={["↓"]} decorative />{C.move} · <Kbd keys={["↵"]} decorative />{C.open}</span>
+            <span className="v-wel__hint">
+              <span className="v-wel__hint-vis" aria-hidden="true"><Kbd keys={["↑"]} decorative /><Kbd keys={["↓"]} decorative />{C.move} · <Kbd keys={["↵"]} decorative />{C.open}</span>
+              <span className="v-sr">{C.keysSpoken}</span>
+            </span>
             {why && <span id="v-wel-why" role="status">{why}</span>}
           </>
         }

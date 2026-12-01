@@ -22,7 +22,47 @@ import { ago, parseWhen } from "../when";
 const ORDER: Record<string, number> = { fail: 0, unverified: 1, checking: 2, not_run: 3, stale: 4, pass: 5 };
 const BADGE: Record<string, "success" | "warning" | "danger" | "info" | undefined> = { pass: "success", fail: "danger", unverified: "danger", checking: "info", not_run: undefined, stale: "warning" };
 const keyOf = (r: { task: string; criterion: string }) => `${r.task}\u0000${r.criterion}`;
-const ROW_H = 36;
+/** Two lines: the criterion, and under it the proof (AC-4.3.1: command, exit code, evidence file, commit). */
+const ROW_H = 56;
+const copy = (t: string) => void navigator.clipboard?.writeText(t);
+
+/** The proof of one criterion, in its row (AC-4.3.1). A pass shows the first recorded command with its exit code (read
+ * from the core, one task at a time, only while the row is on screen), the evidence file and the commit; the full
+ * commit is what Copy gives. Longer output stays in the details. Text nodes only: it is untrusted. */
+function RowProof({ slug, row }: { slug: string; row: EvidenceRow }) {
+  const [d, setD] = useState<EvidenceDetail | "failed" | null>(null);
+  const wantsCommands = row.status === "pass" && !!(row.path || row.head);
+  useEffect(() => {
+    setD(null);
+    if (!wantsCommands) return;
+    let live = true;
+    api.evidenceDetail(slug, row.task).then((x) => { if (live) setD(x); }, () => { if (live) setD("failed"); });
+    return () => { live = false; };
+  }, [slug, row.task, row.head, row.path, wantsCommands]);
+  if (!row.path && !row.head) return <div className="v-run__proof"><Text variant="body-sm" muted>{S.run.noEvidence}</Text></div>;
+  const first = d && d !== "failed" ? d.commands[0] : undefined;
+  const more = d && d !== "failed" ? d.commands.length - 1 : 0;
+  return (
+    <div className="v-run__proof">
+      {wantsCommands && d === null && <span className="v-run__muted">…</span>}
+      {wantsCommands && d === "failed" && <span className="v-run__muted">{S.run.detailFailed}</span>}
+      {first && (
+        <>
+          <code className="v-run__proofcmd" title={first.cmd ?? ""}>{first.cmd ?? ""}</code>
+          <span className="v-run__exit">{S.run.exit(first.exit_code)}</span>
+          {more > 0 && <span className="v-run__muted">{S.run.moreCommands(more)}</span>}
+        </>
+      )}
+      {row.path && <code className="v-run__proofpath" title={row.path}>{row.path}</code>}
+      {row.head && (
+        <>
+          <code className="v-run__proofhead" title={row.head}>{row.head.slice(0, 7)}</code>
+          <Button size="sm" variant="ghost" aria-label={S.run.copyCommitOf(row.criterion)} onClick={() => copy(row.head ?? "")}>{S.run.copyCommit}</Button>
+        </>
+      )}
+    </div>
+  );
+}
 /** A task row is taller: its provider cell can carry a second line (a retry, or the provider it really ran on). */
 const TASK_H = 48;
 /** A task status in the vocabulary the rest of the app uses (shape, colour, word); one the app has no word for shows as
@@ -293,9 +333,12 @@ export function Run() {
                 const r = sorted[i];
                 return (
                   <div role="listitem" className="v-run__row">
-                    <Button size="sm" variant="ghost" onClick={() => setSel(keyOf(r))}>{r.criterion}</Button>
-                    <span>{r.task}</span>
-                    <Badge status={BADGE[r.status]}>{label(r.status)}</Badge>
+                    <div className="v-run__line">
+                      <Button size="sm" variant="ghost" onClick={() => setSel(keyOf(r))}>{r.criterion}</Button>
+                      <span>{r.task}</span>
+                      <Badge status={BADGE[r.status]}>{label(r.status)}</Badge>
+                    </div>
+                    <RowProof slug={slug} row={r} />
                   </div>
                 );
               }}
@@ -310,7 +353,7 @@ export function Run() {
             <dt>{S.run.statusCol}</dt><dd>{label(picked.status)}</dd>
             {picked.path || picked.head ? (
               <>
-                <dt>{S.run.commit}</dt><dd>{picked.head ? picked.head.slice(0, 7) : ""}</dd>
+                <dt>{S.run.commit}</dt><dd>{picked.head ? <code>{picked.head}</code> : ""}</dd>
                 <dt>{S.run.evidenceFile}</dt><dd>{picked.path ?? ""}</dd>
                 <dt>{S.run.commandsRun}</dt>
                 <dd>

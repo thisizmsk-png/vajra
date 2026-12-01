@@ -62,5 +62,6 @@
 /* The ask */
 .v-wel__ask { margin-top: var(--space-xl); display: flex; flex-direction: column; gap: var(--space-sm); }
 .v-wel__askh { margin: 0; display: flex; align-items: center; gap: var(--space-sm); font: 600 15px/20px var(--font-ui); }
+.v-wel__hint-vis { display: inline-flex; align-items: center; gap: var(--space-xs); }
 .v-wel__hint { display: inline-flex; align-items: center; gap: var(--space-xs); color: var(--c-text-muted); }
 @media (max-width: 1099px) { .v-wel__ask { margin-top: var(--space-lg); } }
