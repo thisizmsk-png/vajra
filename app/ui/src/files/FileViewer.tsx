@@ -1,8 +1,8 @@
 // One open file, read-only. Code gets line numbers and (lazily) highlighting; Markdown is rendered (or its source);
 // JSON is pretty-printed; package.json and Cargo.toml get a summary; images are painted on a canvas from their bytes
 // (the window's content policy allows no data: or blob: images); SVG is shown as its source; binary and large files
-// get a note. A changed file
-// can show its changes: the core sends line marks only, never what the file held at the base.
+// get a note. A changed file can show its changes: line marks always, and what it held at the base only once the
+// engine has checked that content for the signing key (otherwise a notice says why it is hidden).
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertDialog, SegmentedControl } from "../../components/ui/base";
 import { VirtualList } from "../../components/ui/desktop";
@@ -154,14 +154,22 @@ function SummaryView({ path, text }: { path: string; text: string }) {
   );
 }
 
+/** Why the earlier content is hidden, in words; nothing when it is not hidden. An unknown code still says it is hidden. */
+export function noticeText(notice: string | null): string {
+  if (!notice) return "";
+  return S.files.changes.notice[notice] ?? S.files.changes.noticeOther;
+}
+
 function ChangesView({ projectId, worktree, path, change }: { projectId: string; worktree: string | null; path: string; change?: Change }) {
   const [d, setD] = useState<FileDiff | null>(null);
   const [err, setErr] = useState<unknown>(null);
   const [n, setN] = useState(0);
+  const [side, setSide] = useState<"now" | "base">("now");
   useEffect(() => {
     let live = true;
     setD(null);
     setErr(null);
+    setSide("now");
     filesApi.diff(projectId, worktree, path).then((x) => live && setD(x), (e) => live && setErr(e));
     return () => { live = false; };
   }, [projectId, worktree, path, n]);
@@ -170,15 +178,35 @@ function ChangesView({ projectId, worktree, path, change }: { projectId: string;
   if (!d) return <LoadingRows rows={4} label={S.files.loading} />;
   if (d.kind === "binary") return <Note>{S.files.changes.binary}</Note>;
   if (d.kind === "too_large") return <Note>{S.files.changes.tooLarge(formatSize(d.cap))}</Note>;
-  if (d.kind === "deleted") return <><p className="v-files__notice">{d.notice}</p><Note>{S.files.changes.deleted}</Note></>;
+  const why = noticeText(d.notice);
+  if (d.kind === "deleted") {
+    if (d.base_text === null) return <>{why && <p className="v-files__notice" role="note">{why}</p>}<Note>{S.files.changes.deleted}</Note></>;
+    return (
+      <>
+        <p className="v-files__notice" role="note">{S.files.changes.deleted} {S.files.changes.deletedWas}</p>
+        <CodeView text={d.base_text} path={path} label={S.files.changes.baseLabel(path)} />
+      </>
+    );
+  }
   const none = !d.added.length && !d.removed.length;
+  const base = d.base_text;
+  const showBase = side === "base" && base !== null;
   return (
     <>
-      <p className="v-files__notice" role="note">
-        {d.untracked || change?.status === "A" ? S.files.changes.newFile : none ? S.files.changes.none : S.files.changes.summary(d.added.length, d.removed.reduce((s, [, c]) => s + c, 0))}
-        {" "}{d.notice}
-      </p>
-      <CodeView text={d.text} path={path} marks={marks} label={path} />
+      <div className="v-files__bar">
+        <p className="v-files__notice" role="note">
+          {d.untracked || change?.status === "A" ? S.files.changes.newFile : none ? S.files.changes.none : S.files.changes.summary(d.added.length, d.removed.reduce((s, [, c]) => s + c, 0))}
+          {why && <>{" "}{why}</>}
+        </p>
+        {base !== null && (
+          <SegmentedControl label={S.files.changes.side} value={side} options={(["now", "base"] as const).map((v) => ({ value: v, label: S.files.changes.sides[v] }))} onChange={setSide} />
+        )}
+      </div>
+      {showBase ? (
+        <CodeView key="base" text={base} path={path} label={S.files.changes.baseLabel(path)} />
+      ) : (
+        <CodeView key="now" text={d.text} path={path} marks={marks} label={path} />
+      )}
     </>
   );
 }

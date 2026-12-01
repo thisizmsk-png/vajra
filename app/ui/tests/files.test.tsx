@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTransport } from "../src/ipc";
 import { FileTree, deletedEntries } from "../src/files/FileTree";
-import { FileViewer, modesFor } from "../src/files/FileViewer";
+import { FileViewer, modesFor, noticeText } from "../src/files/FileViewer";
 import { Markdown, classifyLink, decodeEntities, resolveRelative } from "../src/files/Markdown";
 import { HIGHLIGHT_MAX, hastToLines, highlight, languageFor, plainLines } from "../src/files/code";
 import { formatSize, prettyJson, summarize } from "../src/files/manifest";
@@ -333,18 +333,53 @@ describe("the viewer", () => {
     expect(document.querySelector("svg script, canvas")).toBeNull();
   });
 
-  it("shows a changed file's marks and the notice; nothing from the base is asked for or shown", async () => {
+  it("shows a changed file's marks and why its earlier content is hidden, with no way to show it", async () => {
     const ipc = view({
       files_read: { path: "a.ts", size: 6, kind: "text", text: "a\nb\nc\n" },
-      files_diff: { path: "a.ts", kind: "text", base: "4e1c9a2", text: "a\nb\nc\n", added: [2], removed: [[3, 2]], untracked: false, base_hidden: true, notice: "Earlier content is hidden until the key check ships." },
+      files_diff: { path: "a.ts", kind: "text", base: "4e1c9a2", text: "a\nb\nc\n", added: [2], removed: [[3, 2]], untracked: false, base_hidden: true, base_text: null, notice: "holds_key" },
     }, "a.ts", { path: "a.ts", status: "M", from: null });
     fireEvent.click(await screen.findByRole("radio", { name: S.files.modes.changes }));
-    expect(await screen.findByText(/Earlier content is hidden/)).toBeTruthy();
+    expect(await screen.findByText(new RegExp(S.files.changes.notice.holds_key))).toBeTruthy();
     const region = screen.getByRole("region", { name: "a.ts" });
     await waitFor(() => expect(region.querySelectorAll(".v-code__line--add")).toHaveLength(1));
     expect(region.querySelector(".v-code__line--cut-below")?.querySelector(".v-code__no")?.textContent).toBe("3");
     expect(region.textContent).toContain(S.files.changes.removed(2));
+    expect(screen.queryByRole("radio", { name: S.files.changes.sides.base })).toBeNull();
     expect(ipc.calls.find((c) => c.cmd === "files_diff")?.args).toEqual({ projectId: "p1", path: "a.ts" });
+  });
+
+  it("words every hidden reason from its code, and an unknown code still says it is hidden", () => {
+    expect(noticeText("unchecked")).toBe(S.files.changes.notice.unchecked);
+    expect(noticeText("too_large")).toBe(S.files.changes.notice.too_large);
+    expect(noticeText("something_new")).toBe(S.files.changes.noticeOther);
+    expect(noticeText(null)).toBe("");
+  });
+
+  it("once the engine cleared it, shows what a changed file held at the base, as text", async () => {
+    view({
+      files_read: { path: "a.ts", size: 6, kind: "text", text: "a\nB\n" },
+      files_diff: { path: "a.ts", kind: "text", base: "4e1c9a2", text: "a\nB\n", added: [2], removed: [], untracked: false, base_hidden: false, base_text: "a\n<b>old</b>\n", notice: null },
+    }, "a.ts", { path: "a.ts", status: "M", from: null });
+    fireEvent.click(await screen.findByRole("radio", { name: S.files.modes.changes }));
+    const base = await screen.findByRole("radio", { name: S.files.changes.sides.base });
+    expect(screen.queryByText(/Earlier content is hidden/)).toBeNull();
+    fireEvent.click(base);
+    const region = await screen.findByRole("region", { name: S.files.changes.baseLabel("a.ts") });
+    await waitFor(() => expect(region.textContent).toContain("<b>old</b>"));
+    expect(region.querySelector("b")).toBeNull();
+    expect(region.querySelectorAll(".v-code__line--add")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("radio", { name: S.files.changes.sides.now }));
+    expect(await screen.findByRole("region", { name: "a.ts" })).toBeTruthy();
+  });
+
+  it("shows a deleted file's earlier content once cleared, and only the reason when hidden", async () => {
+    view({ files_diff: { path: "d.ts", kind: "deleted", base: "4e1c9a2", base_hidden: false, base_text: "gone\n", notice: null } }, "d.ts", { path: "d.ts", status: "D", from: null });
+    const region = await screen.findByRole("region", { name: S.files.changes.baseLabel("d.ts") });
+    await waitFor(() => expect(region.textContent).toContain("gone"));
+    cleanup();
+    view({ files_diff: { path: "d.ts", kind: "deleted", base: "4e1c9a2", base_hidden: true, base_text: null, notice: "unchecked" } }, "d.ts", { path: "d.ts", status: "D", from: null });
+    expect(await screen.findByText(S.files.changes.notice.unchecked)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: S.files.changes.baseLabel("d.ts") })).toBeNull();
   });
 
   it("asks before a web link opens, and opens only the address it showed", async () => {

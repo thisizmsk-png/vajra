@@ -122,9 +122,23 @@ export const S = {
       summary: (added: number, removed: number) => `${added === 1 ? "1 line added or changed" : `${added} lines added or changed`}, ${removed === 1 ? "1 removed" : `${removed} removed`}.`,
       binary: "This binary file changed; the viewer shows changes to text only.",
       tooLarge: (cap: string) => `This file is over the ${cap} the changes view reads.`,
+      /** Which side of a change is shown, once the earlier content may be shown. */
+      side: "Show",
+      sides: { now: "Now, with changes", base: "At the base" },
+      baseLabel: (path: string) => `${path} at the base`,
+      deletedWas: "What it held at the base:",
+      /** Why the earlier content is hidden, by the code the core sends. */
+      notice: {
+        holds_key: "Earlier content is hidden: it holds the signing key.",
+        unchecked: "Earlier content is hidden: the engine could not check it for the signing key.",
+        too_large: "Earlier content is hidden: it is too large for the engine to check for the signing key.",
+      } as Record<string, string>,
+      noticeOther: "Earlier content is hidden.",
     },
     manifest: { name: "Name", version: "Version", description: "Description", edition: "Edition", scripts: "Scripts", deps: "Dependencies", devDeps: "Development dependencies", none: "None", unreadable: "This manifest could not be read; showing the source." },
     md: {
+      taskDone: "Done",
+      taskOpen: "Not done",
       remoteImage: (alt: string) => (alt ? `Remote image not loaded: ${alt}` : "Remote image not loaded"),
       linkTitle: "Open this link in your browser?",
       linkBody: "It opens outside Vajra, in your default browser:",

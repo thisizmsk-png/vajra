@@ -166,7 +166,7 @@ function block(t: Token, ctx: MdContext, k: string): ReactNode {
       const l = t as Tokens.List;
       const items = l.items.map((it, i) => (
         <li key={i}>
-          {it.task && <input type="checkbox" checked={!!it.checked} disabled aria-label={it.checked ? "Done" : "Not done"} />}
+          {it.task && <input type="checkbox" checked={!!it.checked} disabled aria-label={it.checked ? S.files.md.taskDone : S.files.md.taskOpen} />}
           {blocks(it.tokens.filter((x) => x.type !== "checkbox"), ctx, `${k}-${i}`)}
         </li>
       ));
