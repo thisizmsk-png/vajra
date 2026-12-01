@@ -1052,6 +1052,12 @@ export const S = {
     detailTruncated: "The evidence file is too large to show here.",
     exit: (n: number | null) => (n === null ? "no exit code" : `exit ${n}`),
     output: "Output (end of log)", notes: "Verifier notes", writtenBy: "Written by", copyWhat: "command",
+    recordSummary: "Tokens used and run log",
+    countSentence: (pass: number, total: number, fail: number, stale: number) => {
+      const rest = total - pass - fail - stale;
+      const parts = [fail > 0 && `${fail} failing`, stale > 0 && `${stale} stale`, rest > 0 && `${rest} not yet proven`].filter(Boolean);
+      return `${pass} of ${total} criteria pass${parts.length ? `, ${parts.join(", ")}` : ""}`;
+    },
     copyCommit: "Copy commit", copyCommitOf: (criterion: string) => `Copy commit of ${criterion}`,
     moreCommands: (n: number) => `+${n} more in the details`,
     log: {

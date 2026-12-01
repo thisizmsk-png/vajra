@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { Badge, Button, Section, StatusDot, Text } from "../../../components/ui/base";
 import { taskStatusKey, timelineStatusKey } from "../../statusMap";
 import { VirtualList } from "../../../components/ui/desktop";
@@ -8,6 +9,7 @@ import { parseWorkerProvider } from "../../workerProvider";
 import { S } from "../../../strings";
 import { api, errorText, isIpcError, onChanged } from "../../ipc";
 import type { EvidenceDetail, EvidenceRow, RunOverview } from "../../ipc";
+import { useCurrentProject } from "../../projects/current";
 import { useProjects } from "../../projects/store";
 import { useRoute } from "../../router";
 import { Empty, Problem, problemDetail } from "../states";
@@ -18,19 +20,35 @@ import { useTaskActivity } from "./taskActivity";
 import { clock, isWorking, runStalled } from "../crew/crewLive";
 import { ago, parseWhen } from "../when";
 
-const ORDER: Record<string, number> = { fail: 0, unverified: 1, checking: 2, not_run: 3, stale: 4, pass: 5 };
+/** Failing first, then stale, then what is not yet proven, and the passes last (POS-1.5). */
+const ORDER: Record<string, number> = { fail: 0, stale: 1, unverified: 2, checking: 3, not_run: 4, pass: 5 };
 const BADGE: Record<string, "success" | "warning" | "danger" | "info" | undefined> = { pass: "success", fail: "danger", unverified: "danger", checking: "info", not_run: undefined, stale: "warning" };
 const keyOf = (r: { task: string; criterion: string }) => `${r.task}\u0000${r.criterion}`;
 /** Two lines: the criterion, and under it the proof (AC-4.3.1: command, exit code, evidence file, commit). */
 const ROW_H = 56;
 const copy = (t: string) => void navigator.clipboard?.writeText(t);
 
+/** One criterion: its words, task and status, the proof under them, and (when open and given) its detail in the row. */
+function EvidenceItem({ r, slug, open, onToggle, children }: { r: EvidenceRow; slug: string; open: boolean; onToggle: () => void; children?: ReactNode }) {
+  return (
+    <div role="listitem" className="v-run__row">
+      <div className="v-run__line">
+        <Button size="sm" variant="ghost" aria-expanded={open} onClick={onToggle}>{r.criterion}</Button>
+        <span>{r.task}</span>
+        <Badge status={BADGE[r.status]}>{label(r.status)}</Badge>
+      </div>
+      <RowProof slug={slug} row={r} />
+      {open && children}
+    </div>
+  );
+}
+
 /** The proof of one criterion, in its row (AC-4.3.1). A pass shows the first recorded command with its exit code (read
  * from the core, one task at a time, only while the row is on screen), the evidence file and the commit; the full
  * commit is what Copy gives. Longer output stays in the details. Text nodes only: it is untrusted. */
 function RowProof({ slug, row }: { slug: string; row: EvidenceRow }) {
   const [d, setD] = useState<EvidenceDetail | "failed" | null>(null);
-  const wantsCommands = row.status === "pass" && !!(row.path || row.head);
+  const wantsCommands = !!(row.path || row.head); // a failing row shows its command and exit code too
   useEffect(() => {
     setD(null);
     if (!wantsCommands) return;
@@ -39,7 +57,10 @@ function RowProof({ slug, row }: { slug: string; row: EvidenceRow }) {
     return () => { live = false; };
   }, [slug, row.task, row.head, row.path, wantsCommands]);
   if (!row.path && !row.head) return <div className="v-run__proof"><Text variant="body-sm" muted>{S.run.noEvidence}</Text></div>;
-  const first = d && d !== "failed" ? d.commands[0] : undefined;
+  // The command the row shows: on a row that is not a pass, the one that decided it (the first that did not exit 0), so a
+  // failing command is never hidden behind a passing one; otherwise the first recorded.
+  const cmds = d && d !== "failed" ? d.commands : [];
+  const first = (row.status !== "pass" ? cmds.find((c) => !c.passed || (c.exit_code !== null && c.exit_code !== 0)) : undefined) ?? cmds[0];
   const more = d && d !== "failed" ? d.commands.length - 1 : 0;
   return (
     <div className="v-run__proof">
@@ -74,6 +95,8 @@ const taskStatus = (s: string) => {
 const provider = (t: { provider?: unknown }) => { const p = parseWorkerProvider(t.provider); return p ? <ProviderLine p={p} compact /> : null; };
 const GRAPH_H = 288;
 const LIST_H = 360;
+/** Up to this many criteria the list is plain, so a row's detail opens inside it; past it the list is virtual. */
+const INLINE_MAX = 40;
 
 /** The id the core gives a run (`YYYYMMDD-HHMM`). Empty until the run has written its first progress note or task. */
 const hasRunId = (id: string) => /^\d{8}-\d{4}$/.test(id);
@@ -83,7 +106,9 @@ const label = (s: string) => (S.run.status as Record<string, string>)[s] ?? S.ru
 /** Evidence is the Run view's default (POS-1.1). Rows render through VirtualList (only the rows in view exist) and are plain data. */
 export function Run() {
   const [route, go] = useRoute();
-  const slug = route.params.slug ?? "";
+  // With no run in the link, Review opens on the project's current run (the live one, else the newest), as the Board does.
+  const { focus } = useCurrentProject();
+  const slug = route.params.slug || focus || "";
   // The workflow of this run ended in error (for example an ask it refuses): the core ended the session and kept why.
   const [failure, setFailure] = useState<{ run_id: string; message: string } | null>(null);
   useEffect(() => {
@@ -124,6 +149,7 @@ export function Run() {
   const [pending, setPending] = useState(0);
   /** The chosen criterion by identity (task + criterion), not list position: statuses change while polling and reorder the list. */
   const [sel, setSel] = useState<string | null>(null);
+  const [recordOpen, setRecordOpen] = useState(false);
   const [detail, setDetail] = useState<EvidenceDetail | "failed" | null>(null);
 
   const [overview, setOverview] = useState<RunOverview | null>(null);
@@ -222,6 +248,39 @@ export function Run() {
   }
   // The goal leads, as it does in History. The list is already loaded for the project column; until it names this run,
   // the title stays "Run", and the slug is always on the meta line.
+  const detailView = !picked ? null : (
+    <dl className="v-crew__facts" role="group" aria-label={S.run.detail}>
+      <dt>{S.run.criterion}</dt><dd>{picked.criterion}</dd>
+      <dt>{S.run.taskCol}</dt><dd>{picked.task} {picked.title ?? ""}</dd>
+      {picked.owner && (<><dt>{S.run.writtenBy}</dt><dd>{picked.owner}</dd></>)}
+      <dt>{S.run.statusCol}</dt><dd>{label(picked.status)}</dd>
+      {picked.path || picked.head ? (
+        <>
+          <dt>{S.run.commit}</dt><dd>{picked.head ? <code>{picked.head}</code> : ""}</dd>
+          <dt>{S.run.evidenceFile}</dt><dd>{picked.path ?? ""}</dd>
+          <dt>{S.run.commandsRun}</dt>
+          <dd>
+            {detail === null && <Text variant="body-sm" muted>…</Text>}
+            {detail === "failed" && <Text variant="body-sm">{S.run.detailFailed}</Text>}
+            {detail && detail !== "failed" && detail.truncated && <Text variant="body-sm" muted>{S.run.detailTruncated}</Text>}
+            {detail && detail !== "failed" && !detail.truncated && detail.commands.length === 0 && <Text variant="body-sm" muted>{S.run.noCommands}</Text>}
+            {detail && detail !== "failed" && detail.commands.map((c, k) => (
+              <div key={k} className="v-run__cmd">
+                {/* Text nodes only: output is untrusted and never rendered as markup. */}
+                <code>{c.cmd ?? ""}</code> <Badge status={c.passed ? "success" : "danger"}>{S.run.exit(c.exit_code)}</Badge>
+                {c.cmd && <Button size="sm" variant="ghost" onClick={() => void navigator.clipboard?.writeText(c.cmd ?? "")}>{S.crew.copy(S.run.copyWhat)}</Button>}
+                {c.output_tail && <pre aria-label={S.run.output}>{c.output_tail}</pre>}
+              </div>
+            ))}
+          </dd>
+        </>
+      ) : (<><dt>{S.run.evidenceCol}</dt><dd>{S.run.noEvidence}</dd></>)}
+      {picked.report && (<><dt>{S.run.report}</dt><dd>{picked.report}</dd></>)}
+      {detail && detail !== "failed" && detail.notes && detail.notes !== picked.report && (<><dt>{S.run.notes}</dt><dd>{detail.notes}</dd></>)}
+    </dl>
+  );
+  const inlineList = sorted.length <= INLINE_MAX;
+  const countText = passing === sorted.length ? S.run.allPass : S.run.countSentence(passing, sorted.length, sorted.filter((r) => r.status === "fail").length, sorted.filter((r) => r.status === "stale").length);
   const goal = P.campaigns.find((c) => c.slug === slug)?.goal?.trim();
   return (
     <div className="v-home">
@@ -246,6 +305,41 @@ export function Run() {
           <Button size="sm" onClick={() => go("launch")}>{S.welcome.done.another}</Button>
         </div>
       )}
+      {/* The evidence is the page: directly under the title, failing and stale rows first (POS-1.1, POS-1.5, P-08). */}
+      <Section title={S.run.evidence}>
+        {err && !notReady && (
+          <div role="alert">
+            <Text variant="body-sm">{S.run.failed} {err}</Text>
+            <Button size="sm" variant="ghost" onClick={load}>{S.states.retry}</Button>
+          </div>
+        )}
+        {notReady && !rows && <Text variant="body-sm" muted>{S.run.notReady}</Text>}
+        {rows && rows.length === 0 && <Text variant="body-sm" muted>{S.run.none}</Text>}
+        {rows && rows.length > 0 && (
+          <>
+            {/* Green only when every criterion is a pass (POS-1.5). */}
+            <div className="v-run__count">
+              <Badge status={passing === sorted.length ? "success" : "danger"}>{countText}</Badge>
+            </div>
+            {inlineList ? (
+              <div role="list" aria-label={S.run.criteria} className="v-run__plain">
+                {sorted.map((r) => <EvidenceItem key={keyOf(r)} r={r} slug={slug} open={sel === keyOf(r)} onToggle={() => setSel(sel === keyOf(r) ? null : keyOf(r))}>{detailView}</EvidenceItem>)}
+              </div>
+            ) : (
+              <VirtualList
+                role="list"
+                aria-label={S.run.criteria}
+                count={sorted.length}
+                rowHeight={ROW_H}
+                height={LIST_H}
+                renderRow={(i) => <EvidenceItem r={sorted[i]} slug={slug} open={sel === keyOf(sorted[i])} onToggle={() => setSel(keyOf(sorted[i]))} />}
+              />
+            )}
+          </>
+        )}
+        {/* A long list is virtual (fixed row heights), so its detail stays under it; a short one expands in its row. */}
+        {!inlineList && detailView}
+      </Section>
       <RunProvider slug={slug} />
       {/* Keyed by run, so another run's dialog or answer never shows under this one. */}
       {/* Early in a run the core has no run id yet (nothing in the progress notes, no tasks): there is nothing to approve
@@ -304,76 +398,15 @@ export function Run() {
         )}
       </Section>
       {/* The run's own hash-chained log, live; keyed by run so a new run starts from its kept view or from 0. */}
-      {overview && hasRunId(overview.run_id) && <RunLog key={`log-${overview.run_id}`} runId={overview.run_id} />}
-      <Section title={S.run.evidence}>
-        {err && !notReady && (
-          <div role="alert">
-            <Text variant="body-sm">{S.run.failed} {err}</Text>
-            <Button size="sm" variant="ghost" onClick={load}>{S.states.retry}</Button>
-          </div>
-        )}
-        {notReady && !rows && <Text variant="body-sm" muted>{S.run.notReady}</Text>}
-        {rows && rows.length === 0 && <Text variant="body-sm" muted>{S.run.none}</Text>}
-        {rows && rows.length > 0 && (
-          <>
-            {/* Green only when every criterion is a pass (POS-1.5). */}
-            {passing === sorted.length
-              ? <Badge status="success">{S.run.allPass}</Badge>
-              : <Badge status="danger">{S.run.summary(passing, sorted.length)}</Badge>}
-            <VirtualList
-              role="list"
-              aria-label={S.run.criteria}
-              count={sorted.length}
-              rowHeight={ROW_H}
-              height={LIST_H}
-              renderRow={(i) => {
-                const r = sorted[i];
-                return (
-                  <div role="listitem" className="v-run__row">
-                    <div className="v-run__line">
-                      <Button size="sm" variant="ghost" onClick={() => setSel(keyOf(r))}>{r.criterion}</Button>
-                      <span>{r.task}</span>
-                      <Badge status={BADGE[r.status]}>{label(r.status)}</Badge>
-                    </div>
-                    <RowProof slug={slug} row={r} />
-                  </div>
-                );
-              }}
-            />
-          </>
-        )}
-        {picked && (
-          <dl className="v-crew__facts" role="group" aria-label={S.run.detail}>
-            <dt>{S.run.criterion}</dt><dd>{picked.criterion}</dd>
-            <dt>{S.run.taskCol}</dt><dd>{picked.task} {picked.title ?? ""}</dd>
-            {picked.owner && (<><dt>{S.run.writtenBy}</dt><dd>{picked.owner}</dd></>)}
-            <dt>{S.run.statusCol}</dt><dd>{label(picked.status)}</dd>
-            {picked.path || picked.head ? (
-              <>
-                <dt>{S.run.commit}</dt><dd>{picked.head ? <code>{picked.head}</code> : ""}</dd>
-                <dt>{S.run.evidenceFile}</dt><dd>{picked.path ?? ""}</dd>
-                <dt>{S.run.commandsRun}</dt>
-                <dd>
-                  {detail === null && <Text variant="body-sm" muted>…</Text>}
-                  {detail === "failed" && <Text variant="body-sm">{S.run.detailFailed}</Text>}
-                  {detail && detail !== "failed" && detail.truncated && <Text variant="body-sm" muted>{S.run.detailTruncated}</Text>}
-                  {detail && detail !== "failed" && !detail.truncated && detail.commands.length === 0 && <Text variant="body-sm" muted>{S.run.noCommands}</Text>}
-                  {detail && detail !== "failed" && detail.commands.map((c, k) => (
-                    <div key={k} className="v-run__cmd">
-                      {/* Text nodes only: output is untrusted and never rendered as markup. */}
-                      <code>{c.cmd ?? ""}</code> <Badge status={c.passed ? "success" : "danger"}>{S.run.exit(c.exit_code)}</Badge>
-                      {c.cmd && <Button size="sm" variant="ghost" onClick={() => void navigator.clipboard?.writeText(c.cmd ?? "")}>{S.crew.copy(S.run.copyWhat)}</Button>}
-                      {c.output_tail && <pre aria-label={S.run.output}>{c.output_tail}</pre>}
-                    </div>
-                  ))}
-                </dd>
-              </>
-            ) : (<><dt>{S.run.evidenceCol}</dt><dd>{S.run.noEvidence}</dd></>)}
-            {picked.report && (<><dt>{S.run.report}</dt><dd>{picked.report}</dd></>)}
-            {detail && detail !== "failed" && detail.notes && detail.notes !== picked.report && (<><dt>{S.run.notes}</dt><dd>{detail.notes}</dd></>)}
-          </dl>
-        )}
-      </Section>
+      {/* Tokens and the log are the record behind the criteria: below them, closed until asked for. */}
+      {overview && hasRunId(overview.run_id) && (
+        <details className="v-run__record" open={recordOpen} onToggle={(e) => setRecordOpen(e.currentTarget.open)}>
+          <summary>{S.run.recordSummary}</summary>
+          {/* Mounted only once open: a virtual list that mounts inside a closed details cannot scroll its hidden box, so it
+              would select the tail rows and leave the view at the top, blank until a scroll. */}
+          {recordOpen && <RunLog key={`log-${overview.run_id}`} runId={overview.run_id} />}
+        </details>
+      )}
     </div>
   );
 }
