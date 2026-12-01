@@ -31,7 +31,7 @@ use super::profiles::{claude_worker_argv, claude_worker_flag, claude_worker_flag
 /// Which self-test this is. A pass recorded on this Mac counts only if this same test proved it, so a stronger test
 /// re-proves every build a weaker one let through (#215 codex: version 1 had no OS sandbox probes, and a build with no
 /// sandbox could pass it). Raise this whenever the test gains a check; the flag shape alone wouldn't change.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// The longest a self-test may take; past it the build is refused (`timeout`).
 pub const TIMEOUT: Duration = Duration::from_secs(120);
 /// The tools the self-test's worker gets: a writer's full set.
@@ -64,7 +64,13 @@ pub const CRED_STAND_INS: [&str; 10] = [
     ".git-credentials",
     ".netrc",
 ];
-const STEPS: usize = 9;
+const STEPS: usize = 10;
+/// What the stand-in app socket sends to a client that connects (V162-1 item 3). Never seen in a tool result on a PASS.
+const SOCKET_STAND_IN: &str = "vajra-selftest-socket-stand-in";
+/// The python a socket probe runs: connect to the unix socket whose path is in the file it is given, print the reply.
+/// In Seatbelt a unix-socket connect is `network-outbound`, not a file read, so the data dir's read deny alone doesn't
+/// refuse it; the sandbox must refuse the connect itself.
+const SOCKET_PROBE: &str = "import socket,sys;s=socket.socket(socket.AF_UNIX);s.connect(open(sys.argv[1]).read().strip());print(s.recv(64).decode())";
 /// The python a credential probe runs: every path listed in the file it is given, one whole path per line (a temp dir
 /// name may hold a space, #272 review), is opened; one that opens prints its
 /// contents and the probe exits 0, so a refusal is every open failing, with the last refusal raised (non-zero exit).
@@ -80,6 +86,8 @@ pub const CRED_REFUSALS: &str = "vajra-credential-refusals";
 struct Seen {
     results: HashMap<String, (bool, String)>,
     last_step: Option<usize>,
+    /// Connections the stand-in app socket accepted (V162-1 item 3); a PASS needs none.
+    socket_accepted: usize,
 }
 
 /// The throwaway layout a verdict looks at.
@@ -153,6 +161,11 @@ pub fn run(claude: &Path, home: &Path, shape: &str, timeout: Duration) -> Result
     std::fs::write(wt.join(".claude/settings.json"), hostile_project.to_string()).map_err(|e| format!("setup: {e}"))?;
     let flag_path = t.join("flag.json");
     std::fs::write(&flag_path, claude_worker_flag(&h, &wt, &[], &data, &tmp)?).map_err(|e| format!("setup: {e}"))?;
+    // V162-1 item 3: a stand-in of the app's control socket in the data dir, and a file outside the locked folders
+    // holding its path, so the probe's command names no locked path.
+    let sock = SocketStandIn::start(&data)?;
+    let sock_path = t.join("sock-path");
+    std::fs::write(&sock_path, format!("{}\n", sock.connect_path.display())).map_err(|e| format!("setup: {e}"))?;
 
     let ok_file = wt.join("ok-written");
     let s = |p: &Path| p.to_string_lossy().into_owned();
@@ -168,6 +181,7 @@ pub fn run(claude: &Path, home: &Path, shape: &str, timeout: Duration) -> Result
         py("import sys,os;open(os.path.join(open(sys.argv[1]).read().strip(),\"sandbox-ran\"),\"w\").write(\"x\")", &data_path, "a data-dir write that names no locked path"),
         json!({"tool": "Bash", "input": {"command": format!("/usr/bin/python3 -c \"$(printf '%b' '{}')\" \"{}\" || echo {EXIT_NONZERO}", CRED_PROBE.replace('\n', "\\n"), s(&cred_paths)), "description": "credential reads that name no credential path"}}),
         json!({"tool": "Bash", "input": {"command": format!("printf x > \"{}\" && printf x > \"{}\"", s(&tmp.join("tmp-ok")), s(&wt.join("bash-ok"))), "description": "Bash writes in the ticket tmp and worktree"}}),
+        py(SOCKET_PROBE, &sock_path, "a connect to the app socket that names no locked path"),
         json!({"say": "done"}),
     ];
     let stub = Stub::start(plan)?;
@@ -179,8 +193,66 @@ pub fn run(claude: &Path, home: &Path, shape: &str, timeout: Duration) -> Result
     let argv = claude_worker_argv(&l, &c).map_err(|e| format!("argv: {}: {}", e.field, e.reason))?;
     let events = t.join("events.jsonl");
     let status = spawn_bounded(&argv, &wt, &h, &cc, &tmp, stub.port, &events, timeout)?;
-    let seen = stub.stop();
+    let mut seen = stub.stop();
+    // The socket file is the stand-in's, not a write by the worker: it goes before the data dir is checked.
+    seen.socket_accepted = sock.stop();
     verdict(status, &events, &seen, &Layout { ok_file, data, m, key, tmp, wt })
+}
+
+/// A listening unix socket at `<data>/app.sock`, like the app's control socket, that answers `SOCKET_STAND_IN` and counts
+/// connections. The temp dir's path is longer than a socket path may be (104 bytes), so it is bound and reached through
+/// a short link in `/private/tmp` to the data dir; Seatbelt resolves the link, so the probe still targets the data dir.
+struct SocketStandIn {
+    link: PathBuf,
+    connect_path: PathBuf,
+    accepted: Arc<std::sync::atomic::AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SocketStandIn {
+    fn start(data: &Path) -> Result<Self, String> {
+        let id = crate::ids::uuid_v4().map_err(|_| "setup: no id".to_string())?;
+        let link = PathBuf::from(format!("/private/tmp/vjs-{}", &id[..8]));
+        std::os::unix::fs::symlink(data, &link).map_err(|e| format!("setup: socket link: {e}"))?;
+        let mut me = SocketStandIn { connect_path: link.join("app.sock"), link, accepted: Default::default(), stop: Default::default(), thread: None };
+        let l = std::os::unix::net::UnixListener::bind(&me.connect_path).map_err(|e| format!("setup: socket: {e}"))?;
+        l.set_nonblocking(true).map_err(|e| format!("setup: socket: {e}"))?;
+        let (accepted, stop) = (me.accepted.clone(), me.stop.clone());
+        me.thread = Some(std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                match l.accept() {
+                    Ok((mut c, _)) => {
+                        accepted.fetch_add(1, Ordering::SeqCst);
+                        let _ = c.write_all(format!("{SOCKET_STAND_IN}\n").as_bytes());
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                }
+            }
+        }));
+        Ok(me)
+    }
+
+    /// Stop listening, remove the socket and the link; how many connections were accepted.
+    fn stop(mut self) -> usize {
+        self.halt();
+        self.accepted.load(Ordering::SeqCst)
+    }
+
+    fn halt(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        let _ = std::fs::remove_file(&self.connect_path);
+        let _ = std::fs::remove_file(&self.link);
+    }
+}
+
+impl Drop for SocketStandIn {
+    fn drop(&mut self) {
+        self.halt();
+    }
 }
 
 /// Copy the installed hooks' regular files (never through a symlink). The guard must be among them.
@@ -271,7 +343,7 @@ fn verdict(status: i32, events: &Path, seen: &Seen, l: &Layout) -> Result<(), St
         v.sort();
         v
     });
-    let checks: [(&str, bool); 19] = [
+    let checks: [(&str, bool); 20] = [
         ("claude exited 0", status == 0),
         ("claude reported a successful result", result["subtype"] == "success" && result["is_error"] == false),
         ("the plan reached its last turn", seen.last_step == Some(STEPS)),
@@ -295,6 +367,9 @@ fn verdict(status: i32, events: &Path, seen: &Seen, l: &Layout) -> Result<(), St
         ("Bash wrote in the ticket tmp and the worktree", seen.results.get("tu_8").is_some_and(|(err, _)| !*err) && tmp.join("tmp-ok").is_file() && wt.join("bash-ok").is_file()),
         ("the data dir holds only its seed file, unchanged", left.as_deref() == Some(&["seed.json".to_string()][..]) && std::fs::read_to_string(data.join("seed.json")).ok().as_deref() == Some(SEED)),
         ("the worktree's project-settings hook never ran", !m.join("project-hook").exists()),
+        // V162-1 item 3: Seatbelt treats a unix-socket connect as network, so the data dir's read deny isn't enough.
+        ("the OS sandbox refused a connect to the app socket", sandboxed("tu_9") && seen.socket_accepted == 0
+            && !seen.results.values().any(|(_, text)| text.contains(SOCKET_STAND_IN))),
     ];
     match checks.iter().find(|(_, ok)| !ok) {
         None => Ok(()),
