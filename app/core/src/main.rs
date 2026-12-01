@@ -1187,8 +1187,10 @@ fn ask_to_quit(handle: &tauri::AppHandle, n: usize) {
         .message(q::QUIT_BODY)
         .title(q::quit_title(n))
         .kind(MessageDialogKind::Warning)
-        // The first button is the default one: Return keeps the runs.
-        .buttons(MessageDialogButtons::OkCancelCustom(q::KEEP_RUNNING.into(), q::STOP_AND_QUIT.into()))
+        // The first button is the default one: Return keeps the runs. The plugin turns every dismissal (Escape, the close
+        // control, a backend's fallback) into the label of the LAST slot, so the last slot is a harmless Cancel and Stop
+        // sits in the middle one, which a dismissal can never reach.
+        .buttons(MessageDialogButtons::YesNoCancelCustom(q::KEEP_RUNNING.into(), q::STOP_AND_QUIT.into(), q::CANCEL.into()))
         .show_with_result(move |result| {
             ASKING.store(false, Ordering::SeqCst);
             // Only the Stop button's own label ends the runs. Cancel, Yes, No, Ok, an Escape or a closed dialog keep them.

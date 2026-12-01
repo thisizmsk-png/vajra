@@ -34,6 +34,8 @@ fn runs(n: usize) -> String {
 
 pub const KEEP_RUNNING: &str = "Keep running";
 pub const STOP_AND_QUIT: &str = "Stop runs and quit";
+/// The last button slot. A dismissed dialog comes back as this slot's label, so it must never be the Stop label.
+pub const CANCEL: &str = "Cancel";
 
 pub fn quit_title(n: usize) -> String {
     format!("Quit and stop {}?", runs(n))
@@ -125,6 +127,10 @@ mod tests {
         assert!(!stop_chosen(Some(KEEP_RUNNING)));
         assert!(!stop_chosen(Some("")));
         assert!(!stop_chosen(None), "a plain Cancel, an Escape or a closed dialog");
+        // The plugin reports a dismissal as the last slot's label (Custom(CANCEL)): it must not read as Stop.
+        assert!(!stop_chosen(Some(CANCEL)));
+        assert_ne!(CANCEL, STOP_AND_QUIT);
+        assert_ne!(CANCEL, KEEP_RUNNING);
     }
 
     #[test]
