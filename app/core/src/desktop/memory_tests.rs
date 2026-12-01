@@ -296,12 +296,157 @@ fn no_command_or_bridge_request_changes_memory() {
     assert!(names.contains(&"memory_inbox"));
     for n in &names {
         let memoryish = n.contains("memory") || n.contains("kb_") || n.contains("atman");
-        assert!(!memoryish || matches!(*n, "memory_inbox" | "kb_search"), "unexpected memory command {n}");
+        assert!(!memoryish || matches!(*n, "memory_inbox" | "memory_rules" | "memory_rules_stale" | "kb_search"), "unexpected memory command {n}");
     }
     let bridge = include_str!("../vajra/bridge.rs");
     for word in ["\"approve\"", "\"reject\"", "\"forget\"", "\"retire\"", "\"supersede\"", "\"gc\"", "desktop-approval", "desktop-enroll"] {
         assert!(!bridge.contains(word), "the bridge must not run {word}");
     }
+}
+
+// ---- Rules (US-7.2) ----
+
+const GLOBAL: &str = "global";
+
+fn active(id: &str, source: &str, at: &str, extra: Value) -> Value {
+    let mut r = json!({
+        "id": id, "type": "fact", "title": format!("rule {id}"), "body": "b", "scope": {"paths": ["src/a.rs"]},
+        "applies": "on_topic", "status": "active", "valid_from": at, "source": {"kind": source},
+    });
+    if let (Some(r), Some(e)) = (r.as_object_mut(), extra.as_object()) {
+        for (k, v) in e {
+            r.insert(k.clone(), v.clone());
+        }
+    }
+    r
+}
+
+fn export(store: &str, recs: &[Value]) -> String {
+    json!({"project": store, "records": recs, "pending": [], "exported": "x", "integrity": {"lines": 1, "rejected": 0}}).to_string()
+}
+
+impl Tmp {
+    /// A fake `vajra_kb.py` for Rules: `export` prints `here` in the repo and `global` in `/`; `show --json <id>` prints
+    /// the record with `stale` from `stale_ids`. Every call is logged with its folder.
+    fn rules_kb(&self, here: &str, global: &str, stale_ids: &[&str]) {
+        fs::write(self.0.join("here.json"), here).unwrap();
+        fs::write(self.0.join("global.json"), global).unwrap();
+        let d = self.0.to_string_lossy();
+        let stale = serde_json::to_string(stale_ids).unwrap();
+        let body = format!(
+            "import sys, os, json\nopen('{d}/argv.log', 'a').write(os.getcwd() + ' ' + ' '.join(sys.argv[1:]) + '\\n')\n\
+if sys.argv[1] == 'export':\n    sys.stdout.write(open('{d}/' + ('global.json' if os.getcwd() == '/' else 'here.json')).read())\n\
+elif sys.argv[1] == 'show':\n    i = sys.argv[-1]\n    sys.stdout.write(json.dumps({{'id': i, 'stale': i in {stale}}}))\n\
+else:\n    sys.exit(9)\n"
+        );
+        fs::write(self.scripts().join("vajra_kb.py"), body).unwrap();
+    }
+}
+
+// AC-7.2.1: rules of this project and of the global store, each with type, tier, applies and who approved it when.
+#[test]
+fn rules_list_this_project_and_global_with_tier_and_approval() {
+    let t = Tmp::new();
+    let here = export(STORE, &[
+        active("kb-000001", "proposed", "2026-11-01T00:00:00Z", json!({"source": {"kind": "proposed", "approved_at": "2026-11-20T00:00:00Z", "edited_by_user": true}})),
+        active("kb-000002", "user", "2026-11-02T00:00:00Z", json!({"applies": "always", "type": "decision"})),
+        active("kb-000003", "verified", "2026-11-03T00:00:00Z", json!({"status": "retired"})),
+        active("kb-000004", "verified", "2026-11-04T00:00:00Z", json!({"status": "superseded"})),
+    ]);
+    let global = export(GLOBAL, &[active("kb-00000a", "verified", "2026-10-01T00:00:00Z", json!({}))]);
+    t.rules_kb(&here, &global, &[]);
+    let r = t.app().memory_rules(&t.repo()).unwrap();
+    let rules = r["rules"].as_array().unwrap();
+    let ids: Vec<&str> = rules.iter().filter_map(|x| x["id"].as_str()).collect();
+    assert_eq!(ids, ["kb-000001", "kb-000002", "kb-00000a"], "active only, newest approval first: {r}");
+    assert_eq!((rules[0]["tier"].as_str(), rules[0]["approved_at"].as_str(), rules[0]["edited_by_you"].as_bool()), (Some("approved_proposal"), Some("2026-11-20T00:00:00Z"), Some(true)));
+    assert_eq!((rules[0]["type"].as_str(), rules[0]["store"].as_str()), (Some("rule"), Some(STORE)));
+    assert_eq!((rules[1]["tier"].as_str(), rules[1]["applies"].as_str(), rules[1]["type"].as_str()), (Some("you"), Some("always"), Some("decision")));
+    assert_eq!((rules[2]["tier"].as_str(), rules[2]["store"].as_str()), (Some("verified"), Some(GLOBAL)));
+    assert_eq!((r["total"].as_u64(), r["store"].as_str()), (Some(3), Some(STORE)));
+    // Global is read the engine's way: the same command from `/`, outside any repository.
+    let log = t.argv_log();
+    assert!(log.lines().any(|l| l.starts_with("/ ") && l.ends_with(" export")), "{log}");
+}
+
+// AC-7.2.1 bounded: at most RULES_MAX, with the total.
+#[test]
+fn rules_are_capped_with_the_total() {
+    let t = Tmp::new();
+    let recs: Vec<Value> = (0..RULES_MAX + 20).map(|i| active(&format!("kb-{i:06x}"), "verified", &format!("2026-11-01T00:{:02}:{:02}Z", i / 60, i % 60), json!({}))).collect();
+    t.rules_kb(&export(STORE, &recs), &export(GLOBAL, &[]), &[]);
+    let r = t.app().memory_rules(&t.repo()).unwrap();
+    assert_eq!((r["rules"].as_array().unwrap().len(), r["total"].as_u64()), (RULES_MAX, Some((RULES_MAX + 20) as u64)));
+}
+
+// A folder outside git reads the global store as its own: it is listed once, not twice.
+#[test]
+fn global_is_listed_once() {
+    let t = Tmp::new();
+    let g = export(GLOBAL, &[active("kb-00000a", "verified", "1", json!({}))]);
+    t.rules_kb(&g, &g, &[]);
+    let r = t.app().memory_rules(&t.repo()).unwrap();
+    assert_eq!((r["total"].as_u64(), r["store"].clone()), (Some(1), Value::Null));
+}
+
+// A failed or cut export is reported, never half-parsed.
+#[test]
+fn a_failed_export_is_reported() {
+    let t = Tmp::new();
+    t.rules_kb("not json", &export(GLOBAL, &[]), &[]);
+    let r = t.app().memory_rules(&t.repo()).unwrap();
+    assert_eq!(r["problems"], json!(["kb"]));
+    assert!(parse_export(&export("../x", &[]), "/r").is_none());
+    let malformed = export(STORE, &[json!({"id": "kb-zz", "type": "fact", "status": "active", "source": {"kind": "user"}}), active("kb-000001", "agent", "1", json!({}))]);
+    assert_eq!(parse_export(&malformed, "/r").unwrap().1.len(), 0, "bad ids and unknown sources are left out");
+}
+
+// AC-7.2.2: Retire and Supersede are terminal commands that run in the store's own folder; the app runs neither.
+#[test]
+fn retire_and_supersede_are_terminal_commands_in_the_store_folder() {
+    let t = Tmp::new();
+    t.rules_kb(&export(STORE, &[active("kb-000001", "user", "1", json!({}))]), &export(GLOBAL, &[active("kb-00000a", "verified", "1", json!({}))]), &[]);
+    let r = t.app().memory_rules(&t.repo()).unwrap();
+    let kb = "python3 ~/.claude/skills/vajra/scripts/vajra_kb.py";
+    let mine = &r["rules"][0]["commands"];
+    assert_eq!(mine["retire"], format!("cd {} && {kb} retire kb-000001", sh_quote(&t.repo())));
+    assert_eq!(mine["supersede"], format!("cd {} && {kb} supersede kb-000001", sh_quote(&t.repo())));
+    assert_eq!(r["rules"][1]["commands"]["retire"], format!("cd '/' && {kb} retire kb-00000a"));
+    let log = t.argv_log();
+    assert!(log.lines().all(|l| l.ends_with(" export")), "only export ran: {log}");
+}
+
+// AC-7.2.3: the stale flag comes from the read-only `show --json`, for the asked ids only; never gc.
+#[test]
+fn stale_flags_come_from_show_for_the_visible_rules_only() {
+    let t = Tmp::new();
+    t.rules_kb(&export(STORE, &[]), &export(GLOBAL, &[]), &["kb-000002"]);
+    let ids: Vec<String> = ["kb-000001", "kb-000002", "kb-000003", "kb-000004", "kb-000005"].map(String::from).to_vec();
+    let r = t.app().memory_rules_stale(&t.repo(), &ids).unwrap();
+    assert_eq!(r["stale"], json!({"kb-000001": false, "kb-000002": true, "kb-000003": false, "kb-000004": false, "kb-000005": false}));
+    let log = t.argv_log();
+    assert_eq!(log.lines().count(), 5, "{log}");
+    assert!(log.lines().all(|l| l.contains(" show --json kb-00000")), "{log}");
+    assert!(!log.contains("gc"));
+}
+
+#[test]
+fn stale_refuses_too_many_or_non_ids() {
+    let t = Tmp::new();
+    let many: Vec<String> = (0..STALE_MAX + 1).map(|i| format!("kb-{i:06x}")).collect();
+    assert!(t.app().memory_rules_stale(&t.repo(), &many).is_err());
+    assert!(t.app().memory_rules_stale(&t.repo(), &["--all".to_string()]).is_err());
+    assert!(t.app().memory_rules_stale(&t.repo(), &["kb-0001; gc".to_string()]).is_err());
+}
+
+#[test]
+fn bridge_show_takes_only_a_record_id() {
+    let b = crate::vajra::bridge::Bridge::new(PathBuf::from("/s"));
+    for id in ["kb-00000g", "--json", "kb-000001 x", "kb-0000011"] {
+        assert!(b.plan(&Request::KbShow { id: id.into(), repo: PathBuf::from("/r") }).is_err(), "{id}");
+    }
+    assert!(b.plan(&Request::KbShow { id: "kb-0a0b0c".into(), repo: PathBuf::from("/r") }).is_ok());
+    assert!(b.plan(&Request::KbExport { cwd: PathBuf::from("rel") }).is_err());
 }
 
 #[test]
