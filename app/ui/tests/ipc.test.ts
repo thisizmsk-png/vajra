@@ -166,8 +166,8 @@ describe("typed ipc", () => {
   });
 
   it("shows the sandbox message as one friendly line", () => {
-    const msg = "Asking the Director-General needs the Claude Code sandbox. Run /sandbox in Claude Code, then retry.";
-    expect(errorText({ error: "lead_guard_missing", detail: msg })).toBe(msg);
+    const msg = "Asking the Director-General needs Claude Code's OS sandbox, with Vajra's write rule on this app's data folder. Turn on the sandbox, review the change, then ask again.";
+    expect(errorText({ error: "lead_guard_missing", detail: msg, action: "enable_sandbox" })).toBe(msg);
     const full = "Two Director-General turns are running, the most the app runs at once. Ask again when one finishes.";
     expect(errorText({ error: "turns_full", detail: full })).toBe(full);
     expect(errorText({ error: "lead_busy" })).toBe("lead_busy");
