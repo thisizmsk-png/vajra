@@ -246,7 +246,7 @@ function LinkConfirm({ link, onDone }: { link: { url: string; text: string } | n
   );
 }
 
-export function FileViewer({ projectId, worktree, path, change, line, seq, onOpenFile, refresh = 0 }: {
+export function FileViewer({ projectId, worktree, path, change, line, seq, onOpenFile, refresh = 0, source = false }: {
   projectId: string;
   worktree: string | null;
   path: string;
@@ -257,11 +257,13 @@ export function FileViewer({ projectId, worktree, path, change, line, seq, onOpe
   onOpenFile: (path: string) => void;
   /** Bumped by the panel's refresh: the file (and its changes) are read again, keeping what is shown meanwhile. */
   refresh?: number;
+  /** Open in Source view: set after this file's view crashed, so showing it again cannot take the same path. */
+  source?: boolean;
 }) {
   const [file, setFile] = useState<FileRead | null>(null);
   const [err, setErr] = useState<unknown>(null);
   const [n, setN] = useState(0);
-  const [mode, setMode] = useState<Mode | null>(null);
+  const [mode, setMode] = useState<Mode | null>(source ? "source" : null);
   const [link, setLink] = useState<{ url: string; text: string } | null>(null);
   // A file deleted since the base cannot be read; its changes still can. Only "deleted or not" decides whether to read:
   // the changed list arriving (or a file turning from unchanged to modified) must not read it again and flash.
