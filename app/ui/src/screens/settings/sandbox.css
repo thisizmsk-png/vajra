@@ -17,3 +17,5 @@
 .v-sbx__diff:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 2px; }
 .v-sbx__add { color: var(--c-success); }
 .v-sbx__del { color: var(--c-danger); }
+/* The user's own settings that keep a gap open: plain text, no icon, the setting's path beside it. */
+.v-sbx__warnings { margin: 0; padding-left: var(--space-md); display: grid; gap: var(--space-xs); }

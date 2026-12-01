@@ -54,7 +54,7 @@ describe("parseSandboxPlan", () => {
   });
   it("reads an unknown outcome as broken, never applied", () => {
     expect(parseSandboxResult({ outcome: "magic" })?.outcome).toBe("broken");
-    expect(parseSandboxResult({ outcome: "applied", doctor: { active: true, lines: ["PASS x", 3] } })?.doctor).toEqual({ active: true, lines: ["PASS x"] });
+    expect(parseSandboxResult({ outcome: "applied", doctor: { active: true, lines: ["PASS x", 3] } })?.doctor).toEqual({ active: true, hooks: false, lines: ["PASS x"] });
   });
 });
 
@@ -159,6 +159,75 @@ describe("the sandbox sheet", () => {
     sheet({ sandbox_plan: { schema: "vajra.sandbox_plan/1", manual: "settings_link" } });
     fireEvent.click(screen.getByRole("button", { name: C.review }));
     expect(await screen.findByText(C.manual.settings_link)).toBeTruthy();
+  });
+});
+
+/** The engine's shipped hooks, read from the repository. */
+const HOOKS = JSON.parse(readFileSync(resolve(__dirname, "../../../hooks/hooks.json"), "utf8"));
+const STALE = { type: "command", command: "bash \"$HOME/.claude/skills/vajra/hooks/old.sh\"" };
+const BOTH = {
+  ...PLAN,
+  plan: {
+    ...PLAN.plan,
+    hooks: "/Users/me/.claude/skills/vajra/hooks/hooks.json",
+    blocks: ["sandbox", "hooks"],
+    changes: [
+      { block: "sandbox", path: "sandbox.enabled", op: "set", before: false, after: true },
+      { block: "hooks", path: "hooks.PreToolUse", op: "remove", before: STALE, after: null },
+      { block: "hooks", path: "hooks.PreToolUse", op: "append", after: HOOKS.hooks.PreToolUse[0] },
+    ],
+    warnings: [{ path: "sandbox.network.allowAllUnixSockets", code: "sockets_all_open", value: true }],
+  },
+};
+
+describe("one approval for the sandbox and the guard hooks", () => {
+  it("reads both blocks, a removed stale hook and the owner's socket warning", () => {
+    const r = parseSandboxPlan(BOTH);
+    if (!r.ok || r.value.kind !== "plan") throw new Error("plan");
+    expect(r.value.plan.blocks).toEqual(["sandbox", "hooks"]);
+    expect(r.value.plan.changes.map((c) => [c.block, c.op])).toEqual([["sandbox", "set"], ["hooks", "remove"], ["hooks", "append"]]);
+    expect(r.value.plan.warnings).toEqual([{ path: "sandbox.network.allowAllUnixSockets", code: "sockets_all_open", value: true }]);
+    // An unknown block is refused, not shown as something else.
+    expect(parseSandboxPlan({ ...BOTH, plan: { ...BOTH.plan, changes: [{ block: "permissions", path: "a", op: "add", after: 1 }] } }).ok).toBe(false);
+  });
+
+  it("shows a removed hook in full as − lines and the engine's hook in full as + lines", () => {
+    const r = parseSandboxPlan(BOTH);
+    if (!r.ok || r.value.kind !== "plan") throw new Error("plan");
+    const lines = diffLines(r.value.plan.changes);
+    const removed = lines.filter((l) => l.sign === "-").slice(1);
+    expect(removed[0].text).toBe("hooks.PreToolUse[]: {");
+    expect(JSON.parse(removed.map((l) => l.text).join("\n").replace("hooks.PreToolUse[]: ", ""))).toEqual(STALE);
+    const added = lines.slice(lines.findIndex((l) => l.text.startsWith("hooks.PreToolUse[]") && l.sign === "+"));
+    expect(JSON.parse(added.map((l) => l.text).join("\n").replace("hooks.PreToolUse[]: ", ""))).toEqual(HOOKS.hooks.PreToolUse[0]);
+  });
+
+  it("names the guard's file, says one approval covers both, and shows the socket warning", async () => {
+    sheet({ sandbox_plan: BOTH });
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    expect(await screen.findByText(C.blocks)).toBeTruthy();
+    expect(screen.getByText(BOTH.plan.hooks)).toBeTruthy();
+    expect(screen.getByText(C.warning.sockets_all_open)).toBeTruthy();
+    expect(screen.getByLabelText(C.diffLabel).textContent).toContain("old.sh");
+  });
+
+  it("says how an interrupted change was finished before the plan was read", async () => {
+    sheet({ sandbox_plan: { ...BOTH, plan: { ...BOTH.plan, changes: [], blocks: [], warnings: [] }, recovered: { outcome: "rolled_back", reason: "recovered", backup: "/b.json", doctor: { active: false, hooks: false, lines: [] } } } });
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    expect(await screen.findByText(C.recovered)).toBeTruthy();
+    expect(screen.getByText(C.outcome.rolled_back)).toBeTruthy();
+    expect(screen.getByText(C.already)).toBeTruthy();
+  });
+
+  it("reads the hooks verdict, and a plan with no block names reads as the sandbox's", () => {
+    expect(parseSandboxResult({ outcome: "applied", doctor: { active: true, hooks: true, lines: [] } })?.doctor?.hooks).toBe(true);
+    expect(parseSandboxResult({ outcome: "applied", doctor: { active: true, lines: [] } })?.doctor?.hooks).toBe(false);
+    const r = parseSandboxPlan(PLAN);
+    expect(r.ok && r.value.kind === "plan" && r.value.plan.blocks).toEqual(["sandbox"]);
+  });
+
+  it("explains a tampered or other-version engine in words", () => {
+    for (const code of ["policy_changed", "hooks_changed", "hooks_unreadable", "policy_refused"]) expect(C.manual[code]).toBeTruthy();
   });
 });
 
