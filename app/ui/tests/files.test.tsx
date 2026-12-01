@@ -665,11 +665,32 @@ describe("a Markdown file that nests too deeply or fails to render", () => {
 
   it("counts nesting before lexing: quotes, list indentation and inline marks", () => {
     expect(nestingDepth("# Title\n\n> a\n>> b\n- x\n  - y\n")).toBe(2);
-    expect(nestingDepth(`${"> ".repeat(30)}x`)).toBe(30);
-    expect(nestingDepth(`${" ".repeat(80)}- item`)).toBe(40);
-    expect(nestingDepth("[".repeat(40))).toBe(40);
+    expect(nestingDepth(`${"> ".repeat(20)}x`)).toBe(20);
+    expect(nestingDepth(`${" ".repeat(40)}- item`)).toBe(20);
+    expect(nestingDepth("[".repeat(20))).toBe(20);
+    // Past the cap it stops counting and reports just over it.
+    expect(nestingDepth(`${"> ".repeat(30)}x`)).toBeGreaterThan(MAX_NESTING);
+    expect(nestingDepth("[".repeat(40))).toBe(MAX_NESTING + 1);
     expect(tooNested("plain\n")).toBe(false);
     expect(tooNested(`${">".repeat(MAX_NESTING + 1)} x`)).toBe(true);
+  });
+
+  it("stays linear: a 1 MiB line of openers then closers, and of unclosed backtick runs, finish fast", () => {
+    const half = 512 * 1024;
+    const cases = [
+      `${"[".repeat(half)}${"]".repeat(half)}`,
+      `${"*a ".repeat(half / 3)}x${" b*".repeat(half / 3)}`,
+      // Many unclosed runs of the same length, then of growing lengths: none may rescan the whole line each time.
+      "` x ".repeat(256 * 1024),
+      Array.from({ length: 1400 }, (_, i) => `${"`".repeat(i + 1)} `).join(""),
+    ];
+    for (const text of cases) {
+      const t0 = performance.now();
+      const d = nestingDepth(text);
+      const ms = performance.now() - t0;
+      expect(ms, `${text.slice(0, 12)}... took ${ms.toFixed(0)} ms`).toBeLessThan(200);
+      if (!text.startsWith("`")) expect(d).toBeGreaterThan(MAX_NESTING);
+    }
   });
 
   it("counts inline spans open at once, not how many there are; code, fences and dividers are text", () => {
@@ -682,11 +703,12 @@ describe("a Markdown file that nests too deeply or fails to render", () => {
     expect(nestingDepth(`\`\`\`\n${">".repeat(200)}\n${"[".repeat(200)}\n\`\`\`\nafter`)).toBe(0);
     expect(nestingDepth(Array.from({ length: 40 }, (_, i) => `snake_case_${i}`).join(" "))).toBe(0);
     // Real nesting still counts: emphasis inside emphasis, links inside links.
-    expect(nestingDepth(`${"*a ".repeat(30)}x${" b*".repeat(30)}`)).toBe(30);
-    expect(nestingDepth(`${"[".repeat(30)}x${"]".repeat(30)}`)).toBe(30);
+    expect(nestingDepth(`${"*a ".repeat(20)}x${" b*".repeat(20)}`)).toBe(20);
+    expect(nestingDepth(`${"[".repeat(20)}x${"]".repeat(20)}`)).toBe(20);
+    expect(nestingDepth(`${"*a ".repeat(30)}x${" b*".repeat(30)}`)).toBeGreaterThan(MAX_NESTING);
     // Strikethrough: many side by side is one level; nested ones count.
     expect(nestingDepth(Array.from({ length: 20 }, (_, i) => `~~gone ${i}~~`).join(" "))).toBe(1);
-    expect(nestingDepth(`${"~~a ".repeat(30)}x${" b~~".repeat(30)}`)).toBe(30);
+    expect(nestingDepth(`${"~~a ".repeat(20)}x${" b~~".repeat(20)}`)).toBe(20);
     // A blank line ends the paragraph: unclosed openers do not carry over.
     expect(nestingDepth(Array.from({ length: 40 }, () => "[x").join("\n\n"))).toBe(1);
   });

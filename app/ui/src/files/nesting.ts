@@ -47,7 +47,12 @@ export function nestingDepth(text: string): number {
     const lead = line[i];
     const block = quotes + ((lead === "-" || lead === "*" || lead === "+" || (lead >= "0" && lead <= "9")) && col > 0 ? Math.floor(col / 2) : 0);
 
+    // Already past the cap on quotes and lists alone: no need to read the line (the file shows as source).
+    if (block > MAX_NESTING) return block;
     if (!RULE.test(line.slice(i))) {
+      // Backtick run lengths with no closing run further on this line: a later run of the same length cannot close
+      // either, so it is not searched for again (many unclosed runs would otherwise rescan the line each time).
+      const unclosed = new Set<number>();
       for (let j = i; j < line.length; j++) {
         const c = line[j];
         if (c === "\\") { j++; continue; }
@@ -55,12 +60,20 @@ export function nestingDepth(text: string): number {
           // A code span: skip to the closing run of the same length; an unclosed run is literal.
           let k = j;
           while (line[k] === "`") k++;
-          const run = line.slice(j, k);
-          const close = line.indexOf(run, k);
-          j = close >= 0 ? close + run.length - 1 : k - 1;
+          const len = k - j;
+          const close = unclosed.has(len) ? -1 : line.indexOf(line.slice(j, k), k);
+          if (close < 0) unclosed.add(len);
+          j = close >= 0 ? close + len - 1 : k - 1;
           continue;
         }
-        if (c === "[") { open.push({ mark: "[", weight: 1 }); inline++; continue; }
+        // Every push is followed by the cap check, so the open stack never holds more than MAX_NESTING + 1 spans and
+        // each close's search of it is bounded: the whole count stays linear in the text.
+        if (c === "[") {
+          open.push({ mark: "[", weight: 1 });
+          inline++;
+          if (inline + block > MAX_NESTING) return inline + block;
+          continue;
+        }
         if (c === "]") {
           const at = open.map((o) => o.mark).lastIndexOf("[");
           if (at >= 0) { for (const o of open.splice(at)) inline -= o.weight; }
@@ -85,6 +98,7 @@ export function nestingDepth(text: string): number {
               const weight = c === "~" ? 1 : Math.min(2, k - j);
               open.push({ mark: c, weight });
               inline += weight;
+              if (inline + block > MAX_NESTING) return inline + block;
             }
           }
           if (inline + block > max) max = inline + block;
