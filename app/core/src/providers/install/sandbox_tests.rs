@@ -291,6 +291,52 @@ fn a_save_during_the_doctor_is_preserved_with_a_conflict_and_the_backup_retained
 }
 
 #[test]
+fn a_change_after_backup_refuses_the_stale_consented_settings() {
+    for existed in [false, true] {
+        for change in ["saved", "malformed", "deleted"] {
+            if !existed && change == "deleted" { continue; }
+            let h = Home::new();
+            let before = existed.then(|| h.write_settings(&json!({"model": "before"})));
+            let p = prepared(&h);
+            let newer = if change == "malformed" { b"partial external save".to_vec() } else { b"{\"model\":\"newer\"}".to_vec() };
+            let path = h.settings();
+            let saved = newer.clone();
+            AFTER_BACKUP.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+                if change == "deleted" { std::fs::remove_file(path).unwrap(); }
+                else { std::fs::write(path, saved).unwrap(); }
+            })));
+            let ran = std::cell::Cell::new(false);
+            let r = apply(&h.home(), &h.data(), &p, 88, &|| { ran.set(true); active() });
+            if change == "deleted" { assert!(!h.settings().exists()); }
+            else { assert_eq!(std::fs::read(h.settings()).unwrap(), newer, "{existed} {change}: keep the newer save"); }
+            assert_eq!(r.reason, Some("settings_changed"));
+            assert!(!ran.get(), "a stale consent never writes or starts the doctor");
+            match before {
+                Some(bytes) => assert_eq!(std::fs::read(r.backup.unwrap()).unwrap(), bytes),
+                None => assert!(r.backup.is_none()),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fresh_settings_publish_cannot_replace_a_file_created_after_the_recheck() {
+    let h = Home::new();
+    let p = prepared(&h);
+    assert!(p.before.is_none());
+    let path = h.settings();
+    fsx::BEFORE_ATOMIC_PUBLISH.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        std::fs::write(path, b"{\"model\":\"newer\"}").unwrap();
+    })));
+    let ran = std::cell::Cell::new(false);
+    let r = apply(&h.home(), &h.data(), &p, 89, &|| { ran.set(true); active() });
+    assert_eq!(std::fs::read(h.settings()).unwrap(), b"{\"model\":\"newer\"}");
+    assert_eq!(r.reason, Some("settings_changed"));
+    assert!(!ran.get());
+    assert!(r.backup.is_none());
+}
+
+#[test]
 fn a_failing_write_rolls_back_and_never_runs_the_doctor() {
     let h = Home::new();
     let old = h.write_settings(&json!({"model": "a"}));

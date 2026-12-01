@@ -195,9 +195,25 @@ pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf>
     write_atomic_held(dir, name, bytes).map(|(path, _)| path)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Model a competing save after staging and fsync, immediately before publishing the target.
+    pub static BEFORE_ATOMIC_PUBLISH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The same atomic write, retaining the original descriptor as ownership evidence for a later conditional rollback.
 /// Its identity is established before rename and remains held even if another process replaces the target.
 pub fn write_atomic_held(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(PathBuf, File)> {
+    write_atomic_publish(dir, name, bytes, false)
+}
+
+/// Publish a new file without replacing any entry that appears during staging. The staged file and target are in
+/// the same directory: a hard link publishes atomically with no replacement, then the temporary name is removed.
+pub fn write_atomic_new_held(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(PathBuf, File)> {
+    write_atomic_publish(dir, name, bytes, true)
+}
+
+fn write_atomic_publish(dir: &Path, name: &str, bytes: &[u8], exclusive: bool) -> io::Result<(PathBuf, File)> {
     let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let _ = fs::remove_file(&tmp);
     let res = (|| {
@@ -205,7 +221,16 @@ pub fn write_atomic_held(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(Pa
         f.write_all(bytes)?;
         f.sync_all()?;
         let dst = dir.join(name);
-        fs::rename(&tmp, &dst)?;
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_ATOMIC_PUBLISH.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+        if exclusive {
+            fs::hard_link(&tmp, &dst)?;
+            fs::remove_file(&tmp)?;
+        } else {
+            fs::rename(&tmp, &dst)?;
+        }
         Ok((dst, f))
     })();
     if res.is_err() {

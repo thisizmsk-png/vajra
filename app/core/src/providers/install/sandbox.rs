@@ -258,6 +258,12 @@ fn restore(home: &Path, before: Option<&[u8]>) -> bool {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Model an external save while the pre-apply backup is being synced.
+    pub static AFTER_BACKUP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Apply `prep`, already re-planned by the caller with the consented hash. `doctor` re-runs vajra-doctor.sh after the
 /// write; an inactive rule rolls back only while no external save has changed the written file.
 pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor) -> Applied {
@@ -274,12 +280,27 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
         },
         None => None,
     };
+    #[cfg(test)]
+    if let Some(hook) = AFTER_BACKUP.with(|h| h.borrow_mut().take()) {
+        hook();
+    }
     let dir = home.join(".claude");
     // The plan refused a link; refuse one that appeared since, as the rename would replace it.
     if std::fs::symlink_metadata(home.join(SETTINGS)).is_ok_and(|m| !m.file_type().is_file()) {
         return done("rolled_back", Some("settings_link"), &saved, None);
     }
-    let written = match std::fs::create_dir_all(&dir).and_then(|()| fsx::write_atomic_held(&dir, "settings.json", &prep.after)) {
+    // Backup I/O can outlast the consented snapshot. Re-read after it and refuse any byte or presence change before
+    // the first write. A fresh file also needs exclusive publication to protect an entry created during staging.
+    if !current(home).is_ok_and(|now| now.map(|(bytes, _)| bytes).as_deref() == prep.before.as_deref()) {
+        return done("broken", Some("settings_changed"), &saved, None);
+    }
+    let written = match std::fs::create_dir_all(&dir).and_then(|()| {
+        if prep.before.is_none() {
+            fsx::write_atomic_new_held(&dir, "settings.json", &prep.after)
+        } else {
+            fsx::write_atomic_held(&dir, "settings.json", &prep.after)
+        }
+    }) {
         Ok((_, file)) => file,
         Err(_) => {
             // No successful write means no ownership evidence: never restore over a concurrent external save.
