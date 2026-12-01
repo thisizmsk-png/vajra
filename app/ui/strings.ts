@@ -1296,7 +1296,8 @@ export const S = {
     apply: "Apply this change",
     applying: "Applying and checking",
     consentHint: "Vajra copies your settings file first, then checks the result. If the check fails, your old file is put back.",
-    busy: "A run, session or terminal is open. Close them, then review again.",
+    busy: "A run, session or terminal is open. Close them, then check again.",
+    checkAgain: "Check again",
     already: "The safety sandbox and guard are already on.",
     outcome: {
       applied: "The safety sandbox and guard are on. Vajra's check confirms agents can't write this app's data and every agent action is checked.",

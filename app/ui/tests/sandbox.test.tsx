@@ -155,6 +155,20 @@ describe("the sandbox sheet", () => {
     expect(ipc.calls.map((c) => c.cmd)).toEqual(["sandbox_plan"]);
   });
 
+  it("reads busy again with Check again, so Apply comes back once the run or terminal has closed", async () => {
+    let live = true;
+    const ipc = sheet({ sandbox_plan: () => ({ ...PLAN, busy: live }) });
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    expect(await screen.findByText(C.busy)).toBeTruthy();
+    expect(screen.getByRole("button", { name: C.apply }).getAttribute("aria-disabled")).toBe("true");
+    live = false;
+    fireEvent.click(screen.getByRole("button", { name: C.checkAgain }));
+    await waitFor(() => expect(screen.queryByText(C.busy)).toBeNull());
+    expect(screen.getByRole("button", { name: C.apply }).getAttribute("aria-disabled")).not.toBe("true");
+    expect(screen.queryByRole("button", { name: C.checkAgain })).toBeNull();
+    expect(ipc.calls.map((c) => c.cmd)).toEqual(["sandbox_plan", "sandbox_plan"]);
+  });
+
   it("explains a manual answer in words", async () => {
     sheet({ sandbox_plan: { schema: "vajra.sandbox_plan/1", manual: "settings_link" } });
     fireEvent.click(screen.getByRole("button", { name: C.review }));
@@ -238,6 +252,24 @@ describe("Settings > Providers > OS sandbox", () => {
     const panel = screen.getByRole("region", { name: C.title });
     await waitFor(() => expect(within(panel).getByText(C.state.on)).toBeTruthy());
     expect(within(panel).queryByRole("button", { name: C.review })).toBeNull();
+  });
+
+  it("keeps the apply's result readable after the refreshed state reads On", async () => {
+    let applied = false;
+    setTransport(fakeIpc({
+      sandbox_plan: () => (applied ? { ...PLAN, plan: { ...PLAN.plan, changes: [] } } : PLAN),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => { applied = true; return { outcome: "applied", reason: null, backup: "/data/sandbox-backups/settings-1.json", doctor: { active: true, lines: ["PASS  x (denyWrite active)"] } }; },
+    }).transport);
+    render(<SandboxPanel />);
+    const panel = screen.getByRole("region", { name: C.title });
+    fireEvent.click(await within(panel).findByRole("button", { name: C.review }));
+    fireEvent.click(await within(panel).findByRole("button", { name: C.apply }));
+    await waitFor(() => expect(within(panel).getByText(C.state.on)).toBeTruthy());
+    expect(within(panel).getByText(C.outcome.applied)).toBeTruthy();
+    expect(within(panel).getByLabelText(C.doctorLines).textContent).toContain("denyWrite active");
+    expect(within(panel).getByText(C.backup("/data/sandbox-backups/settings-1.json"))).toBeTruthy();
+    expect(within(panel).getByText(C.restart)).toBeTruthy();
   });
 });
 
