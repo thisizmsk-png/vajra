@@ -128,6 +128,11 @@ pub struct Service {
     /// Each project's Director-General turn that began from an owner's chat message, while it runs (bhishma steer
     /// verdict M3): its ask id, and the runs it already relayed to in that turn (one relay per run per owner turn).
     owner_turns: HashMap<String, relay::OwnerTurn>,
+    /// The same for a run's own Lead (V162-1), keyed by run id: its own budget, apart from the project's
+    /// Director-General. Without an open turn here, a run-bound steer is refused.
+    run_turns: HashMap<String, relay::OwnerTurn>,
+    /// The run a run-bound call (`call_tool_for_run`) is for, while it runs: whose turn gates its steers.
+    bound_run: Option<String>,
     /// Every Run-lead relay this app life saw, newest last, at most `relay::MAX_RELAYS`: what the owner's relay cards
     /// show (M4). A held relay's text is here too, for the owner to read before confirming it.
     relays: std::collections::VecDeque<relay::RelayView>,
@@ -174,6 +179,8 @@ impl Service {
             seq: 0,
             last_recorded: None,
             owner_turns: HashMap::new(),
+            run_turns: HashMap::new(),
+            bound_run: None,
             relays: Default::default(),
             ttl: DEFAULT_TTL,
         };

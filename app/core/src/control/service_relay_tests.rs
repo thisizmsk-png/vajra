@@ -323,7 +323,8 @@ fn a_held_relay_from_before_a_restart_is_refused() {
 }
 
 /// bhishma on #300, L4: the Director-General's message_worker and redirect_worker follow the relay's owner-turn rule.
-/// Outside an owner turn nothing is queued; inside one, each worker takes at most one; a run's own Lead is not gated.
+/// Outside an owner turn nothing is queued; inside one, each worker takes at most one. A run's own Lead is gated too
+/// (V162-1), on its own run's turn.
 #[test]
 fn a_director_general_steers_a_worker_only_in_an_owner_turn_once_per_worker() {
     let (mut s, dir) = setup();
@@ -341,8 +342,42 @@ fn a_director_general_steers_a_worker_only_in_an_owner_turn_once_per_worker() {
         assert_eq!(refused(call(&mut s, tool)), relay::NO_OWNER_TURN, "{tool}");
     }
     assert_eq!(queue(&dir, A).len(), 2);
-    // A run's own Lead (bound to its run, not a project) steers as before.
-    s.call_tool_for_run(Some(RUN_A), "message_worker", &json!({"worker": w, "text": "y"})).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// V162-1: a run-bound caller (a run's own Lead, or anything under a run-bound Service root) is no longer an unmetered
+/// steerer. Outside an owner turn for its run, message_worker and redirect_worker are refused and nothing is queued,
+/// bound or unbound; the project's Director-General turn does not cover it; its own turn lets it steer each worker
+/// once, and ends when that turn ends.
+#[test]
+fn a_runs_own_lead_steers_a_worker_only_in_its_runs_owner_turn_once_per_worker() {
+    let (mut s, dir) = setup();
+    // One live session, so an unbound call is served for it (with two it is refused before any gate).
+    s.end_session(B);
+    let w = "62270000aaaa0000a";
+    let bound = |s: &mut Service, tool: &str| s.call_tool_for_run(Some(RUN_A), tool, &json!({"worker": w, "text": "x"}));
+    let unbound = |s: &mut Service, tool: &str| s.call_tool_for_run(None, tool, &json!({"worker": w, "text": "x"}));
+    for tool in ["message_worker", "redirect_worker"] {
+        assert_eq!(refused(bound(&mut s, tool)), relay::NO_OWNER_TURN, "bound {tool}");
+        assert_eq!(refused(unbound(&mut s, tool)), relay::NO_OWNER_TURN, "unbound {tool}");
+    }
+    assert!(queue(&dir, A).is_empty(), "a refused steer queues nothing");
+    // The Director-General's owner turn is its project's budget, not the run's.
+    s.begin_owner_turn(PA, "01JD0000000000000000000003");
+    assert_eq!(refused(bound(&mut s, "message_worker")), relay::NO_OWNER_TURN);
+    s.end_owner_turn(PA, "01JD0000000000000000000003");
+    // Its own run's turn: once per worker, by any of the worker's names.
+    s.begin_run_owner_turn(RUN_A, "01JD0000000000000000000004");
+    s.begin_run_owner_turn("20261111-0959", "01JD0000000000000000000005");
+    bound(&mut s, "redirect_worker").unwrap();
+    assert_eq!(refused(bound(&mut s, "message_worker")), relay::ONE_PER_WORKER);
+    assert_eq!(refused(unbound(&mut s, "message_worker")), relay::ONE_PER_WORKER, "unbound spends the same run's turn");
+    // Only the turn that began ends it.
+    s.end_run_owner_turn(RUN_A, "01JD0000000000000000000099");
+    assert_eq!(refused(bound(&mut s, "message_worker")), relay::ONE_PER_WORKER);
+    s.end_run_owner_turn(RUN_A, "01JD0000000000000000000004");
+    assert_eq!(refused(bound(&mut s, "message_worker")), relay::NO_OWNER_TURN);
+    assert_eq!(queue(&dir, A).len(), 1);
     let _ = fs::remove_dir_all(&dir);
 }
 

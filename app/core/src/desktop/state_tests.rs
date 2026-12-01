@@ -808,6 +808,7 @@ fn a_lead_reaches_only_its_own_runs_core_workers_and_its_stop_waits_for_the_huma
     let w = json!({"worker": format!("core:{id}")});
     let elsewhere = lock(&app.control).call_tool_for_run(Some("20261111-0901"), "stop_worker", &w).unwrap_err();
     assert_eq!(elsewhere.code(), "worker_not_found", "another run's Lead can't see it");
+    lock(&app.control).begin_run_owner_turn(CORE_RUN, "ask-1");
     let msg = lock(&app.control).call_tool_for_run(Some(CORE_RUN), "message_worker", &json!({"worker": format!("core:{id}"), "text": "hi"})).unwrap_err();
     assert_eq!(msg.code(), "not_supported_by_harness");
     let asked = lock(&app.control).call_tool_for_run(Some(CORE_RUN), "stop_worker", &w).unwrap();

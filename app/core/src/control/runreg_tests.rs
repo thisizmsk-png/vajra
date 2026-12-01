@@ -867,19 +867,26 @@ else:
     ask()
 "#;
 
+/// The token a test's recorded root is given, as the app gives a Director-General's `--mcp` server its own.
+const ROOT_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// A recorded root's child sends the root's token, as its `--mcp` server does; with no root, nothing is sent.
 fn ask_from_app_child(sock: &Path, out: &Path, tool: &str, how: &str, root: Option<&RunRegistry>) -> Value {
-    ask_bound(sock, out, tool, how, root.map(|r| (r, None)), &json!({}))
+    let binding = if root.is_some() { json!({"token": ROOT_TOKEN}) } else { json!({}) };
+    ask_bound(sock, out, tool, how, root.map(|r| (r, None)), &binding)
 }
 
-/// `ask_from_app_child` with the root recorded for `run` (a classic run's harness) and `binding` added to the request.
+/// `ask_from_app_child` with the root recorded (for `run`, when given) under `ROOT_TOKEN`'s hash, and `binding` (which
+/// may carry a `token`) added to the request as it is.
 fn ask_bound(sock: &Path, out: &Path, tool: &str, how: &str, root: Option<(&RunRegistry, Option<&str>)>, binding: &Value) -> Value {
     let mut c = Command::new("/usr/bin/python3");
     c.args(["-I", "-c", CLIENT]).arg(sock).arg(out).args([tool, how]).arg(binding.to_string());
     // As the app does: a Service root is recorded right after its spawn, before it can call. A worker never is.
     let mut kid = Kid(c.spawn().unwrap());
+    let hash = crate::control::sha256::digest(ROOT_TOKEN.as_bytes());
     match root {
-        Some((reg, None)) => assert!(reg.allow_service(kid.0.id())),
-        Some((reg, Some(run))) => assert!(reg.allow_service_for_run(kid.0.id(), run)),
+        Some((reg, None)) => assert!(reg.allow_service(kid.0.id(), hash)),
+        Some((reg, Some(run))) => assert!(reg.allow_service_for_run(kid.0.id(), run, hash)),
         None => {}
     }
     let until = Instant::now() + Duration::from_secs(10);
@@ -950,8 +957,9 @@ fn a_classic_runs_tree_reaches_only_its_own_session_whatever_run_it_names() {
         s.start_session("8c1f4e2a-3b5d-4c6e-9f70-0a1b2c3d4e5f", run_b).unwrap();
     }
     let mut n = 0;
-    let mut ask = |root: Option<&str>, binding: Value| {
+    let mut ask = |root: Option<&str>, mut binding: Value| {
         n += 1;
+        binding["token"] = json!(ROOT_TOKEN);
         ask_bound(&sock, &t.0.join(format!("a{n}")), "list_workers", "child", Some((&reg, root)), &binding)
     };
     assert!(ask(Some(run_a), json!({})).get("ok").is_some(), "an unbound call is served for its own run");
@@ -961,13 +969,91 @@ fn a_classic_runs_tree_reaches_only_its_own_session_whatever_run_it_names() {
     assert_eq!(ask(Some(run_a), p)["error"], "run_not_current", "a project's sessions");
     // An unbound root (the Director-General's) is unchanged: its request's binding decides.
     assert!(ask(None, json!({"run": run_b})).get("ok").is_some());
-    assert!(!reg.allow_service_for_run(std::process::id(), run_a) && !reg.allow_service_for_run(1, "not a run"));
+    let h = crate::control::sha256::digest(ROOT_TOKEN.as_bytes());
+    assert!(!reg.allow_service_for_run(std::process::id(), run_a, h) && !reg.allow_service_for_run(1, "not a run", h));
+}
+
+/// V162-1: descending from a recorded root is not proof. A worker's shell or a script it starts runs under the same
+/// harness as the root's `--mcp` server, and can exec the app binary itself, so only the root's token admits a call.
+/// With none, a wrong one, or the token of a root the caller does not descend from, a steer is refused before it runs.
+#[test]
+fn a_roots_descendant_without_that_roots_token_never_reaches_the_service() {
+    let t = Tmp::new("token");
+    let reg = Arc::new(RunRegistry::default());
+    let (sock, svc) = serving(&t, reg.clone());
+    let run = "20261112-0931";
+    crate::lock(&svc).start_session("62278db8-d6e8-48f7-b03e-14d8a8c989f2", run).unwrap();
+    let mut n = 0;
+    let mut ask = |tool: &str, root: Option<&str>, binding: Value| {
+        n += 1;
+        ask_bound(&sock, &t.0.join(format!("t{n}")), tool, "child", Some((&reg, root)), &binding)
+    };
+    let wrong = "f".repeat(64);
+    for (root, bound) in [(None, json!({})), (Some(run), json!({})), (None, json!({"run": run})), (Some(run), json!({"run": run}))] {
+        for tool in ["list_workers", "redirect_worker", "message_worker", "stop_worker"] {
+            let mut none = bound.clone();
+            let out = ask(tool, root, none.clone());
+            assert_eq!(out["error"], "not_an_app_client", "{tool} with no token from {root:?}/{bound}: {out}");
+            none["token"] = json!(wrong);
+            let out = ask(tool, root, none.clone());
+            assert_eq!(out["error"], "not_an_app_client", "{tool} with a wrong token from {root:?}/{bound}: {out}");
+            none["token"] = json!(7);
+            let out = ask(tool, root, none);
+            assert_eq!(out["error"], "not_an_app_client", "{tool} with a non-string token from {root:?}/{bound}: {out}");
+        }
+    }
+    // A real root's token is no key for a process outside that root's tree: a sibling root's child presents it, and
+    // its own root holds another token.
+    let other = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    let mut other = Kid(other);
+    assert!(reg.allow_service(other.0.id(), crate::control::sha256::digest(wrong.as_bytes())));
+    let out = ask_bound(&sock, &t.0.join("sibling"), "list_workers", "child", None, &json!({"token": wrong}));
+    assert_eq!(out["error"], "not_an_app_client", "another root's token from outside its tree: {out}");
+    let _ = other.0.kill();
+    let _ = other.0.wait();
+}
+
+/// The Director-General's `--mcp` server finds its token through the file its MCP config names: read once, checked as
+/// the run token is (ours, 0600, not a link), and sent with every call. A named file that fails the checks, or a
+/// relative path, refuses to start.
+#[test]
+fn a_socket_clients_service_token_comes_from_its_private_file_and_is_sent() {
+    use crate::control::mcp::{Forward, SERVICE_TOKEN_ENV, SocketClient};
+    use std::io::{BufRead, Write};
+    let t = Tmp::new("client");
+    let (file, hash) = write_service_token(&t.0.join("dg")).unwrap();
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    let token = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(crate::control::sha256::digest(token.as_bytes()), hash, "the app keeps the hash of what the file holds");
+    // A stand-in app that keeps the one request line it gets.
+    let sock = t.0.join("fake.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let got = std::thread::spawn(move || {
+        let (c, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(&c).read_line(&mut line).unwrap();
+        (&c).write_all(b"{\"ok\":{}}\n").unwrap();
+        line
+    });
+    let env = |f: &Path| {
+        let f = f.as_os_str().to_owned();
+        move |k: &str| (k == SERVICE_TOKEN_ENV).then(|| f.clone())
+    };
+    let mut c = SocketClient::from_env(&sock, env(&file)).unwrap();
+    assert!(c.call("list_workers", &json!({})).is_ok());
+    let sent: Value = serde_json::from_str(&got.join().unwrap()).unwrap();
+    assert_eq!(sent["token"], json!(token), "every call carries the token: {sent}");
+    assert!(SocketClient::from_env(&sock, env(Path::new("relative.token"))).is_err());
+    assert!(SocketClient::from_env(&sock, env(&t.0.join("missing.token"))).is_err());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(SocketClient::from_env(&sock, env(&file)).is_err(), "a token file others can read");
 }
 
 #[test]
 fn the_app_itself_and_its_ancestors_are_never_recorded_as_service_roots() {
     let reg = RunRegistry::default();
-    assert!(!reg.allow_service(std::process::id()), "the app as a root admits everything");
-    assert!(!reg.allow_service(std::os::unix::process::parent_id()), "nor its parent");
-    assert!(!reg.allow_service(u32::MAX - 1), "a pid with no process records nothing");
+    let h = [7u8; 32];
+    assert!(!reg.allow_service(std::process::id(), h), "the app as a root admits everything");
+    assert!(!reg.allow_service(std::os::unix::process::parent_id(), h), "nor its parent");
+    assert!(!reg.allow_service(u32::MAX - 1, h), "a pid with no process records nothing");
 }

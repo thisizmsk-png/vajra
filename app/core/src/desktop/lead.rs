@@ -1340,6 +1340,10 @@ impl App {
         };
         // The project's own folders (main checkout plus every recorded run or worktree folder) all get the secret-file
         // rules; the self-test and the recheck below use this same set.
+        // V162-1: this ask's Service token, fresh for every ask. Its `--mcp` server reads it from the file `mcp.json`
+        // names and sends it with every call; the app keeps only the hash, recorded with the harness below. A process
+        // that merely descends from the harness, without the token, is refused.
+        let (_, service_token) = crate::control::runreg::write_service_token(dir).map_err(io)?;
         let settings = self.write_lead_files(dir, &repos, &orch.id, orch.generation, &iso)?;
         let pin = self.ensure_selftest(bin, &env, dir, &repos, &iso, &settings, handle)?;
         // The self-test can take minutes; a worker with the same uid could have rewritten the files meanwhile. Write
@@ -1400,7 +1404,7 @@ impl App {
             Ok(c) => {
                 // Its `--mcp` server is a Service client: the harness becomes a recorded root before it can make a tool
                 // call. One that could not be recorded has its calls refused, never admitted.
-                self.run_leads.allow_service(c.id());
+                self.run_leads.allow_service(c.id(), service_token);
                 c
             }
             Err(e) => {
@@ -1546,6 +1550,7 @@ impl App {
                 crate::control::mcp::PROJECT_ENV: project,
                 crate::control::mcp::GEN_ENV: generation.to_string(),
                 crate::control::mcp::SEATS_ENV: if self.seat_env.route_for(project) { "1" } else { "0" },
+                crate::control::mcp::SERVICE_TOKEN_ENV: dir.join(crate::control::runreg::SERVICE_TOKEN_FILE).to_string_lossy(),
             },
         }}});
         let mcp = mcp.to_string();
