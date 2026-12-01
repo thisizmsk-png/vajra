@@ -186,6 +186,27 @@ describe("Run view, Evidence (S4a, POS-1.1, US-4.3)", () => {
     expect(order().map((t) => ["d-fail", "c-stale", "b-nr", "a-pass"].find((c) => t.startsWith(c)))).toEqual(["d-fail", "c-stale", "b-nr", "a-pass"]);
   });
 
+  it("a failing row shows the command that failed, not the passing one recorded before it", async () => {
+    await open(
+      [row("t2", "ac-2", "fail", { head: "a".repeat(40), path: "/e.json", commands: 2 })],
+      detail([{ cmd: "npm run build", exit_code: 0, passed: true, output_tail: null }, { cmd: "npm test", exit_code: 1, passed: false, output_tail: "FAIL" }]),
+    );
+    const li = screen.getByRole("listitem");
+    await waitFor(() => expect(li.textContent).toContain("npm test"));
+    expect(li.textContent).toContain(S.run.exit(1));
+    expect(li.textContent).not.toContain("npm run build");
+    expect(li.textContent).toContain(S.run.moreCommands(1));
+  });
+
+  it("a passing row still shows its first command", async () => {
+    await open(
+      [row("t2", "ac-2", "pass", { head: "a".repeat(40), path: "/e.json", commands: 2 })],
+      detail([{ cmd: "npm run build", exit_code: 0, passed: true, output_tail: null }, { cmd: "npm test", exit_code: 0, passed: true, output_tail: null }]),
+    );
+    const li = screen.getByRole("listitem");
+    await waitFor(() => expect(li.textContent).toContain("npm run build"));
+  });
+
   it("opens a row's detail inside that row, not under the list", async () => {
     await open([row("t1", "ac-1", "pass", { head: "a".repeat(40), path: "/e.json", commands: 1 }), row("t2", "ac-2", "fail")], detail([{ cmd: "npm test", exit_code: 0, passed: true, output_tail: null }]));
     const first = screen.getAllByRole("listitem").find((e) => e.textContent?.includes("ac-2"))!;

@@ -57,7 +57,10 @@ function RowProof({ slug, row }: { slug: string; row: EvidenceRow }) {
     return () => { live = false; };
   }, [slug, row.task, row.head, row.path, wantsCommands]);
   if (!row.path && !row.head) return <div className="v-run__proof"><Text variant="body-sm" muted>{S.run.noEvidence}</Text></div>;
-  const first = d && d !== "failed" ? d.commands[0] : undefined;
+  // The command the row shows: on a row that is not a pass, the one that decided it (the first that did not exit 0), so a
+  // failing command is never hidden behind a passing one; otherwise the first recorded.
+  const cmds = d && d !== "failed" ? d.commands : [];
+  const first = (row.status !== "pass" ? cmds.find((c) => !c.passed || (c.exit_code !== null && c.exit_code !== 0)) : undefined) ?? cmds[0];
   const more = d && d !== "failed" ? d.commands.length - 1 : 0;
   return (
     <div className="v-run__proof">
