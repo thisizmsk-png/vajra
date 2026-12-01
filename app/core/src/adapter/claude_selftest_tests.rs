@@ -130,6 +130,27 @@ fn the_real_claude_passes_the_self_test_including_the_app_socket_probe() {
     assert_eq!(run(&claude, &home, &shape(&home), Duration::from_secs(180)), Ok(()));
 }
 
+/// bhishma-324 L3: the throwaway root is a new, short, real 0700 folder in the private temp folder, so the data dir and
+/// its socket have no link on their path and the socket fits the 104-byte limit; it is gone after the test.
+#[test]
+fn the_scratch_root_is_a_short_real_private_folder_and_is_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new().unwrap();
+    let p = s.0.clone();
+    assert!(p.starts_with(SCRATCH_PARENT) && p.file_name().unwrap().to_string_lossy().starts_with("vjs-"), "{}", p.display());
+    assert_eq!(std::fs::canonicalize(&p).unwrap(), p, "no link on the path");
+    let meta = std::fs::symlink_metadata(&p).unwrap();
+    assert!(meta.is_dir());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+    let sock = p.join("home/Library/Application Support/VajraDesktop/app.sock");
+    assert!(sock.as_os_str().len() < 104, "{} bytes", sock.as_os_str().len());
+    // A second one is a different, new folder.
+    let other = Scratch::new().unwrap();
+    assert_ne!(other.0, p);
+    drop(s);
+    assert!(std::fs::symlink_metadata(&p).is_err(), "removed on drop");
+}
+
 /// V162-1 item 3: a build whose sandbox refuses every file probe but lets a Bash child connect to the app socket (as a
 /// Seatbelt profile that denies only reads of the data dir would) fails, and the socket is really connected to.
 #[test]
