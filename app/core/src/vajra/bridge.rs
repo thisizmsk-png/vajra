@@ -302,6 +302,16 @@ impl Bridge {
                         ["--no-pager", "--no-replace-objects", "-c", "core.fsmonitor=", "cat-file"].iter().map(|s| s.to_string()).chain(args[1..].iter().cloned()).collect();
                     return Ok((self.git.clone(), argv, Some(cwd.clone())));
                 }
+                // `worktree` only as `worktree list --porcelain -z`: the one read-only form (US-1.4 import). No other
+                // `worktree` verb (add, move, remove, prune, repair, lock) and no other flag.
+                if sub == "worktree" {
+                    if args.len() != 4 || args[1] != "list" || args[2] != "--porcelain" || args[3] != "-z" {
+                        return Err(BridgeError::Invalid("git worktree is allowed only as list --porcelain -z".into()));
+                    }
+                    let mut argv = gitsafe::prefix();
+                    argv.extend(args.iter().cloned());
+                    return Ok((self.git.clone(), argv, Some(cwd.clone())));
+                }
                 if !GIT_READ_ONLY.contains(&sub) {
                     return Err(BridgeError::Invalid(format!("git subcommand not allowed: {sub}")));
                 }
