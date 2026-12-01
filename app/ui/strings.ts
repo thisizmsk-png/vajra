@@ -577,6 +577,7 @@ export const S = {
     liveBody: (name: string) => `${name} has a run in progress. Stop the run first, then remove the project.`,
     understood: "OK",
     failed: "The project could not be changed.",
+    ownedElsewhere: "This folder belongs to another project that changed since you opened this. Nothing was changed; check the list and try again.",
     settingsNone: "No projects yet. Add one from the title bar.",
     settingsRow: (name: string, root: string | null) => (root ? `${name}, ${root}` : name),
     settingsRename: (name: string) => `Rename ${name}`,

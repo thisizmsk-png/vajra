@@ -14,6 +14,8 @@ const stored = (n: number, name = `app${n}`, root = `/src/${name}`): Stored =>
   ({ schema: "vajra.project/1", id: id(n), name, root, root_key: {}, created: "2026-11-01T09:00:00Z", archived: null, rev: 1 });
 
 let all: Stored[] = [];
+/** A linked worktree's folder -> the root of the repository's project, as the core's identity rules would say. */
+let worktreeOf: Record<string, string> = {};
 let ipc: ReturnType<typeof fakeIpc>;
 const boot = (projects: Stored[], over: Record<string, unknown> = {}, hash = `#/p/${projects[0]?.id}/orch`) => {
   all = projects;
@@ -22,6 +24,12 @@ const boot = (projects: Stored[], over: Record<string, unknown> = {}, hash = `#/
     preflight: { rows: [], start_enabled: false },
     list_campaigns: { campaigns: [] }, resume_targets: { targets: {} }, active_runs: { count: 0, runs: [] }, inbox: { count: 0, items: [] },
     project_list: (a?: Record<string, unknown>) => ({ projects: a?.includeArchived ? all : all.filter((p) => !p.archived), skipped: 0, truncated: false }),
+    // The store's own answer for a folder: the project whose root it is, or one it is a linked worktree of (removed ones too).
+    project_for_folder: (a?: Record<string, unknown>) => {
+      const path = String(a?.path);
+      const hit = all.find((p) => p.root === path) ?? all.find((p) => worktreeOf[path] === p.root);
+      return { project_id: hit?.id ?? "p_unsorted" };
+    },
     project_rename: (a?: Record<string, unknown>) => {
       const p = all.find((x) => x.id === a?.id)!;
       p.name = String(a?.name); p.rev += 1;
@@ -42,6 +50,7 @@ const callsOf = (cmd: string) => ipc.calls.filter((c) => c.cmd === cmd);
 
 beforeEach(() => {
   forgetRead();
+  worktreeOf = {};
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   // jsdom has no modal dialog: model showModal/close the way browsers do.
   HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
@@ -278,5 +287,101 @@ describe("S24: screen-reader labels", () => {
     expect(field.value).toBe("");
     expect(field.getAttribute("aria-describedby")).toBeTruthy();
     expect(document.getElementById(field.getAttribute("aria-describedby")!)?.textContent).toBe(S.welcome.folder.pathExample);
+  });
+});
+
+describe("review: the project that is really acted on", () => {
+  const camp = (slug: string, status = "done") => ({ slug, goal: "g", status, created: "2026-11-01 09:00", updated: "2026-11-02 09:00" });
+  const run = (cwd: string, slug: string) => ({
+    list_campaigns: { campaigns: [camp(slug, "active")] },
+    resume_targets: { targets: {} as Record<string, unknown> }, // a Codex run cannot resume: no resume target
+    active_runs: { count: 1, runs: [{ run_id: "r9", campaign: slug, stream: "s", session_id: "s", project: id(2) }] },
+    crew: { id: "lead", kind: "lead", title: "Lead", engine_id: null, role: null, status: "in_progress", overlays: [], children: [] },
+    _cwd: cwd,
+  });
+
+  it("refuses Remove for a project whose live run has no resume target (Codex): the run's pinned project decides", async () => {
+    const { _cwd, ...over } = run("/src/app2", "codex-1");
+    void _cwd;
+    boot([stored(1), stored(2)], over);
+    const nav = within(await tabsNav());
+    await waitFor(() => expect(nav.getByRole("link", { name: /app2/ })).toBeTruthy());
+    fireEvent.contextMenu(nav.getByRole("link", { name: /app2/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: S.projects.remove }));
+    const dlg = await screen.findByRole("alertdialog");
+    expect(dlg.textContent).toContain(S.projects.liveBody("app2"));
+    expect(within(dlg).queryByRole("button", { name: S.projects.removeConfirm })).toBeNull();
+    expect(callsOf("project_archive")).toHaveLength(0);
+  });
+
+  const withWorktree = (over: Record<string, unknown> = {}) => {
+    worktreeOf = { "/src/app2-wt": "/src/app2" };
+    return {
+      list_campaigns: { campaigns: [camp("wt-1")] },
+      resume_targets: { targets: { "wt-1": { session_id: "s", run_id: "r", cwd: "/src/app2-wt" } } },
+      ...over,
+    };
+  };
+
+  it("a worktree placeholder acts on its registered project: the dialog names that project and its folder, and the call is its archive, with no add", async () => {
+    boot([stored(1), stored(2)], withWorktree());
+    const nav = within(await tabsNav());
+    fireEvent.contextMenu(await nav.findByRole("link", { name: "app2-wt" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: S.projects.remove }));
+    const dlg = await screen.findByRole("alertdialog");
+    expect(dlg.getAttribute("aria-labelledby") && document.getElementById(dlg.getAttribute("aria-labelledby")!)?.textContent).toBe(S.projects.removeTitle("app2"));
+    expect(dlg.textContent).toContain("/src/app2");
+    fireEvent.click(within(dlg).getByRole("button", { name: S.projects.removeConfirm }));
+    await waitFor(() => expect(callsOf("project_archive")).toHaveLength(1));
+    expect(callsOf("project_archive")[0].args).toEqual({ id: id(2), expectRev: 1 });
+    expect(callsOf("project_add")).toHaveLength(0);
+    // Both the main tab and its worktree placeholder are gone, and stay gone on a relaunch.
+    await waitFor(() => expect(nav.queryByRole("link", { name: "app2" })).toBeNull());
+    expect(nav.queryByRole("link", { name: "app2-wt" })).toBeNull();
+    cleanup(); forgetRead();
+    boot(all, withWorktree(), `#/p/${id(1)}/orch`);
+    const again = within(await tabsNav());
+    await waitFor(() => expect(again.getByRole("link", { name: "app1" })).toBeTruthy());
+    expect(again.queryByRole("link", { name: /app2/ })).toBeNull();
+  });
+
+  it("Rename on a worktree placeholder renames its registered project, not a folder it never registered", async () => {
+    boot([stored(1), stored(2)], withWorktree());
+    const nav = within(await tabsNav());
+    fireEvent.contextMenu(await nav.findByRole("link", { name: "app2-wt" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: S.projects.rename }));
+    expect(((await screen.findByLabelText(S.projects.renameLabel)) as HTMLInputElement).value).toBe("app2");
+    fireEvent.change(screen.getByLabelText(S.projects.renameLabel), { target: { value: "Billing" } });
+    fireEvent.click(screen.getByRole("button", { name: S.projects.renameConfirm }));
+    await waitFor(() => expect(callsOf("project_rename")[0]?.args).toEqual({ id: id(2), name: "Billing", expectRev: 1 }));
+    expect(callsOf("project_add")).toHaveLength(0);
+  });
+
+  it("a live run of the registered project blocks Remove from its worktree placeholder too", async () => {
+    boot([stored(1), stored(2)], withWorktree({ active_runs: { count: 1, runs: [{ run_id: "r9", campaign: "x", stream: "s", session_id: "s", project: id(2) }] } }));
+    const nav = within(await tabsNav());
+    fireEvent.contextMenu(await nav.findByRole("link", { name: "app2-wt" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: S.projects.remove }));
+    expect((await screen.findByRole("alertdialog")).textContent).toContain(S.projects.liveBody("app2"));
+  });
+
+  it("when the core's owner answer only arrives at click time, nothing is added or archived and the person is told", async () => {
+    worktreeOf = { "/src/app2-wt": "/src/app2" };
+    let asked = 0;
+    boot([stored(1), stored(2)], {
+      list_campaigns: { campaigns: [camp("wt-1")] },
+      resume_targets: { targets: { "wt-1": { session_id: "s", run_id: "r", cwd: "/src/app2-wt" } } },
+      project_for_folder: (a?: Record<string, unknown>) => {
+        if (++asked <= 1) throw { error: "projects_unavailable", detail: "busy" };
+        return { project_id: all.find((p) => worktreeOf[String(a?.path)] === p.root)?.id ?? "p_unsorted" };
+      },
+    });
+    const nav = within(await tabsNav());
+    fireEvent.contextMenu(await nav.findByRole("link", { name: "app2-wt" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: S.projects.remove }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: S.projects.removeConfirm }));
+    await waitFor(() => expect(screen.getByRole("alertdialog").textContent).toContain(S.projects.ownedElsewhere));
+    expect(callsOf("project_add")).toHaveLength(0);
+    expect(callsOf("project_archive")).toHaveLength(0);
   });
 });

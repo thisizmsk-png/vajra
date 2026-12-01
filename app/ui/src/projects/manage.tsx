@@ -17,13 +17,19 @@ export type ProjectAsk = { kind: "rename" | "remove"; project: Project };
 export const manageable = (p: Project) => !p.bucket && !!p.root;
 
 /** The project has a run in progress in this app: the id the core gave, or the folder the run was recorded in. */
-export function hasLiveRun(P: Pick<ProjectsView, "summaries" | "liveCampaigns" | "byCampaign">, id: string): boolean {
-  return !!P.summaries.get(id)?.live || (P.liveCampaigns ?? []).some((c) => P.byCampaign[c] === id);
+export function hasLiveRun(P: Pick<ProjectsView, "summaries" | "liveCampaigns" | "byCampaign"> & Partial<Pick<ProjectsView, "liveProjects">>, id: string): boolean {
+  // The project the core pinned on each live run comes first (a run with no resume target, such as a Codex run, has no
+  // campaign mapping); the campaign mapping covers a run the core pinned no project on.
+  return (P.liveProjects ?? []).includes(id) || !!P.summaries.get(id)?.live || (P.liveCampaigns ?? []).some((c) => P.byCampaign[c] === id);
 }
 
-/** The T1 id to send to the core: a registered project's own, else the folder is added first (it is the same folder). */
+/** The T1 id to send to the core: a registered project's own, else the folder is added first (it is the same folder).
+ * A folder the core says belongs to a different project (a linked worktree) is never acted on here: the person confirmed
+ * this project, not that one. */
 async function registered(p: Project): Promise<{ id: string; rev: number }> {
   if (p.registered) return { id: p.id, rev: p.rev };
+  const owner = (await api.projectForFolder(p.root as string)).project_id;
+  if (owner && owner !== "p_unsorted") throw { error: "project_missing", detail: S.projects.ownedElsewhere };
   const r = await api.projectAdd(p.root as string);
   return { id: r.project.id, rev: r.project.rev };
 }
@@ -34,7 +40,13 @@ export function useProjectActions(P: ProjectsView): { ask: (a: ProjectAsk) => vo
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const close = () => { setReq(null); setErr(""); setBusy(false); };
-  const ask = (a: ProjectAsk) => { setName(a.project.name); setErr(""); setReq(a); };
+  // A placeholder whose folder the core says belongs to a registered project (a linked worktree) is that project: the
+  // dialog, the live-run check and the call all name the project that really changes.
+  const ask = (a: ProjectAsk) => {
+    const real = P.canonical?.[a.project.id];
+    const project = (real && P.projects.find((p) => p.id === real)) || a.project;
+    setName(project.name); setErr(""); setReq({ ...a, project });
+  };
 
   const run = (job: (r: { id: string; rev: number }) => Promise<unknown>) => {
     if (!req || busy) return;
