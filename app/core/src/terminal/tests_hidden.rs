@@ -68,29 +68,36 @@ fn a_hidden_pane_is_not_held_to_the_visible_rate_and_a_realistic_producer_is_not
     assert!(t0.elapsed() < Duration::from_secs(4), "a 4 MiB/s producer took {:?}", t0.elapsed());
 }
 
+/// The default hidden pace, checked on the pacer itself. A wall-clock flood cannot show it: a PTY carries well under
+/// 32 MiB/s here, so 64 MB through one takes about 2.9 s with pacing off, longer than it takes paced. That the read loop
+/// holds a hidden pane to its `hidden_rate` is shown end to end by the opt-in 2 MiB/s test below, on the same path.
 #[test]
 fn a_hidden_flood_is_paced_to_32_mib_a_second_by_default() {
-    let f = Fixture::new("hid-default");
-    let t = f.terminals();
-    assert_eq!(Limits::default().hidden_rate, 32 << 20);
-    let (info, out) = open_root(&t, &f);
-    out.until("$", 5);
-    t.set_visible(info.id, false, false).unwrap();
+    let rate = Limits::default().hidden_rate;
+    assert_eq!(rate, 32 << 20);
+    let mut pace = Pace::new(rate);
     let t0 = Instant::now();
-    run_hidden(&t, &f, info.id, "head -c 64000000 /dev/zero | tr '\\0' x"); // 64 MB: about 2 s at 32 MiB/s (less the free burst), well under 1 s unpaced
-    assert!(t0.elapsed() > Duration::from_millis(1300), "{:?}", t0.elapsed());
+    for _ in 0..64_000_000 / CHUNK {
+        pace.pay(CHUNK);
+    }
+    // 64 MB at 32 MiB/s is about 1.9 s once the free burst is spent. The reader must wait until then.
+    let ideal = Duration::from_secs_f64((64_000_000 / CHUNK * CHUNK - RATE_BURST) as f64 / rate as f64);
+    let held = pace.due.saturating_duration_since(t0);
+    assert!(held >= ideal && held < ideal + Duration::from_millis(250), "held {held:?}, ideal {ideal:?}");
 }
 
 #[test]
 fn a_hidden_rate_of_zero_does_not_hold_a_hidden_pane() {
     let f = Fixture::new("hid-off");
-    let t = Terminals::with(Limits { max_rate: 1 << 20, hidden_rate: 0, ..Limits::default() }, f.env());
+    // Held to the visible 128 KiB/s, 8 MB would take about 61 s; unheld it takes about 1 s idle and up to 14.5 s on a
+    // badly overloaded machine. The 18 s budget leaves room for that while a real hold still fails by over 40 s.
+    let t = Terminals::with(Limits { max_rate: 128 << 10, hidden_rate: 0, ..Limits::default() }, f.env());
     let (info, out) = open_root(&t, &f);
     out.until("$", 5);
     t.set_visible(info.id, false, false).unwrap();
     let t0 = Instant::now();
     run_hidden(&t, &f, info.id, "head -c 8000000 /dev/zero | tr '\\0' x");
-    assert!(t0.elapsed() < Duration::from_secs(4), "8 MB took {:?}", t0.elapsed());
+    assert!(t0.elapsed() < Duration::from_secs(18), "8 MB took {:?}", t0.elapsed());
 }
 
 #[test]
