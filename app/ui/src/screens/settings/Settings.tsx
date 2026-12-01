@@ -18,6 +18,7 @@ import { AccountsPanel } from "../Accounts";
 import { useAccounts } from "../../providerData";
 import { ProjectAgents } from "../ProjectAgents";
 import { SetupPanel, useSetup } from "./SetupPanel";
+import { SandboxPanel } from "./SandboxSheet";
 import { onSignInEnded } from "../../terminal/TerminalDock";
 import type { ProviderInfo } from "../../providerContract";
 import { useCurrentProject } from "../../projects/current";
@@ -95,6 +96,7 @@ export function Settings() {
             {section === "providers" && <AccountsPanel accounts={accounts} />}
             {section === "providers" && accounts.list && project && preferenceScope(project) && <ProjectAgents key={`agents-${project.id}`} projectId={project.id} projectName={project.name} accounts={accounts.list} />}
             {section === "providers" && <SetupPanel setup={setup} />}
+            {section === "providers" && setup.settled && <SandboxPanel />}
             {section === "providers" && (
               <section aria-labelledby="v-settings-agents" className="v-panel v-settings__checks">
                 <div className="v-panel__bar">

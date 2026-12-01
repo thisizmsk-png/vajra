@@ -44,6 +44,8 @@
 .v-dgv__thinking { display: inline-flex; align-items: center; gap: 8px; margin: 0; color: var(--c-text-secondary); font: 400 13px/18px var(--font-ui); }
 .v-dgv__thinking i { width: 6px; height: 6px; border-radius: 50%; background: var(--c-info); animation: v-dg-pulse 1.4s var(--ease-out) infinite; }
 @keyframes v-dg-pulse { 50% { opacity: 0.35; } }
+/* AC-3.4.10: the sandbox change offered where the ask was refused. */
+.v-dgv__sandbox { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-sm); margin-top: var(--space-md); }
 @media (prefers-reduced-motion: reduce) { .v-dgv__thinking i { animation: none; } }
 
 .v-props { display: flex; flex-direction: column; gap: var(--space-md); }

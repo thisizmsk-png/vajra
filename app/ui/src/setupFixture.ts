@@ -76,6 +76,29 @@ export const setupReplies: Record<string, (a?: Record<string, unknown>) => unkno
     if (id === "engine") return { stream: "setup-engine", report: { outcome: "installed", reason: null, exit: 0, version: "0.6.3" }, case: "update", backup: null };
     return { stream: `setup-${id}`, report: id === "gemini" ? { outcome: "installed", reason: null, exit: 0, version: "0.68.0" } : { outcome: "installed", reason: null, exit: 0, version: "0.167.1" } };
   },
+  // AC-3.4.10: an existing settings file with the sandbox off and one denyWrite entry already there.
+  sandbox_plan: async () => {
+    await wait(400);
+    return {
+      schema: "vajra.sandbox_plan/1", busy: false,
+      plan: {
+        schema: "vajra.sandbox_plan/1", settings: "/Users/you/.claude/settings.json", policy: "/Users/you/.claude/skills/vajra/config/sandbox.json", exists: true, hash: HASH,
+        changes: [
+          { path: "sandbox.enabled", op: "set", before: false, after: true },
+          { path: "sandbox.failIfUnavailable", op: "add", after: false },
+          { path: "sandbox.allowUnsandboxedCommands", op: "add", after: false },
+          { path: "sandbox.filesystem.denyRead", op: "add", after: ["~/.aws", "~/.ssh", "~/.gnupg", "~/.netrc", "~/.npmrc", "~/.pgpass", "~/.config/gh", "~/.docker/config.json", "~/.kube", "~/.claude/vajra/.hmac-key"] },
+          { path: "sandbox.filesystem.denyWrite", op: "append", after: "~/.claude/skills/vajra" },
+          { path: "sandbox.filesystem.denyWrite", op: "append", after: "~/Library/Application Support/VajraDesktop" },
+        ],
+      },
+    };
+  },
+  sandbox_consent: () => ({ token: "0".repeat(32) }),
+  sandbox_apply: async () => {
+    await wait(1200);
+    return { outcome: "applied", reason: null, backup: "/Users/you/Library/Application Support/VajraDesktop/sandbox-backups/settings-1764600000000.json", doctor: { active: true, exit: 0, lines: ["PASS  OS sandbox enabled", "PASS  Vajra Desktop app dir write-protected by the OS sandbox (denyWrite active)"] } };
+  },
   tail: (a) => {
     const lines = OUTPUT[String(a?.stream)];
     if (!lines) throw { error: "not_in_fixture", detail: "tail" };

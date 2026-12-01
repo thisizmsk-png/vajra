@@ -1,0 +1,140 @@
+// AC-3.4.10: turn on Claude Code's OS sandbox with the engine's own policy. The sheet shows the exact change (the
+// core's list of changes, as diff lines), and Apply asks the core for a single-use consent token on that plan's hash
+// and applies with it. The token lives only in the click's local. The core backs up, writes, runs vajra-doctor and
+// rolls back if the check fails; the sheet shows what the doctor said. Used by Welcome, Settings and the
+// Director-General.
+import { useCallback, useEffect, useId, useState } from "react";
+import { Button, Text } from "../../../components/ui/base";
+import { S } from "../../../strings";
+import { api, isIpcError } from "../../ipc";
+import { diffLines, parseSandboxPlan, parseSandboxResult } from "../../sandboxContract";
+import type { SandboxAnswer, SandboxPlan, SandboxResult } from "../../sandboxContract";
+import { LoadingRows, Problem, problemDetail } from "../states";
+import "./sandbox.css";
+
+const C = S.sandbox;
+
+type Sheet =
+  | { at: "idle" }
+  | { at: "planning" }
+  | { at: "error"; detail: string }
+  | { at: "manual"; code: string }
+  | { at: "plan"; plan: SandboxPlan; busy: boolean }
+  | { at: "applying"; plan: SandboxPlan }
+  | { at: "done"; plan: SandboxPlan; result: SandboxResult };
+
+/** Read the plan once: Welcome's row and Settings' state chip say On, Off or Needs the engine from it. */
+export function useSandboxPlan(on = true) {
+  const [s, setS] = useState<{ answer: SandboxAnswer | null; error: string }>({ answer: null, error: "" });
+  const reload = useCallback((): Promise<void> => api.sandboxPlan().then((v) => {
+    const r = parseSandboxPlan(v);
+    setS(r.ok ? { answer: r.value, error: "" } : { answer: null, error: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable });
+  }, (e) => setS({ answer: null, error: problemDetail(e) })), []);
+  useEffect(() => { if (on) void reload(); }, [on, reload]);
+  return { ...s, reload };
+}
+
+/** On when the policy is already merged (no changes left); a manual answer for a missing engine is its own state. */
+export function sandboxState(a: SandboxAnswer | null): "on" | "off" | "unknown" | "needsEngine" {
+  if (!a) return "unknown";
+  if (a.kind === "manual") return a.code === "engine_missing" ? "needsEngine" : "off";
+  return a.plan.changes.length === 0 ? "on" : "off";
+}
+
+/** The sheet. `start` opens it on its plan at once (the Director-General's action); `done` fires after an apply with
+ *  its result; `reload` (the setup step's refresh, same shape as the engine's one-click sheet) runs after any apply. */
+export function SandboxSheet({ start = false, done, reload, autoFocus = false }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean }) {
+  const [s, setS] = useState<Sheet>({ at: "idle" });
+  const titleId = useId();
+  const plan = useCallback(() => {
+    setS({ at: "planning" });
+    api.sandboxPlan().then((v) => {
+      const r = parseSandboxPlan(v);
+      if (!r.ok) setS({ at: "error", detail: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable });
+      else setS(r.value.kind === "plan" ? { at: "plan", plan: r.value.plan, busy: r.value.busy } : { at: "manual", code: r.value.code });
+    }, (e) => setS({ at: "error", detail: problemDetail(e) }));
+  }, []);
+  useEffect(() => { if (start) plan(); }, [start, plan]);
+  const apply = async (p: SandboxPlan) => {
+    setS({ at: "applying", plan: p });
+    try {
+      const { token } = await api.sandboxConsent(p.hash);
+      const result = parseSandboxResult(await api.sandboxApply(token));
+      if (!result) return setS({ at: "error", detail: S.setup.unreadable });
+      setS({ at: "done", plan: p, result });
+      done?.(result);
+      await reload?.();
+    } catch (e) {
+      const words = isIpcError(e) ? C.refused[e.error] : undefined;
+      setS({ at: "error", detail: words ?? problemDetail(e) });
+    }
+  };
+  if (s.at === "idle") {
+    return <div className="v-setup__actions"><Button size="sm" onClick={plan} data-autofocus={autoFocus || undefined}>{C.review}</Button></div>;
+  }
+  if (s.at === "planning") return <LoadingRows rows={2} label={C.reviewing} />;
+  if (s.at === "error") return <Problem title={C.failed} detail={s.detail} retry={plan} />;
+  if (s.at === "manual") return <Text variant="body-sm" muted>{C.manual[s.code] ?? C.manualOther}</Text>;
+  const p = s.plan;
+  if (s.at === "plan" && p.changes.length === 0) return <Text variant="body-sm" muted>{C.already}</Text>;
+  const lines = diffLines(p.changes);
+  return (
+    <section className="v-setup__sheet v-sbx" aria-labelledby={titleId}>
+      <h4 id={titleId} className="v-prov__title">{C.sheetTitle}</h4>
+      <dl className="v-prov__facts">
+        <dt>{C.field.file}</dt><dd><code className="v-prov__path">{p.settings}</code>{!p.exists && <Text as="span" variant="body-sm" muted> {C.newFile}</Text>}</dd>
+        <dt>{C.field.policy}</dt><dd><code className="v-prov__path">{p.policy}</code></dd>
+        <dt>{C.field.change}</dt><dd>{C.changes(p.changes.length)}</dd>
+      </dl>
+      <pre className="v-sbx__diff" tabIndex={0} aria-label={C.diffLabel}>
+        {lines.map((l, i) => (
+          <span key={i} className={l.sign === "+" ? "v-sbx__add" : "v-sbx__del"}><span aria-hidden="true">{l.sign === "+" ? "+ " : "− "}</span>{l.text}{"\n"}</span>
+        ))}
+      </pre>
+      <Text variant="body-sm" muted>{C.merge}</Text>
+      {s.at === "plan" && s.busy && <Text variant="body-sm">{C.busy}</Text>}
+      {s.at === "plan" && (
+        <div className="v-setup__actions">
+          <Button size="sm" onClick={() => void apply(p)} disabled={s.busy} data-autofocus>{C.apply}</Button>
+          <Text as="span" variant="body-sm" muted>{C.consentHint}</Text>
+        </div>
+      )}
+      {s.at === "applying" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.applying}</Text></p>}
+      {s.at === "done" && <Result r={s.result} />}
+    </section>
+  );
+}
+
+function Result({ r }: { r: SandboxResult }) {
+  return (
+    <>
+      <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[r.outcome] ?? C.outcome.broken}</Text></p>
+      {r.doctor && r.doctor.lines.length > 0 && (
+        <pre className="v-setup__output" aria-label={C.doctorLines}>{r.doctor.lines.join("\n")}</pre>
+      )}
+      {r.backup && <Text variant="body-sm" muted>{C.backup(r.backup)}</Text>}
+      {r.outcome === "applied" && <Text variant="body-sm" muted>{C.restart}</Text>}
+    </>
+  );
+}
+
+/** Settings > Providers: the sandbox's state and the sheet. */
+export function SandboxPanel() {
+  const sb = useSandboxPlan();
+  const state = sandboxState(sb.answer);
+  const chip = state === "on" ? "installed" : state === "off" ? "broken" : "manual";
+  return (
+    <section aria-labelledby="v-settings-sandbox" className="v-panel v-settings__checks">
+      <div className="v-panel__bar">
+        <h2 id="v-settings-sandbox" className="v-panel__title">{C.title}</h2>
+        <span className="v-panel__end"><span className="v-setup__state" data-state={chip}>{C.state[state]}</span></span>
+      </div>
+      <div className="v-panel__body v-prov__list">
+        <Text variant="body-sm" muted>{C.lede}</Text>
+        {/* No second retry box on the page: "Review the change" below reads the plan again. */}
+        {sb.error && <Text variant="body-sm" muted>{`${C.failed} ${sb.error}`}</Text>}
+        {state !== "on" && <SandboxSheet done={() => void sb.reload()} />}
+      </div>
+    </section>
+  );
+}

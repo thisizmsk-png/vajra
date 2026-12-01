@@ -63,6 +63,14 @@ export const agentReady = (a: AgentInfo): boolean => agentSignedIn(a) || agentUn
 /** Installed but signed out is the one state a click fixes. */
 export const agentSignedOut = (a: AgentInfo): boolean => a.row.state === "installed" && a.login === "signed_out";
 
+/** The sandbox row (AC-3.4.10). Recommended, never counted toward "ready": a run starts without it. */
+export function sandboxRow(state: "on" | "off" | "unknown" | "needsEngine"): Check & { on: boolean } {
+  if (state === "on") return { kind: "pass", word: C.word.pass, summary: C.sandbox.onSummary, on: true };
+  if (state === "off") return { kind: "warn", word: C.sandbox.word, summary: C.sandbox.offSummary, on: false };
+  if (state === "needsEngine") return { kind: "todo", word: C.word.todo, summary: C.sandbox.needsEngineSummary, on: false };
+  return { kind: "todo", word: C.word.todo, summary: C.checking, on: false };
+}
+
 /** `notGit`: the folder just offered is not a git repository, so nothing was added and the row says what to do. */
 export function derive(i: { repos: Repos; picked: Picked; tools: Tools; agents: Read<AgentInfo[]>; engine: Read<boolean>; engineLine?: boolean; notGit?: boolean }): Model {
   const list = Array.isArray(i.agents) ? i.agents : null;
