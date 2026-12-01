@@ -16,6 +16,7 @@ export const ICONS = {
   settings: <><circle cx="8" cy="8" r="2" /><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1" /></>,
   search: <><circle cx="7" cy="7" r="4.2" /><path d="m10.2 10.2 3.3 3.3" /></>,
   chevron: <path d="m6 4.5 3.5 3.5L6 11.5" />,
+  chevronDown: <path d="m4.5 6 3.5 3.5L11.5 6" />,
   check: <path d="m3.5 8.3 2.8 2.7 6.2-6.5" />,
   redirect: <><path d="M3 12.5V9a3 3 0 0 1 3-3h7" /><path d="m10.5 3.5 2.5 2.5-2.5 2.5" /></>,
   // Load again: an open circle with its arrow at the top right (history's clock hands are what tell the two apart).
