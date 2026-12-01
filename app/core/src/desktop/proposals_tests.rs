@@ -171,7 +171,7 @@ fn a_held_start_leaves_the_proposal_open() {
 #[test]
 fn dismiss_closes_a_proposal_and_runs_nothing() {
     let t = Tmp::new();
-    let (app, _) = proposed(&t, &["one", "two"]);
+    let (app, _) = proposed(&t, &["the first ask", "the second ask"]);
     let items = proposals(&app);
     let id = items[0]["id"].as_str().unwrap();
     assert_eq!(app.dismiss_proposal(id).unwrap()["state"], "dismissed");
@@ -203,15 +203,15 @@ fn a_proposal_line_whose_fields_do_not_match_its_hash_is_never_started() {
 #[test]
 fn a_lead_bound_to_another_project_cannot_reach_this_projects_proposals() {
     let t = Tmp::new();
-    let (app, pid) = proposed(&t, &["ours"]);
+    let (app, pid) = proposed(&t, &["our own ask"]);
     let other = &super::super::test_project(&t.0.join("data"), &t.home(), &t.0.join("other"));
     let mut svc = lock(&app.control);
     svc.set_generation(other, 1).unwrap();
     // It may propose for its own project only; start and dismiss are not tools at all.
-    svc.call_tool_for_project(other, 1, "propose_run", &json!({"ask": "theirs"})).unwrap();
+    svc.call_tool_for_project(other, 1, "propose_run", &json!({"ask": "their own ask"})).unwrap();
     assert_eq!(svc.open_proposals(Some(&pid)).unwrap().len(), 1);
     assert!(matches!(svc.call_tool_for_project(other, 1, "start_proposal", &json!({})), Err(ControlError::UnknownTool)));
-    assert!(matches!(svc.call_tool_for_project(&pid, 2, "propose_run", &json!({"ask": "stale"})), Err(ControlError::StaleLeadGeneration)));
+    assert!(matches!(svc.call_tool_for_project(&pid, 2, "propose_run", &json!({"ask": "a stale ask"})), Err(ControlError::StaleLeadGeneration)));
 }
 
 /// #90 review: the UI matches a proposal to its project by the project's full recorded root, so `project` is that root
@@ -252,7 +252,7 @@ fn old_proposal(t: &Tmp, project: &str, n: char) -> String {
 #[test]
 fn proposals_belong_to_store_projects_and_old_ones_can_only_be_dismissed() {
     let t = Tmp::new();
-    let (app, pid) = proposed(&t, &["ours"]);
+    let (app, pid) = proposed(&t, &["our own ask"]);
     app.projects.rename(&pid, "Harbor", None).unwrap();
     let it = proposals(&app).into_iter().next().unwrap();
     assert_eq!((it["project_id"].as_str(), it["project_name"].as_str(), it["actions"].clone()), (Some(pid.as_str()), Some("Harbor"), json!(["start", "dismiss"])), "{it}");
@@ -288,7 +288,7 @@ fn proposals_belong_to_store_projects_and_old_ones_can_only_be_dismissed() {
 fn proposal_decisions_through_receipts_run_once_and_name_the_listed_project() {
     use crate::desktop::state::Envelope;
     let t = Tmp::new();
-    let (app, pid) = proposed(&t, &["one", "two"]);
+    let (app, pid) = proposed(&t, &["the first ask", "the second ask"]);
     let env = |a: &str, p: &str| Envelope { action_id: a.into(), project_id: p.into(), expect_generation: None };
     let items = proposals(&app);
     let (one, two) = (items[0]["id"].as_str().unwrap(), items[1]["id"].as_str().unwrap());
@@ -351,4 +351,37 @@ fn the_inbox_counts_campaign_items_apart_from_the_total_when_a_proposal_waits() 
     let inbox = app.inbox().unwrap();
     assert_eq!(inbox["count"].as_u64(), Some(1), "{inbox}");
     assert_eq!(inbox["campaign_count"].as_u64(), Some(0), "{inbox}");
+}
+
+/// The human may type three letters; what the Director-General proposes is a drafted ask with a title, a plan and
+/// acceptance criteria. The card's title is that first line, and the ask is shown and started whole.
+#[test]
+fn a_drafted_proposal_is_titled_by_its_first_line_and_keeps_the_whole_ask() {
+    let t = Tmp::new();
+    let ask = "Add a test for slugify\n\nPlan:\n1. Read slugify.py\n2. Add test_slugify.py\n\nAcceptance criteria:\n- pytest exits 0\n- an empty string gives an empty slug";
+    let (app, _) = proposed(&t, &[ask]);
+    let p = &proposals(&app)[0];
+    assert_eq!(p["title"], "Add a test for slugify");
+    assert_eq!(p["ask"], ask, "the whole ask is what the human reads and what Start runs");
+    assert_eq!(proposal_title("\n\n  # Fix the login redirect:  \nPlan:\n1. x"), "Fix the login redirect");
+    assert_eq!(proposal_title("Plan:\n1. do it properly"), "Start a run?", "a heading is not a title");
+    let long = proposal_title(&"word ".repeat(40));
+    assert!(long.chars().count() <= 80 && long.ends_with('…'), "{long}");
+}
+
+/// PR 286's guard, one step earlier: the engine refuses an ask under its minimum ("Yes" once started a run that
+/// failed at once). The Director-General cannot propose one, so no proposal can be started into that refusal, and the
+/// refusal tells it to draft the ask instead of passing the human's words through.
+#[test]
+fn a_proposal_shorter_than_the_engines_minimum_is_refused_and_nothing_waits() {
+    let t = Tmp::new();
+    let (app, pid) = proposed(&t, &[]);
+    for short in ["Yes", "do it", "  fix bug  ", "123456789"] {
+        let r = lock(&app.control).call_tool_for_project(&pid, 1, "propose_run", &json!({"ask": short}));
+        assert!(matches!(&r, Err(ControlError::InvalidArgs(m)) if m.contains("too short") && m.contains("Acceptance criteria")), "{short:?}: {r:?}");
+    }
+    assert!(proposals(&app).is_empty(), "nothing short ever reaches the inbox");
+    let min = "x".repeat(crate::sessions::argv::MIN_ASK_CHARS);
+    lock(&app.control).call_tool_for_project(&pid, 1, "propose_run", &json!({"ask": min})).unwrap();
+    assert_eq!(proposals(&app).len(), 1, "the engine's own minimum is the line");
 }

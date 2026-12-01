@@ -73,6 +73,9 @@ pub struct EngineRow {
     /// puts it in the skills folder, runs its installer) or `skills_copy` (runs the copy already there). Null with no
     /// line.
     pub line: Option<&'static str>,
+    /// How many of the agents the installed engine's workflows call are not in Claude Code's agents folder. Null when
+    /// no engine copy is installed (it names them). The engine install adds them; nothing is replaced.
+    pub agents_missing: Option<usize>,
 }
 
 /// The engine-scripts row: `installed` is the file detection, `installing` whether the install lock is held now,
@@ -95,6 +98,7 @@ pub fn engine_row(installed: bool, installing: bool, interrupted: bool, marks: &
         one_click: !installing && cat.is_some_and(|c| c.engine_scripts.verified()),
         reason: None,
         line: None,
+        agents_missing: None,
     }
 }
 

@@ -2090,7 +2090,7 @@ fn a_proposal_from_a_project_ask_never_starts_a_run_by_itself() {
     assert_no_run(&t, &app);
     assert!(app.inbox().unwrap().to_string().contains("add a health check"), "the inbox shows it for a human to start");
     // A stale generation (an older conversation) cannot propose for this project.
-    assert!(lock(&app.control).call_tool_for_project(&pid(&t), 2, "propose_run", &json!({"ask": "x"})).is_err());
+    assert!(lock(&app.control).call_tool_for_project(&pid(&t), 2, "propose_run", &json!({"ask": "add another check"})).is_err());
 }
 
 /// M6: the project form's rules are the run form's: the same deny and secret rules and the same own folders, for the

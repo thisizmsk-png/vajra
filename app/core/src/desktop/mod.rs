@@ -1241,6 +1241,7 @@ impl App {
         use crate::providers::install::engine::manual::Source;
         let line = self.engine_line();
         l.engine.command = line.command;
+        l.engine.agents_missing = crate::providers::install::engine::extras::agents_missing(&self.home);
         (l.engine.line, l.engine.reason) = match line.source {
             Source::Bundled | Source::SkillsCopy => (Some(line.source.wire()), None),
             Source::Leftover | Source::Unavailable => (None, (!l.engine.installed).then_some(line.source.wire())),

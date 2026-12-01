@@ -92,6 +92,10 @@ pub struct Before {
     pub workflows: std::collections::BTreeMap<String, Option<Vec<u8>>>,
     pub sig: Option<Vec<u8>>,
     pub flag: bool,
+    /// The bundled agents and skills this install is adding, so a rollback or a recovery takes exactly those away.
+    /// Empty in a journal from before this field.
+    #[serde(default)]
+    pub added: super::extras::Added,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,7 +453,11 @@ impl Place {
 
     /// Folders in the work area that no journal names (left alone, reported).
     pub fn strays(&self) -> Vec<String> {
-        let named: Vec<String> = self.journal().map(|j| j.previous.into_iter().map(|p| p.0).chain([j.staged.0]).collect()).unwrap_or_default();
+        // A skill this install staged and has not placed yet is the journal's, not a leftover.
+        let named: Vec<String> = self.journal().map(|j| {
+            let skills: Vec<String> = j.before.iter().flat_map(|b| b.added.skills.iter().map(|k| k.staged.clone())).collect();
+            j.previous.into_iter().map(|p| p.0).chain([j.staged.0]).chain(skills).collect()
+        }).unwrap_or_default();
         self.work.list().unwrap_or_default().into_iter().filter(|n| !n.starts_with("backup-") && n != "lock" && !named.contains(n)).collect()
     }
 }
@@ -535,7 +543,11 @@ impl PlanView {
     /// Folders in the work area that no journal names.
     pub fn strays(&self) -> Vec<String> {
         let Some(work) = &self.work else { return Vec::new() };
-        let named: Vec<String> = self.journal().map(|j| j.previous.into_iter().map(|p| p.0).chain([j.staged.0]).collect()).unwrap_or_default();
+        // A skill this install staged and has not placed yet is the journal's, not a leftover.
+        let named: Vec<String> = self.journal().map(|j| {
+            let skills: Vec<String> = j.before.iter().flat_map(|b| b.added.skills.iter().map(|k| k.staged.clone())).collect();
+            j.previous.into_iter().map(|p| p.0).chain([j.staged.0]).chain(skills).collect()
+        }).unwrap_or_default();
         work.list().unwrap_or_default().into_iter().filter(|n| !n.starts_with("backup-") && n != "lock" && !named.contains(n)).collect()
     }
 
