@@ -381,6 +381,149 @@ fn a_runs_own_lead_steers_a_worker_only_in_its_runs_owner_turn_once_per_worker()
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Full-app review V02: confirming a held relay is a retryable transition on one action id. These pin the three
+/// promises: a failure before publication keeps the held relay, a retry delivers it exactly once, and the card says
+/// where the relay really is at every step.
+fn held(s: &mut Service, text: &str) -> String {
+    s.end_owner_turn(PA, ASK);
+    let out = relay(s, RUN_A, text).unwrap();
+    assert_eq!(out["state"], "awaiting_human_confirm", "{out}");
+    out["action_id"].as_str().unwrap().to_string()
+}
+
+fn card(s: &Service, id: &str) -> Value {
+    s.relays(PA)["relays"].as_array().unwrap().iter().find(|c| c["action_id"] == id).cloned().unwrap()
+}
+
+fn queued_lines(dir: &Path, id: &str) -> usize {
+    ledger(dir).iter().filter(|r| r["action_id"] == id && r["state"] == "queued").count()
+}
+
+/// The owner's Send works now, then the hook claims and acks it: one entry, one delivered line, one delivered card.
+/// `queued`: the queued lines expected so far (a failed attempt whose queued line landed, then its hold line, is two).
+fn retry_delivers_once(s: &mut Service, dir: &Path, id: &str, queued: usize) {
+    assert_eq!(s.confirm_relay(Actor::Human, id).unwrap()["state"], "queued");
+    let q = queue(dir, A);
+    assert_eq!(q.len(), 1, "one entry for the action: {q:?}");
+    assert_eq!(q[0]["action_id"], id);
+    assert_eq!(queued_lines(dir, id), queued);
+    let c = card(s, id);
+    assert_eq!((c["state"].as_str(), c["owner_turn"].as_str(), c["reason"].as_str()), (Some("queued"), Some("owner_confirmed"), None), "{c}");
+    let root = dir.join("control").join(A);
+    fs::write(root.join("acks").join(format!("{id}.json")), json!({"action_id": id}).to_string()).unwrap();
+    for f in fs::read_dir(root.join("queue")).unwrap() {
+        fs::remove_file(f.unwrap().path()).unwrap();
+    }
+    s.tick();
+    assert_eq!(card(s, id)["state"], "delivered");
+    // A repeated Send after it went through is the same receipt, never a second entry.
+    assert_eq!(s.confirm_relay(Actor::Human, id).unwrap(), json!({"action_id": id, "state": "delivered"}));
+    assert!(queue(dir, A).is_empty());
+    let deliveries = ledger(dir).iter().filter(|r| r["action_id"] == id && r["state"] == "delivered").count();
+    assert_eq!(deliveries, 1);
+}
+
+#[test]
+fn v02_a_ledger_failure_while_confirming_keeps_the_held_relay_and_a_retry_delivers_it_once() {
+    let (mut s, dir) = setup();
+    let id = held(&mut s, "ship the docs first");
+    // The queued line is the first write of a confirmation: it fails.
+    s.ledger_fail_after_for_test(Some(0));
+    assert!(matches!(s.confirm_relay(Actor::Human, &id), Err(ControlError::Io(_))));
+    s.ledger_fail_after_for_test(None);
+    assert!(queue(&dir, A).is_empty(), "nothing reached the Run lead");
+    assert_eq!(queued_lines(&dir, &id), 0);
+    let c = card(&s, &id);
+    assert_eq!((c["state"].as_str(), c["reason"].as_str()), (Some("awaiting_human_confirm"), Some("publish_failed")), "{c}");
+    retry_delivers_once(&mut s, &dir, &id, 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v02_a_queue_write_failure_while_confirming_keeps_the_held_relay_and_a_retry_delivers_it_once() {
+    use std::os::unix::fs::PermissionsExt;
+    // The second case also fails the ledger line that puts the relay back on hold: the card still says held.
+    for back_line_fails in [false, true] {
+        let (mut s, dir) = setup();
+        let id = held(&mut s, "ship the docs first");
+        let q = dir.join("control").join(A).join("queue");
+        fs::set_permissions(&q, fs::Permissions::from_mode(0o500)).unwrap();
+        if back_line_fails {
+            s.ledger_fail_after_for_test(Some(1));
+        }
+        let r = s.confirm_relay(Actor::Human, &id);
+        fs::set_permissions(&q, fs::Permissions::from_mode(0o700)).unwrap();
+        s.ledger_fail_after_for_test(None);
+        assert!(matches!(r, Err(ControlError::Io(_))), "{r:?}");
+        assert!(queue(&dir, A).is_empty(), "nothing reached the Run lead");
+        let back = ledger(&dir).into_iter().rev().find(|r| r["action_id"] == id).unwrap();
+        if back_line_fails {
+            assert_eq!(back["state"], "queued", "the queued line landed, the hold line did not");
+        } else {
+            assert_eq!((back["state"].as_str(), back["reason"].as_str()), (Some("awaiting_human_confirm"), Some("publish_failed")));
+        }
+        let c = card(&s, &id);
+        assert_eq!((c["state"].as_str(), c["reason"].as_str()), (Some("awaiting_human_confirm"), Some("publish_failed")), "{c}");
+        // The tick neither expires it early nor settles it from the stray queued line.
+        s.tick();
+        assert_eq!(card(&s, &id)["state"], "awaiting_human_confirm");
+        // The retry adds its own queued line; the delivery is still one.
+        if back_line_fails {
+            assert_eq!(queued_lines(&dir, &id), 1);
+            assert_eq!(s.confirm_relay(Actor::Human, &id).unwrap()["state"], "queued");
+            assert_eq!(queue(&dir, A).len(), 1);
+            assert_eq!(queued_lines(&dir, &id), 2);
+        } else {
+            retry_delivers_once(&mut s, &dir, &id, 2);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn v02_an_entry_an_earlier_attempt_left_on_disk_is_not_published_again() {
+    let (mut s, dir) = setup();
+    let id = held(&mut s, "ship the docs first");
+    // A write reported as failed after its rename landed: the entry is on disk while the relay is still held.
+    let root = dir.join("control").join(A);
+    let stray = json!({"v": 1, "action_id": id, "kind": "message", "source": "lead-via-desktop", "match": {"session": A}, "text": "ship the docs first"});
+    fs::write(root.join("queue").join(format!("000001-{id}.json")), stray.to_string()).unwrap();
+    retry_delivers_once(&mut s, &dir, &id, 1);
+    // The same when the hook had already claimed and acked it: recorded once and settled as delivered.
+    let (mut s, dir2) = setup();
+    let id = held(&mut s, "and the tests");
+    let root = dir2.join("control").join(A);
+    fs::write(root.join("acks").join(format!("{id}.json")), json!({"action_id": id}).to_string()).unwrap();
+    assert_eq!(s.confirm_relay(Actor::Human, &id).unwrap()["state"], "queued");
+    assert!(queue(&dir2, A).is_empty(), "nothing written a second time");
+    s.tick();
+    assert_eq!(card(&s, &id)["state"], "delivered");
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir2);
+}
+
+#[test]
+fn v02_a_failed_confirmation_keeps_the_hold_time_limit_and_the_owner_can_still_cancel() {
+    let (mut s, dir) = setup();
+    let id = held(&mut s, "first");
+    s.ledger_fail_after_for_test(Some(0));
+    assert!(s.confirm_relay(Actor::Human, &id).is_err());
+    s.ledger_fail_after_for_test(None);
+    assert_eq!(s.cancel_relay(Actor::Human, &id).unwrap()["state"], "refused");
+    assert!(matches!(s.confirm_relay(Actor::Human, &id), Err(ControlError::ActionNotFound)), "a cancelled relay cannot be revived");
+    // A retry does not restart the clock: the hold still ends at its own time limit.
+    let id = relay(&mut s, RUN_A, "second").unwrap()["action_id"].as_str().unwrap().to_string();
+    s.ledger_fail_after_for_test(Some(0));
+    assert!(s.confirm_relay(Actor::Human, &id).is_err());
+    s.ledger_fail_after_for_test(None);
+    s.ttl = Duration::from_secs(0);
+    s.tick();
+    assert_eq!((card(&s, &id)["state"].as_str(), card(&s, &id)["reason"].as_str()), (Some("refused"), Some("expired")));
+    assert!(matches!(s.confirm_relay(Actor::Human, &id), Err(ControlError::ActionNotFound)));
+    assert!(queue(&dir, A).is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// bhishma on #308, N1: the once-per-worker count is per resolved worker. One worker answers to its agent id, the
 /// `agent:` form, its task id and its engine id; after one name was used in an owner turn, every other is refused.
 #[test]

@@ -121,7 +121,7 @@ impl Service {
         let mut a = self.relay_action(&sid, run_id, now)?;
         match turn {
             Some(t) if !t.relayed.iter().any(|r| r == run_id) => {
-                let out = self.publish_relay(&mut a, &project, &text, Some(&t.ask_id), now)?;
+                let out = self.publish_relay(&mut a, &project, &text, Some(&t.ask_id), false, now)?;
                 if let Some(t) = self.owner_turns.get_mut(&project) {
                     t.relayed.push(run_id.to_string());
                 }
@@ -141,11 +141,23 @@ impl Service {
     }
 
     /// The owner confirmed a held relay. The gates are checked again now: the run may have moved on since.
+    ///
+    /// Confirmation is a retryable transition on the same action id (full-app review V02). The held action stays in
+    /// `pending` until its queue entry is on disk, so a failed ledger append or queue write leaves the card held and
+    /// the owner's Send tries again; the hold's time limit still runs from when it was made. Confirming a relay that
+    /// was already published returns its receipt and publishes nothing again.
     pub fn confirm_relay(&mut self, actor: Actor, action_id: &str) -> Result<Value> {
         if actor != Actor::Human {
             return Err(ControlError::NotPermitted);
         }
-        let mut a = self.awaiting_relay(action_id)?;
+        if !self.pending.get(action_id).is_some_and(|a| a.kind == Kind::Relay && a.state == State::AwaitingHumanConfirm) {
+            // A retried Send after a publication that went through: the same receipt, never a second entry. A relay the
+            // owner cancelled (or that expired or was refused) never carried the owner's confirmation and stays dead.
+            if let Some(r) = self.relays.iter().rev().find(|r| r.action_id == action_id && r.owner_turn.as_deref() == Some(OWNER_CONFIRMED)) {
+                return Ok(json!({"action_id": action_id, "state": r.state.as_str()}));
+            }
+        }
+        let a = self.awaiting_relay(action_id)?;
         let view = self.relays.iter().rev().find(|r| r.action_id == action_id).cloned().ok_or(ControlError::ActionNotFound)?;
         let now = SystemTime::now();
         if let Err(e) = self.relay_gates(&a.session_id, &a.run_id) {
@@ -158,10 +170,11 @@ impl Service {
             }
             return Err(e);
         }
-        self.pending.remove(action_id);
         // Recorded as the owner's own approval of the Director-General's words: the delivered entry still says it was
         // relayed by the Director-General (source lead-via-desktop), so the Run lead never reads it as the owner's.
-        self.publish_relay(&mut a, &view.project, &view.text, Some("owner_confirmed"), now)
+        // `publish_relay` works on a copy and only replaces the held action once the entry is published.
+        let mut q = a.clone();
+        self.publish_relay(&mut q, &view.project, &view.text, Some(OWNER_CONFIRMED), true, now)
     }
 
     /// The owner cancelled a held relay: refused, nothing queued.
@@ -284,30 +297,56 @@ impl Service {
 
     /// Record then publish, as for a worker message: a session-keyed queue entry the hook delivers to the Run lead on
     /// its next tool call, labelled as relayed by the Director-General.
-    fn publish_relay(&mut self, a: &mut Action, project: &str, text: &str, turn: Option<&str>, now: SystemTime) -> Result<Value> {
+    ///
+    /// `held`: `a` is a copy of a relay the owner confirmed, whose held original is still in `pending`. Nothing touches
+    /// that original before the entry is on disk, so a failure on the way leaves it held for a retry. An entry an
+    /// earlier attempt already left for this action id (a write reported failed after it landed) is not written
+    /// again: it is recorded queued once and the watcher settles it like any other, so the Run lead gets it once.
+    fn publish_relay(&mut self, a: &mut Action, project: &str, text: &str, turn: Option<&str>, held: bool, now: SystemTime) -> Result<Value> {
         let sid = a.session_id.clone();
         let entry = json!({
             "v": 1, "action_id": a.id, "kind": Kind::Message.as_str(),
             "created": time::iso_secs(now), "expires": time::iso_secs(now + self.ttl),
             "source": Actor::Lead.source(), "match": {"session": sid}, "text": text,
         });
-        let dir = self.session(&sid)?.dir.dir("queue");
+        let sdir = self.session(&sid)?.dir.clone();
+        let published = held && (sdir.queued(&a.id)?.is_some() || sdir.inflight(&a.id)?.is_some() || sdir.expired(&a.id)?.is_some() || fs::symlink_metadata(sdir.ack_path(&a.id)).is_ok());
+        let dir = sdir.dir("queue");
         self.seq += 1;
         let name = format!("{:06}-{}.json", self.seq, a.id);
         a.state = State::Queued;
         if !self.relays.iter().any(|r| r.action_id == a.id) {
             self.relay_meta(a, project, text, turn, now);
-        } else if let Some(r) = self.relays.iter_mut().rev().find(|r| r.action_id == a.id) {
-            r.owner_turn = turn.map(str::to_string);
         }
-        self.record(a, State::Queued, relay_extra(project, text, turn), now)?;
-        if let Err(e) = fsx::write_atomic(&dir, &name, entry.to_string().as_bytes()) {
-            let _ = self.record(a, State::NotDelivered, json!({"reason": "publish_failed"}), now);
-            return Err(e.into());
+        // A held relay goes back to waiting for the owner, under the same id and the same time limit, so the owner's
+        // words are not lost to a transient write error. A relay made inside an owner turn was never held: it ends not
+        // delivered and the Director-General can send it again in a later turn. The card says so even when the ledger
+        // line saying so could not be written.
+        let back = if held { State::AwaitingHumanConfirm } else { State::NotDelivered };
+        if let Err(e) = self.record(a, State::Queued, relay_extra(project, text, turn), now) {
+            self.relay_card_failed(&a.id, back);
+            return Err(e);
+        }
+        if !published {
+            if let Err(e) = fsx::write_atomic(&dir, &name, entry.to_string().as_bytes()) {
+                let _ = self.record(a, back, json!({"reason": "publish_failed"}), now);
+                self.relay_card_failed(&a.id, back);
+                return Err(e.into());
+            }
+        }
+        if let Some(r) = self.relays.iter_mut().rev().find(|r| r.action_id == a.id) {
+            (r.owner_turn, r.reason) = (turn.map(str::to_string), None);
         }
         self.pending.insert(a.id.clone(), a.clone());
         self.log("control_queued", &[("seq", self.seq)]);
         Ok(json!({"action_id": a.id, "state": State::Queued.as_str()}))
+    }
+
+    /// A publication failed before the entry was on disk: the card shows where the action really is.
+    fn relay_card_failed(&mut self, id: &str, state: State) {
+        if let Some(r) = self.relays.iter_mut().rev().find(|r| r.action_id == id) {
+            (r.state, r.reason) = (state, Some("publish_failed".to_string()));
+        }
     }
 
     fn relay_meta(&mut self, a: &Action, project: &str, text: &str, turn: Option<&str>, now: SystemTime) {
@@ -340,6 +379,8 @@ pub(super) const ONE_PENDING: &str = "a message to this Run lead is still waitin
 pub(super) const ONE_PER_TURN: &str = "this owner message already sent one message to this Run lead";
 pub(super) const NO_OWNER_TURN: &str = "no owner message covers this; a Lead messages a worker only while answering the owner";
 pub(super) const ONE_PER_WORKER: &str = "this owner message already sent one message to this worker";
+/// The owner turn a confirmed held relay records: the owner's own approval, not a chat turn.
+const OWNER_CONFIRMED: &str = "owner_confirmed";
 pub(super) const HELD: &str ="no owner message covers this; the owner sees it and confirms or cancels it";
 
 // ------------------------------------------------------------ the resume helpers (M1, mitigation b)
