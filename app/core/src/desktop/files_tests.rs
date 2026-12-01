@@ -297,13 +297,17 @@ fn a_key_committed_then_deleted_sends_no_base_bytes_at_all() {
     assert_eq!(d, json!({"path": "notes.txt", "base": d["base"], "kind": "deleted", "base_hidden": true, "base_text": null, "notice": UNCHECKED}));
 }
 
-const UNCHECKED: &str = "Earlier content is hidden: the engine could not check it for the signing key.";
-const HOLDS: &str = "Earlier content is hidden: it holds the signing key.";
+const UNCHECKED: &str = "unchecked";
+const HOLDS: &str = "holds_key";
 
-/// The real engine script, installed where the app's bridge looks for it, if jq and openssl are here to run it.
+/// The real engine script, installed where the app's bridge looks for it, if jq and openssl are where the script looks
+/// for them. The script pins its PATH to the system folders, so a jq found only on this test's PATH (a user or package
+/// manager folder) would make the engine exit 1 and fail a "clean no" test that should have been skipped. A skip says so.
 fn with_engine(fx: &Fx) -> bool {
-    let have = |c: &str| std::process::Command::new("sh").args(["-c", &format!("command -v {c}")]).output().is_ok_and(|o| o.status.success());
+    let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+    let have = |c: &str| system.iter().any(|d| Path::new(d).join(c).is_file());
     if !(have("jq") && have("openssl")) {
+        eprintln!("skipped: the engine needs jq and openssl in the system folders it pins its PATH to");
         return false;
     }
     let scripts = fx.dir.join("home/.claude/skills/vajra/scripts");
@@ -427,8 +431,9 @@ fn holds_copies(dir: &Path) -> Vec<String> {
 fn any_answer_but_a_clean_no_keeps_the_base_hidden() {
     let fx = Fx::new();
     fs::write(fx.repo().join("src/lib.rs"), "pub fn z() {}\n").unwrap();
-    // An older engine (unknown command, usage exit 2), a crash, a hang past the timeout, a "no" with noise on stdout cut
-    // at the cap: each is not a clean answer.
+    // An older engine (unknown command, usage exit 2), a failed check (exit 1), a death on a signal, and below a "no"
+    // with noise on stdout cut at the cap: none is a clean answer. A hang is the timeout's kill, a signal too; the key
+    // check's shorter timeout is pinned in its own test.
     for body in ["echo 'unknown command' >&2; exit 2", "exit 1", "kill -9 $$"] {
         fake_engine(&fx, body);
         let d = fx.app.files_diff(&fx.pid, None, "src/lib.rs").unwrap();
@@ -450,6 +455,36 @@ fn the_held_content_is_never_in_a_logged_request() {
     assert_eq!(format!("{r:?}"), "HoldsKey { content: <11 bytes> }");
     let big = crate::vajra::bridge::Held::new(&vec![b'x'; crate::vajra::bridge::HOLDS_KEY_CAP + 1]);
     assert!(fx_bridge().plan(&crate::vajra::bridge::Request::HoldsKey { content: big }).is_err());
+}
+
+#[test]
+fn the_key_check_runs_under_a_short_timeout_well_inside_the_stale_copy_sweep() {
+    use crate::vajra::bridge::{Held, Request, DEFAULT_TIMEOUT, HOLDS_KEY_TIMEOUT};
+    let b = fx_bridge();
+    let check = Request::HoldsKey { content: Held::new(b"x") };
+    assert_eq!(b.timeout_for(&check), HOLDS_KEY_TIMEOUT);
+    assert!(HOLDS_KEY_TIMEOUT < DEFAULT_TIMEOUT);
+    // The engine sweeps a copy left by a killed run once it is a minute old: no live run may be that old.
+    assert!(HOLDS_KEY_TIMEOUT + crate::vajra::bridge::KILL_GRACE < std::time::Duration::from_secs(60));
+}
+
+#[test]
+fn a_base_over_the_engine_cap_is_too_large_to_compare_and_never_sent() {
+    // The base read cap and the engine's input cap are one size, so a base the engine would refuse is answered as too
+    // large to compare before anything is asked (were they ever to differ, the check answers "too_large", not
+    // "could not check").
+    assert_eq!(crate::desktop::files::TEXT_CAP as usize, crate::vajra::bridge::HOLDS_KEY_CAP);
+    let fx = Fx::new();
+    // An engine that would say "no" to anything: it must not be what lets a large base through.
+    fake_engine(&fx, "exit 0");
+    let big = "x".repeat(crate::vajra::bridge::HOLDS_KEY_CAP + 1);
+    fs::write(fx.repo().join("big.txt"), &big).unwrap();
+    git(&fx.repo(), &["add", "big.txt"]);
+    git(&fx.repo(), &["commit", "-q", "-m", "big"]);
+    fs::write(fx.repo().join("big.txt"), "small\n").unwrap();
+    let d = fx.app.files_diff(&fx.pid, None, "big.txt").unwrap();
+    assert_eq!(d["kind"].as_str(), Some("too_large"), "{d}");
+    assert!(d.get("base_text").is_none(), "{d}");
 }
 
 fn fx_bridge() -> crate::vajra::bridge::Bridge {
