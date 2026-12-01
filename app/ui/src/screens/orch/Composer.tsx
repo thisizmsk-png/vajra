@@ -6,6 +6,7 @@ import { useDraft } from "../../drafts";
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import { Button, Kbd, ariaShortcut } from "../../../components/ui/base";
 import { S } from "../../../strings";
+import { useSteerScope } from "./steerScope";
 import "./dg.css";
 
 export type ComposerProps = {
@@ -46,9 +47,12 @@ export const Composer = memo(function Composer({ id, label, placeholder, field, 
   };
   const err = `${id}-err`;
   const why = `${id}-why`;
-  const described = askErr ? err : !available && offReason ? why : undefined;
+  const scope = useSteerScope();
+  const scopeId = `${id}-scope`;
+  const described = [askErr ? err : !available && offReason ? why : "", scope ? scopeId : ""].filter(Boolean).join(" ") || undefined;
   return (
     <form className="v-dgv__composer" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      {scope && <p id={scopeId} className="v-dgv__scope">{S.dg.steering(scope.project, scope.run)}</p>}
       <div className="v-dgv__box">
         <label className="v-sr" htmlFor={id}>{label}</label>
         <textarea id={id} ref={field} className="v-dgv__field" rows={2} value={draft} placeholder={placeholder}

@@ -38,6 +38,9 @@
 .v-turn--tool summary:hover { color: var(--c-text-secondary); background: var(--c-accent); }
 .v-turn--tool summary:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 2px; }
 .v-turn--tool .v-turn__t { color: var(--c-text-secondary); font-size: var(--text-sm); line-height: 18px; padding: 6px 0 0 12px; border-left: 1px solid var(--c-border); }
+.v-dgv__earlier { display: flex; align-items: center; justify-content: center; gap: var(--space-sm); padding: var(--space-xs) 0; }
+.v-dgv__fresh { position: sticky; bottom: var(--space-sm); display: flex; justify-content: center; pointer-events: none; }
+.v-dgv__fresh > * { pointer-events: auto; }
 .v-dgv__thinking { display: inline-flex; align-items: center; gap: 8px; margin: 0; color: var(--c-text-secondary); font: 400 13px/18px var(--font-ui); }
 .v-dgv__thinking i { width: 6px; height: 6px; border-radius: 50%; background: var(--c-info); animation: v-dg-pulse 1.4s var(--ease-out) infinite; }
 @keyframes v-dg-pulse { 50% { opacity: 0.35; } }
@@ -85,6 +88,7 @@
 .v-dgv--embedded .v-dgv__col { max-width: none; padding: var(--space-lg); gap: var(--space-lg); }
 .v-dgv--embedded .v-dgv__box { max-width: none; }
 .v-dgv--embedded .v-dgv__composer { padding: 0 var(--space-lg) var(--space-lg); }
+.v-dgv__scope { margin: 0 0 var(--space-xs); color: var(--c-text-secondary); font: 400 var(--text-xs)/14px var(--font-ui); overflow-wrap: anywhere; }
 .v-dgv--embedded > .v-crew__stall { margin: var(--space-md) var(--space-lg); }
 
 /* A sub-agent card: who, on what, its status and its newest line; the whole card opens the worker's chat. */

@@ -254,6 +254,7 @@
 .v-loading { visibility: hidden; animation: v-loading-show 0s linear 100ms forwards; }
 @keyframes v-loading-show { to { visibility: visible; } }
 .v-crew__state { padding: 48px var(--space-xl); }
+.v-crew__choices { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-sm); margin: 0; padding: 0; list-style: none; }
 
 /* A worker's live activity: its messages read as prose, its tool steps as quiet rows under them. The scroll box is
    capped to the window so the tabs above stay put while it follows the newest line. */
