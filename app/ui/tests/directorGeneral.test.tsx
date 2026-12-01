@@ -720,6 +720,25 @@ describe("Director-General scrollback", () => {
     expect(text.indexOf("Q98")).toBeLessThan(text.indexOf("Q101"));
   });
 
+  // Review of 318, second round: the window can jump past more rows than it holds; the rows between are fetched.
+  it("after paging earlier, a window that jumps ahead has the rows between it and the held rows fetched", async () => {
+    const mid = [row(103, "you\tQ103"), row(104, "lead\tA104"), row(105, "you\tQ105"), row(106, "lead\tA106")];
+    let tail = tailRows;
+    const all = [...olderRows, ...tailRows, ...mid];
+    const read = (a: { from: number | null; maxLines: number }) => (a.from === null ? win2(tail, 98) : win2(all.filter((r) => r.seq >= a.from! && r.seq < a.from! + a.maxLines), 98));
+    const { f } = mount({ stream_window: read });
+    const log = await screen.findByRole("log", { name: S.dg.transcript });
+    fireEvent.click(await screen.findByRole("button", { name: S.dg.showEarlier }));
+    await within(log).findByText("Q98");
+    tail = [row(107, "you\tQ107"), row(108, "lead\tA108")];
+    act(() => f.emit("changed", { streams: [STREAM] }));
+    await within(log).findByText("Q107");
+    const text = log.textContent!;
+    for (const t of ["Q98", "Q101", "A102", "Q103", "A104", "Q105", "A106", "Q107"]) expect(text).toContain(t);
+    expect(text.indexOf("A106")).toBeLessThan(text.indexOf("Q107"));
+    expect(text.indexOf("A102")).toBeLessThan(text.indexOf("Q103"));
+  });
+
   it("says when earlier messages could not be loaded, and the button stays to try again", async () => {
     let fail = true;
     mount({ stream_window: (a: { from: number | null }) => { if (a.from !== null && fail) throw { error: "boom" }; return stream(a.from); } });

@@ -35,6 +35,8 @@ const END_SLACK_PX = 24;
 const WINDOW_ROWS = 400;
 /** Rows asked for each time the reader pages to earlier turns. */
 const PAGE_ROWS = 200;
+/** The most rows read in one go to close a gap between the held rows and the newest window. */
+const MAX_BRIDGE_ROWS = 20000;
 const BUSY_POLL_MS = 2000;
 /** How often the relay cards are read again while one is queued or held. */
 export const RELAY_POLL_MS = 3000;
@@ -66,6 +68,8 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
   const [tail, setTail] = useState<Line[]>([]);
   const [older, setOlder] = useState<Line[]>([]);
   const tailRef = useRef<Line[]>([]);
+  const olderRef = useRef<Line[]>([]);
+  olderRef.current = older;
   /** The oldest seq the core still keeps for this stream; rows before the oldest held one exist while it is lower. */
   const [firstSeq, setFirstSeq] = useState(0);
   const [paging, setPaging] = useState<"" | "busy" | "failed">("");
@@ -121,9 +125,24 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
     const n = ++reads.current.asked;
     try {
       const w = await dg.window(s, WINDOW_ROWS);
+      const got = Array.isArray(w?.lines) ? w.lines : [];
+      // The reader paged to earlier turns and the window moved on by more than it holds (the output came while the
+      // window was hidden, say): fetch the rows between what is held and the new window, so no hole opens.
+      const first0 = got[0]?.seq;
+      const bridge: Line[] = [];
+      if (first0 !== undefined && olderRef.current.length && tailRef.current.length) {
+        let next = tailRef.current[tailRef.current.length - 1].seq + 1;
+        while (next < first0 && bridge.length < MAX_BRIDGE_ROWS) {
+          const part = await dg.windowFrom(s, next, first0 - next);
+          if (s !== active.current) return;
+          const rows = (Array.isArray(part?.lines) ? part.lines : []).filter((l) => l.seq >= next && l.seq < first0);
+          if (!rows.length) break; // the core no longer keeps them
+          bridge.push(...rows);
+          next = rows[rows.length - 1].seq + 1;
+        }
+      }
       if (s !== active.current || n <= reads.current.applied) return;
       reads.current.applied = n;
-      const got = Array.isArray(w?.lines) ? w.lines : [];
       const top = got.length ? got[got.length - 1].seq : -1;
       // Output the reader has not seen: newer than anything held, while they are reading further up.
       if (newest.current >= 0 && top > newest.current && !atEnd.current) setUnseen(true);
@@ -133,7 +152,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
       // earlier turns, the rows that slid out of it join the held older rows: nothing between them is ever lost.
       const first = got[0]?.seq;
       if (first !== undefined) {
-        const slid = tailRef.current.filter((r) => r.seq < first);
+        const slid = [...tailRef.current, ...bridge].filter((r) => r.seq < first);
         if (slid.length) setOlder((o) => (o.length ? [...o, ...slid.filter((r) => r.seq > o[o.length - 1].seq)] : o));
       }
       tailRef.current = got;
