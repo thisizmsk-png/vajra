@@ -181,6 +181,12 @@ const TASK: Record<string, StatusKey> = { pending: "pending", ready: "ready", cl
  * The board of one campaign (ADR-15 §4.2, D6 A, D7 read-only): Backlog, Running, Review, Done, plus a needs-you badge.
  * A card reaches Done only when every one of its criteria is verified passing; a worker saying "done" is not enough.
  */
+/** The core's inbox id of a question task of this campaign (`task:<campaign>.<local>`), when the inbox lists it. */
+function answerIdOf(inbox: InboxItem[], campaign: string, local: string): { answerId?: string } {
+  const hit = inbox.find((i) => i.kind === "task" && i.status === "question" && i.campaign === campaign && i.id === `task:${campaign}.${local}`);
+  return hit ? { answerId: hit.id } : {};
+}
+
 export function boardCards(overview: RunOverview, evidence: EvidenceRow[], inbox: InboxItem[]): BoardCard[] {
   const cards: BoardCard[] = overview.graph.tasks.map((t) => {
     const rows = evidence.filter((r) => r.task === t.id || r.task === t.local);
@@ -195,6 +201,8 @@ export function boardCards(overview: RunOverview, evidence: EvidenceRow[], inbox
       key: `task:${t.id}`, kind: "task", local: t.local, title: t.title ?? t.local, owner: t.owner, provider: parseWorkerProvider(t.provider), status, lane,
       needsYou: status === "question" || status === "blocked",
       criteria: rows.length ? { pass, total: rows.length } : null,
+      // Only when the core lists the question: its id is the core's, never built here.
+      ...(status === "question" ? answerIdOf(inbox, overview.slug, t.local) : {}),
     };
   });
   for (const item of inbox) {

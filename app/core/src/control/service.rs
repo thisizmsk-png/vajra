@@ -382,6 +382,30 @@ impl Service {
             .collect()
     }
 
+    /// The Director-General's stop requests still waiting on the human's `confirm_stop` or `cancel_stop`, oldest first,
+    /// for the inbox. Read only: listing one records nothing and never changes its state.
+    pub fn held_stops(&self) -> Vec<Value> {
+        let mut held: Vec<&Action> = self
+            .pending
+            .values()
+            .filter(|a| a.kind == Kind::Stop && a.state == State::AwaitingHumanConfirm && self.sessions.contains_key(&a.session_id))
+            .collect();
+        held.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        held.into_iter()
+            .map(|a| {
+                json!({
+                    "action_id": a.id,
+                    "session_id": a.session_id,
+                    "run_id": a.run_id,
+                    "worker": a.worker,
+                    "role": ui_name(&a.engine_id),
+                    "task_id": a.task_id,
+                    "reason": a.reason.as_deref().map(|r| self.redact(r)),
+                })
+            })
+            .collect()
+    }
+
     /// The one worker `arg` names among the sessions in scope, with its session id. A name that matches live workers
     /// in two sessions (each run has a `t1`) is ambiguous: the caller must use the agent id.
     fn resolve(&self, arg: &str) -> Result<(String, WorkerInfo)> {

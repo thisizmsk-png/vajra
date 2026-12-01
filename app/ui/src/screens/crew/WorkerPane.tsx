@@ -16,6 +16,13 @@ import { onChangedPaced, usePoll } from "../../projects/poll";
 import { useProjects } from "../../projects/store";
 import type { CrewNodeDto, Json, WorktreeInfo } from "../../ipc";
 import { StreamTab } from "./StreamTab";
+import { WorkerStopControls } from "./RunControls";
+
+/** A classic worker's round from its crew title ("round 2"): the generation a Stop must still find. Null when unknown. */
+export const roundOfTitle = (title: string): number | null => {
+  const m = /^round (\d+)$/.exec(title);
+  return m ? Number(m[1]) : null;
+};
 import { DiffCount, ProviderLine } from "../ProviderLine";
 import { parseWorkerDiff, parseWorkerProvider } from "../../workerProvider";
 
@@ -258,6 +265,8 @@ export function WorkerPane({ node, slug, runId, taskLocalId, status, shape: shap
           {wp && <ProviderLine p={wp} live />}
           {wd && <DiffCount d={wd} />}
           <span className="v-crew__task">{taskId ? `${taskId}${taskObj?.title ? ` ${String(taskObj.title)}` : ""}` : S.crew.noTask}</span>
+          <WorkerStopControls worker={agent} name={node.role ?? node.title} task={taskObj?.title ? `${taskLocalId ?? ""} ${String(taskObj.title)}`.trim() : taskLocalId ?? ""}
+            round={roundOfTitle(node.title)} stopped={Array.isArray(node.overlays) && node.overlays.includes("stopped by the human")} live={runLive && !nodeFinished} projectId={project?.id ?? null} />
         </div>
         {banner}
         {co?.state === "closed" && <p className="v-closeout" role="status">{S.closeout.closedHint}</p>}

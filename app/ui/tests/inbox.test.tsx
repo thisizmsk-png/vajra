@@ -2,7 +2,7 @@
 // project/run/worker is focused; approve/reject shows the exact current plan hash and returns a receipt; stale or
 // replayed approvals fail; snoozing cannot conceal a new blocker. Notification/click never executes an approval.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTransport } from "../src/ipc";
 import { ProjectsProvider } from "../src/projects/store";
 import { UNSORTED_ID } from "../src/projects/adapter";
@@ -47,7 +47,19 @@ const mount = (replies: Record<string, unknown> = {}) => {
 };
 const n = (cmd: string) => ipc.calls.filter((c) => c.cmd === cmd).length;
 const card = (title: string) => screen.getByRole("article", { name: new RegExp(title) });
+/** P-14: Approve opens a confirm dialog; the plan is approved only by its confirm button. */
+const approveIt = (title: string) => {
+  fireEvent.click(within(card(title)).getByRole("button", { name: S.inbox.approve }));
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: S.inbox.approveConfirm }));
+};
+/** P-14: the reason field opens only after Reject is pressed. */
+const openReject = (c: HTMLElement) => fireEvent.click(within(c).getByRole("button", { name: S.inbox.rejectOpen }));
 
+// jsdom has no modal dialog: model showModal/close the way browsers do (as base.test.tsx does).
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) { this.removeAttribute("open"); };
+});
 beforeEach(() => { items = [plan(), question()]; act_result = done("done"); reject_result = done("done", { action: "reject_plan" }); window.location.hash = ""; });
 afterEach(() => { cleanup(); setTransport(); window.location.hash = ""; vi.useRealTimers(); });
 
@@ -172,8 +184,9 @@ describe("Approve and reject", () => {
     fireEvent.click(b);
     expect(n("act_approve_plan")).toBe(0);
     // Reject still works; it names Unsorted, the bucket for what no project owns.
+    openReject(c);
     fireEvent.change(within(c).getByLabelText(S.inbox.reason), { target: { value: "not yet" } });
-    fireEvent.click(within(c).getByRole("button", { name: S.inbox.reject }));
+    fireEvent.click(within(c).getByRole("button", { name: S.inbox.rejectSend }));
     await waitFor(() => expect(n("act_reject_plan")).toBe(1));
     expect((ipc.calls.find((x) => x.cmd === "act_reject_plan")?.args?.envelope as { project_id: string }).project_id).toBe(UNSORTED_ID);
   });
@@ -184,7 +197,7 @@ describe("Approve and reject", () => {
     await screen.findByText("Deploy to staging");
     const c = card("Deploy to staging");
     expect(within(c).queryByText(S.inbox.needsProject)).toBeNull();
-    fireEvent.click(within(c).getByRole("button", { name: S.inbox.approve }));
+    approveIt("Deploy to staging");
     await waitFor(() => expect(n("act_approve_plan")).toBe(1));
     expect((ipc.calls.find((x) => x.cmd === "act_approve_plan")?.args?.envelope as { project_id: string }).project_id).toBe(UNSORTED_ID);
     expect(screen.getByRole("heading", { name: S.projects.unsorted })).toBeTruthy();
@@ -197,7 +210,7 @@ describe("Approve and reject", () => {
     await screen.findByText("Deploy to staging");
     const web = screen.getByRole("region", { name: "web" });
     expect(within(web).getByText("Deploy to staging")).toBeTruthy();
-    fireEvent.click(within(card("Deploy to staging")).getByRole("button", { name: S.inbox.approve }));
+    approveIt("Deploy to staging");
     await waitFor(() => expect(n("act_approve_plan")).toBe(1));
     expect((ipc.calls.find((x) => x.cmd === "act_approve_plan")?.args?.envelope as { project_id: string }).project_id).toBe(WEB);
   });
@@ -205,7 +218,7 @@ describe("Approve and reject", () => {
   it("approves exactly the hash shown, with a project envelope, and shows the receipt", async () => {
     mount();
     await screen.findByText("Deploy to staging");
-    fireEvent.click(within(card("Deploy to staging")).getByRole("button", { name: S.inbox.approve }));
+    approveIt("Deploy to staging");
     await waitFor(() => expect(n("act_approve_plan")).toBe(1));
     const call = ipc.calls.find((c) => c.cmd === "act_approve_plan")!;
     expect(call.args?.id).toBe("plan1");
@@ -221,7 +234,10 @@ describe("Approve and reject", () => {
     mount({ act_approve_plan: () => new Promise((r) => { finish = r; }) });
     await screen.findByText("Deploy to staging");
     const b = within(card("Deploy to staging")).getByRole("button", { name: S.inbox.approve });
-    fireEvent.click(b); fireEvent.click(b);
+    approveIt("Deploy to staging");
+    // In flight: Approve is off, so a second click opens no dialog and sends nothing.
+    fireEvent.click(b);
+    expect(screen.queryByRole("button", { name: S.inbox.approveConfirm })).toBeNull();
     expect(n("act_approve_plan")).toBe(1);
     await act(async () => { finish(done("done")); });
   });
@@ -230,7 +246,7 @@ describe("Approve and reject", () => {
     act_result = done("rejected", { reason: "plan_changed", retry: "after_refresh" });
     mount();
     await screen.findByText("Deploy to staging");
-    fireEvent.click(within(card("Deploy to staging")).getByRole("button", { name: S.inbox.approve }));
+    approveIt("Deploy to staging");
     expect(await screen.findByText(S.inbox.receipt.planChanged)).toBeTruthy();
     expect(screen.queryByText(S.inbox.receipt.done)).toBeNull();
   });
@@ -239,7 +255,7 @@ describe("Approve and reject", () => {
     act_result = done("failed", { reason: "io_error", retry: "safe" });
     mount();
     await screen.findByText("Deploy to staging");
-    fireEvent.click(within(card("Deploy to staging")).getByRole("button", { name: S.inbox.approve }));
+    approveIt("Deploy to staging");
     expect(await screen.findByText(S.inbox.receipt.failed)).toBeTruthy();
   });
 
@@ -247,7 +263,7 @@ describe("Approve and reject", () => {
     act_result = { receipt: null, error: { error: "ledger_unavailable", detail: "disk" } };
     mount();
     await screen.findByText("Deploy to staging");
-    fireEvent.click(within(card("Deploy to staging")).getByRole("button", { name: S.inbox.approve }));
+    approveIt("Deploy to staging");
     expect(await screen.findByText(S.inbox.receipt.notDone)).toBeTruthy();
   });
 
@@ -256,8 +272,9 @@ describe("Approve and reject", () => {
     mount();
     await screen.findByText("Deploy to staging");
     const c = card("Deploy to staging");
+    openReject(c);
     fireEvent.change(within(c).getByLabelText(S.inbox.reason), { target: { value: "no" } });
-    fireEvent.click(within(c).getByRole("button", { name: S.inbox.reject }));
+    fireEvent.click(within(c).getByRole("button", { name: S.inbox.rejectSend }));
     expect(await screen.findByText(S.inbox.receipt.planChanged)).toBeTruthy();
     expect(screen.queryByText(S.inbox.receipt.rejected)).toBeNull();
   });
@@ -267,10 +284,9 @@ describe("Approve and reject", () => {
     mount();
     await screen.findByText("Deploy to staging");
     const c = card("Deploy to staging");
-    fireEvent.change(within(c).getByLabelText(S.inbox.reason), { target: { value: "no" } });
-    const b = within(c).getByRole("button", { name: S.inbox.reject });
-    expect(b.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(b);
+    // With no hash there is nothing the human read to reject: Reject is not offered at all, so nothing can be sent.
+    expect(within(c).queryByRole("button", { name: S.inbox.rejectOpen })).toBeNull();
+    expect(within(c).queryByLabelText(S.inbox.reason)).toBeNull();
     expect(n("act_reject_plan")).toBe(0);
   });
 
@@ -286,7 +302,8 @@ describe("Approve and reject", () => {
     mount();
     await screen.findByText("Deploy to staging");
     const c = card("Deploy to staging");
-    const send = within(c).getByRole("button", { name: S.inbox.reject });
+    openReject(c);
+    const send = within(c).getByRole("button", { name: S.inbox.rejectSend });
     expect(send.getAttribute("aria-disabled")).toBe("true");
     fireEvent.change(within(c).getByLabelText(S.inbox.reason), { target: { value: "x".repeat(501) } });
     expect(send.getAttribute("aria-disabled")).toBe("true");
@@ -305,7 +322,7 @@ describe("Approve and reject", () => {
     mount();
     await screen.findByText("Deploy to staging");
     items = [question()];
-    fireEvent.click(within(card("Deploy to staging")).getByRole("button", { name: S.inbox.approve }));
+    approveIt("Deploy to staging");
     await waitFor(() => expect(screen.queryByText("Deploy to staging")).toBeNull());
     expect(n("inbox")).toBe(2);
   });
@@ -405,5 +422,127 @@ describe("Arrival is announced without secrets", () => {
     const t = attentionText("plan", "api");
     expect(t).toBe(S.inbox.attention.plan("api"));
     expect(t).not.toContain("SECRET");
+  });
+});
+
+describe("P-14: Approve asks first, and Reject opens its reason only when pressed", () => {
+  it("Approve opens a dialog that repeats the commands and says Claude Code still asks; nothing is sent until confirmed", async () => {
+    mount();
+    await screen.findByText("Deploy to staging");
+    const c = card("Deploy to staging");
+    fireEvent.click(within(c).getByRole("button", { name: S.inbox.approve }));
+    const d = screen.getByRole("alertdialog");
+    expect(within(d).getByRole("list", { name: S.inbox.commands }).textContent).toContain("make deploy");
+    expect(within(d).getByText(S.inbox.approveStillAsks)).toBeTruthy();
+    expect(within(d).getByText(SHA)).toBeTruthy();
+    expect(n("act_approve_plan")).toBe(0);
+    // Cancel is the default and sends nothing.
+    fireEvent.click(within(d).getByRole("button", { name: S.cancel }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(n("act_approve_plan")).toBe(0);
+    approveIt("Deploy to staging");
+    await waitFor(() => expect(n("act_approve_plan")).toBe(1));
+  });
+
+  it("the reason field is not there until Reject is pressed, and Keep the plan closes it", async () => {
+    mount();
+    await screen.findByText("Deploy to staging");
+    const c = card("Deploy to staging");
+    expect(within(c).queryByLabelText(S.inbox.reason)).toBeNull();
+    openReject(c);
+    const field = within(c).getByLabelText(S.inbox.reason);
+    expect(document.activeElement).toBe(field);
+    fireEvent.click(within(c).getByRole("button", { name: S.inbox.rejectCancel }));
+    expect(within(c).queryByLabelText(S.inbox.reason)).toBeNull();
+    expect(n("act_reject_plan")).toBe(0);
+  });
+});
+
+describe("P-04: a question is answered where it is shown", () => {
+  const ask = (over: Record<string, unknown> = {}) => ({ id: "task:api-1.t2", kind: "task", status: "question", campaign: "api-1", origin: "app", project_id: API, created: "", age_s: 3, title: "Which branch?", body: "main or develop?", actions: [], ...over });
+
+  it("a task's question has a reply box that sends through the receipt, with the item id and the text", async () => {
+    items = [ask()];
+    const answered = done("done", { action: "answer_question", target: "task:api-1.t2" });
+    mount({ act_answer_question: () => answered });
+    await screen.findByText("Which branch?");
+    const c = card("Which branch");
+    const box = within(c).getByLabelText(S.inbox.replyLabel("Which branch?"));
+    const send = within(c).getByRole("button", { name: S.inbox.replySend });
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.change(box, { target: { value: "develop" } });
+    fireEvent.click(send);
+    await waitFor(() => expect(n("act_answer_question")).toBe(1));
+    const call = ipc.calls.find((x) => x.cmd === "act_answer_question")!;
+    expect(call.args).toMatchObject({ id: "task:api-1.t2", text: "develop" });
+    expect(call.args?.envelope).toMatchObject({ project_id: API });
+    expect(await screen.findByText(S.inbox.replySent)).toBeTruthy();
+  });
+
+  it("a refused answer is said plainly and never claimed as sent", async () => {
+    items = [ask()];
+    mount({ act_answer_question: () => done("rejected", { reason: "worker_finished" }) });
+    await screen.findByText("Which branch?");
+    const c = card("Which branch");
+    fireEvent.change(within(c).getByLabelText(S.inbox.replyLabel("Which branch?")), { target: { value: "develop" } });
+    fireEvent.click(within(c).getByRole("button", { name: S.inbox.replySend }));
+    expect(await screen.findByText(S.inbox.replyNotSent("worker_finished"))).toBeTruthy();
+    expect(screen.queryByText(S.inbox.replySent)).toBeNull();
+  });
+
+  it("a run-level question has no reply box; it says how to answer, and opens the run's terminal when the run is live", async () => {
+    items = [question({ id: "question:r1", campaign: "api-1", project_id: API, title: "Ship it?" })];
+    mount({ active_runs: { count: 1, runs: [{ stream: "run-s", session_id: "s", run_id: "r1", campaign: "api-1" }] } });
+    await screen.findByText("Ship it?");
+    const c = card("Ship it");
+    expect(within(c).getByText(S.inbox.runQuestion)).toBeTruthy();
+    expect(within(c).queryByRole("textbox")).toBeNull();
+    fireEvent.click(within(c).getByRole("button", { name: S.inbox.openRunTerminal }));
+    expect(window.location.hash).toContain("focus=run%3Ar1");
+    expect(n("act_answer_question")).toBe(0);
+  });
+});
+
+describe("P-01 and P-03: a run waiting at its terminal, and a Director-General stop request", () => {
+  const waitingRun = (over: Record<string, unknown> = {}) => ({ id: "prompt:r1", kind: "prompt", campaign: "api-1", origin: "app", project_id: API, created: "", age_s: 2, title: "A run is waiting on a permission prompt", body: "", run_id: "r1", stream: "run-s", prompt: "permission", actions: ["take_over"], ...over });
+  const stopAsk = (over: Record<string, unknown> = {}) => ({ id: "stop:a1", kind: "stop_request", campaign: "api-1", origin: "app", project_id: API, created: "", age_s: 2, title: "The Director-General asks to stop a worker", body: "looping on one test", run_id: "r1", action_id: "a1", worker: "aa870dd40540481f0", worker_name: "Backend", task: "r1.t1", actions: ["confirm_stop", "cancel_stop"], ...over });
+
+  it("a run waiting on a prompt says so and its one action opens that run's terminal with Take over focused", async () => {
+    items = [waitingRun()];
+    mount();
+    await screen.findByText("A run is waiting on a permission prompt");
+    const c = card("waiting on a permission prompt");
+    expect(within(c).getByText(S.inbox.kinds.prompt)).toBeTruthy();
+    expect(within(c).getByText(S.inbox.promptBody.permission)).toBeTruthy();
+    fireEvent.click(within(c).getByRole("button", { name: S.inbox.openRunTerminal }));
+    expect(window.location.hash).toMatch(/\/crew\?/);
+    expect(window.location.hash).toContain("focus=run%3Ar1");
+    // Opening it never takes the terminal over, and no keys are sent: that is the human's click on the run's screen.
+    expect(n("take_over")).toBe(0);
+    expect(n("run_input")).toBe(0);
+  });
+
+  it("a held stop names the worker and task, and Confirm sends confirm_stop with the held action id", async () => {
+    items = [stopAsk()];
+    mount({ confirm_stop: { action_id: "a1", state: "queued" }, cancel_stop: { action_id: "a1", state: "refused" } });
+    await screen.findByText("The Director-General asks to stop a worker");
+    const c = card("asks to stop a worker");
+    expect(within(c).getByText(S.inbox.stopAsk("Backend", "r1.t1"))).toBeTruthy();
+    expect(within(c).getByText("looping on one test")).toBeTruthy();
+    fireEvent.click(within(c).getByRole("button", { name: S.inbox.stopConfirm }));
+    await waitFor(() => expect(n("confirm_stop")).toBe(1));
+    expect(ipc.calls.find((x) => x.cmd === "confirm_stop")?.args).toEqual({ actionId: "a1" });
+    expect(n("cancel_stop")).toBe(0);
+    expect(await screen.findByText(S.inbox.stopConfirmed)).toBeTruthy();
+  });
+
+  it("Decline sends cancel_stop and never confirm_stop", async () => {
+    items = [stopAsk()];
+    mount({ confirm_stop: { action_id: "a1", state: "queued" }, cancel_stop: { action_id: "a1", state: "refused" } });
+    await screen.findByText("The Director-General asks to stop a worker");
+    fireEvent.click(within(card("asks to stop a worker")).getByRole("button", { name: S.inbox.stopDecline }));
+    await waitFor(() => expect(n("cancel_stop")).toBe(1));
+    expect(n("confirm_stop")).toBe(0);
+    expect(await screen.findByText(S.inbox.stopDeclined)).toBeTruthy();
   });
 });

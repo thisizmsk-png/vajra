@@ -13,6 +13,18 @@ import { S } from "../strings";
 
 const RUN = "20261106-2140";
 const SLUG = `deliver-${RUN}`;
+/** P-01: the run's own terminal, stopped at a Claude Code permission prompt. */
+const RUN_STREAM = "run-s-2140";
+const runTerminal = [
+  "Executing round 1 of 3",
+  "\x1b[1m Bash command \x1b[0m",
+  "   git push origin deliver-20261106-2140",
+  "   Push the limiter branch for review",
+  " Do you want to proceed?",
+  " ❯ 1. Yes",
+  "   2. Yes, and don't ask again for git push commands",
+  "   3. No, and tell Claude what to do differently (esc)",
+].map((text, i) => ({ seq: i + 1, text }));
 
 /** The run's log so far: what the core, the lead, the verifier and two workers wrote, in order. */
 const RUN_LOG = ([
@@ -238,6 +250,7 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
   } }),
   stream_window: (args?: Record<string, unknown>) => {
     if (args?.stream === LEAD_STREAM) return { lines: leadStream, head_seq: leadStream.length, first_seq: 1, at_start: true, at_end: true, gap: false };
+    if (args?.stream === RUN_STREAM) return { lines: runTerminal, head_seq: runTerminal.length, first_seq: 1, at_start: true, at_end: true, gap: false };
     if (typeof args?.stream === "string" && args.stream.startsWith("orchestrator-")) {
       const dg = [
         "you\tWhere are we on rate limiting?",
@@ -281,7 +294,9 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
         { slot: "w4", role: "tests", task: "Fixtures for the limits", account: "codex", model: null, effort: "medium", source: "dg", why: "Generated test data" },
       ] },
     { id: "p-deploy", kind: "plan", campaign: SLUG, origin: "app", created: "2026-11-06T22:03:00Z", age_s: 120, title: "Deploy the limiter to staging", body: "", actions: ["approve", "reject"], plan_sha256: "9f2c4e7a1b8d03c5e6f7a89b0c1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5", action: "deploy", plan: { target: "staging", commands: ["make deploy ENV=staging"], rollback: ["make rollback ENV=staging"], health_checks: ["curl -f https://staging.example/health"], risk: "low" }, invalid: null },
-    { id: "q-t4", kind: "question", campaign: SLUG, origin: "app", created: "2026-11-06T22:01:00Z", age_s: 240, title: "Should the 429 body name the limit and the reset time?", body: "", actions: ["answer"] },
+    { id: `task:${SLUG}.t4`, kind: "task", status: "question", campaign: SLUG, origin: "app", created: "2026-11-06T22:01:00Z", age_s: 240, title: "Should the 429 body name the limit and the reset time?", body: "Backend worker 1 asks before writing the handler.", actions: ["answer"] },
+    { id: `prompt:${RUN}`, kind: "prompt", campaign: SLUG, origin: "app", created: "2026-11-06T22:04:00Z", age_s: 60, title: "A run is waiting on a permission prompt", body: "", run_id: RUN, stream: RUN_STREAM, prompt: "permission", actions: ["take_over"] },
+    { id: "stop:a_fixture_held", kind: "stop_request", campaign: SLUG, origin: "app", created: "2026-11-06T22:04:30Z", age_s: 30, title: "The Director-General asks to stop a worker", body: "Frontend has rewritten the same component three times without passing AC-3.", run_id: RUN, action_id: "a_fixture_held", worker: "frontend", worker_name: "Frontend", task: `${RUN}.t3`, actions: ["confirm_stop", "cancel_stop"] },
   ] }),
   run_overview: () => ({
     slug: SLUG, run_id: RUN, stale: false,
@@ -303,7 +318,16 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
     { task: `${RUN}.t2`, title: "Token bucket middleware", owner: "Backend", criterion: "AC-1", status: "not_run", head: null, path: null, commands: null, report: null },
     { task: `${RUN}.t3`, title: "Show limits on the API keys page", owner: "Frontend", criterion: "AC-3", status: "not_run", head: null, path: null, commands: null, report: null },
   ] }),
-  active_runs: () => ({ count: 1, runs: [{ run_id: RUN, campaign: SLUG }] }),
+  active_runs: () => ({ count: 1, runs: [{ run_id: RUN, campaign: SLUG, stream: RUN_STREAM, session_id: "s-2140" }] }),
+  // P-01: the run's own terminal is read only; Take over and the keys it then sends answer in the fixture.
+  take_over: (args?: Record<string, unknown>) => ({ stream: args?.stream, take_over: args?.on }),
+  run_input: (args?: Record<string, unknown>) => ({ stream: args?.stream, bytes: String(args?.data ?? "").length }),
+  stop_run: () => ({ run_id: RUN, stopped: true }),
+  act_stop_worker: () => ({ receipt: { action_id: "a_fixture5", state: "done" } }),
+  resume_worker: () => ({ action_id: "a_fixture6", state: "done" }),
+  confirm_stop: () => ({ action_id: "a_fixture7", state: "queued" }),
+  cancel_stop: () => ({ action_id: "a_fixture7", state: "refused" }),
+  act_answer_question: () => ({ receipt: { action_id: "a_fixture8", state: "done" } }),
   crew: () => ({ ...crew, lead_stream: LEAD_STREAM }),
   // Closing finished workers: the Architect has work only its worktree holds; the Docs writer was closed on its own.
   closeout_status: () => ({ workers: [
@@ -318,7 +342,7 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
   worktree_info: (a) => ({ worker: String(a?.worker), worktree: `.claude/worktrees/${String(a?.worker)}`, branch: `vajra/${RUN}/t2`, base: "4e1c9a2" }),
   // A paused feed counts what is new past the last row it shows.
   tail: (args?: Record<string, unknown>) => {
-    const s = args?.stream === LEAD_STREAM ? leadStream : stream;
+    const s = args?.stream === LEAD_STREAM ? leadStream : args?.stream === RUN_STREAM ? runTerminal : stream;
     return { lines: s.filter((l) => l.seq > Number(args?.afterSeq ?? 0)), gap: false, head_seq: s.length, spill_start: null, spill_end: null };
   },
   control_message: () => ({ action_id: `a_fix${Date.now().toString(16)}`, state: "queued" }),

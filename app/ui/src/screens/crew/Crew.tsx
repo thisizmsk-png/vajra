@@ -23,6 +23,7 @@ import { parseWhen } from "../when";
 import { chatItems, lastLine } from "./chat";
 import { LiveFeed } from "./LiveFeed";
 import { RunLeadMessages } from "./RunLeadMessages";
+import { RunTerminal, StopRunButton } from "./RunControls";
 import { DirectorGeneral, SubAgentList } from "../orch/DirectorGeneral";
 import type { SubAgent } from "../orch/DirectorGeneral";
 
@@ -349,8 +350,10 @@ export function Crew() {
         <div className="v-crew__panehead">
           <Text as="h2" variant="headline-md">{titleOf(n)}</Text>
           <StatusDot status={s.shape} label={s.label} />
+          {target && <StopRunButton runId={target.runId} />}
         </div>
         {f.stalled !== undefined && target && <StallNote since={f.stalled} live={f.live} slug={target.slug} />}
+        <RunTerminal runId={target?.runId} focusIt={!!target && focus === `run:${target.runId}`} />
         <div className="v-crew__lead-note">
           <Text variant="body-sm" muted>{S.crew.runLeadIs}</Text>
           <Button size="sm" onClick={() => setSelected(DG_NODE)}>{S.crew.askDg}</Button>

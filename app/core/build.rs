@@ -57,6 +57,7 @@ const COMMANDS: &[&str] = &[
     "ledger",
     "kb_search",
     "take_over",
+    "run_input",
     "active_runs",
     "run_failures",
     "stop_run",

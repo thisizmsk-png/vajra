@@ -178,7 +178,11 @@ export type LeadStatus = {
 export type NewConversation = { project_id: string; generation: number; stream: string };
 /** ADR-14 (read-only, B1): a task waiting on the human. `body` and `context` are untrusted text, shown as plain text. */
 export type InboxItem = {
-  id: string; kind: "task" | "plan" | "question" | "run_proposal"; campaign?: string;
+  id: string; kind: "task" | "plan" | "question" | "run_proposal" | "prompt" | "stop_request"; campaign?: string;
+  /** `prompt` (P-01): a run stopped at a Claude Code prompt. `stream` is its terminal; `prompt` says which kind. No terminal text. */
+  run_id?: string; stream?: string; prompt?: "permission" | "folder_trust";
+  /** `stop_request` (P-03): a Director-General stop that waits on you. `action_id` goes to `confirm_stop` or `cancel_stop`. */
+  action_id?: string; worker?: string; worker_name?: string; task?: string;
   origin: "app" | "terminal"; status?: string; created: string; age_s: number;
   title: string; body: string; context?: string[]; actions: string[];
   /** B2: plan/question items come from the workflow's own result file, which is unsigned. Show this label with them. */
@@ -427,6 +431,8 @@ export const api = {
   ledger: () => call<{ records: Json[] }>("ledger"),
   kbSearch: (query: string, k: number, repo: string) => call<{ hits: unknown; code: number | null }>("kb_search", { query, k, repo }),
   takeOver: (stream: string, on: boolean) => call<Json>("take_over", { stream, on }),
+  /** Keys the human typed into a run's terminal (P-01). The core refuses them unless Take over is on for that stream. */
+  runInput: (stream: string, data: string) => call<Json>("run_input", { stream, data }),
   /** The session and directory of each campaign this app started (absent: started elsewhere). */
   resumeTargets: () => call<{ targets: Record<string, ResumeTarget> }>("resume_targets"),
   activeRuns: () => call<ActiveRuns>("active_runs"),

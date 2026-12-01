@@ -486,13 +486,16 @@ fn an_answer_with_no_worker_or_no_waiting_item_is_a_rejected_receipt() {
     assert!(queued_messages(&app).is_empty());
 }
 
-// A run-level question has no worker to message: it is refused with a clear code (answered in the conversation).
+// A run-level question has no worker to message: it is refused with a clear code and says how to answer it instead
+// (P-04: the Director-General cannot type into a run, so it never sends the person there).
 #[test]
 fn a_run_level_question_is_not_answerable_from_here() {
     let t = Tmp::new();
     let app = t.app();
     let r = app.act_answer_question(&env("ans-0005-eeee", None), "question:20261106-0911", "x");
     assert_eq!(r["receipt"]["reason"], "not_answerable");
+    let said = r.to_string();
+    assert!(said.contains("Take over") && !said.contains("Director-General"), "{said}");
 }
 
 // The answer is bounded and plain: empty and oversize text are invalid and nothing is queued.

@@ -772,6 +772,12 @@ fn take_over(app: State<'_, App>, stream: String, on: bool) -> Res {
     app.take_over(&stream, on)
 }
 
+/// Keys the human typed into a run's terminal; refused unless they turned Take over on for it (P-01).
+#[tauri::command(async)]
+fn run_input(app: State<'_, App>, stream: String, data: String) -> Res {
+    app.run_input(&stream, &data)
+}
+
 /// By run (`runId`) or, with no run, by project (`projectId`, M6): exactly one of them.
 #[tauri::command(async)]
 fn ask_lead(app: State<'_, App>, run_id: Option<String>, project_id: Option<String>, text: String) -> Res {
@@ -1045,6 +1051,7 @@ fn main() {
             ledger,
             kb_search,
             take_over,
+            run_input,
             active_runs,
             run_failures,
             stop_run,

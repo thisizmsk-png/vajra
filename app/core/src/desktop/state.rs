@@ -307,7 +307,8 @@ impl App {
 
     /// Answer a waiting task (a question or a block) from the inbox: the text goes to that task's worker as a control
     /// message, like `control_message`. Never a shell: the control service queues it for the worker to read. A run-level
-    /// question (`question:<run>`) has no worker and is answered in the Director-General conversation.
+    /// question (`question:<run>`) has no worker: the Director-General cannot type into a run (P-04), so the human
+    /// answers it in the run's own terminal through Take over, or by starting a new run that carries the answer.
     pub fn act_answer_question(&self, env: &Envelope, id: &str, text: &str) -> Value {
         let target = self.answer_target(id);
         let cur = target.as_ref().ok().and_then(|w| lock(&self.control).worker_generation(w));
@@ -323,7 +324,7 @@ impl App {
     /// The worker argument for an inbox item the human may answer, or why not.
     fn answer_target(&self, id: &str) -> Result<String, Value> {
         if id.starts_with("question:") {
-            return Err(super::fail("not_answerable", "this question belongs to the whole run; answer it in the Director-General conversation"));
+            return Err(super::fail("not_answerable", "this question belongs to the whole run: answer it in the run's terminal with Take over, or start a new run that includes your answer"));
         }
         let inbox = self.inbox_all()?;
         let item = inbox.iter().find(|i| i["id"] == id && i["kind"] == "task").ok_or_else(|| super::fail("not_found", "that item is no longer waiting"))?;

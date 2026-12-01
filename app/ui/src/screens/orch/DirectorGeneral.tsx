@@ -15,6 +15,8 @@ import type { StatusKey } from "../../../strings";
 import { errorText } from "../../ipc";
 import type { InboxItem, LeadStatus, Relay } from "../../ipc";
 import { useCurrentProject } from "../../projects/current";
+import { useProjects } from "../../projects/store";
+import { StopRunButton } from "../crew/RunControls";
 import { useCommands } from "../../palette";
 import { toHash } from "../../router";
 import { Empty, LoadingRows, Problem } from "../states";
@@ -47,6 +49,7 @@ export type Embedded = { title: string; status?: ReactNode; agents: SubAgents; b
 
 export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
   const ctx = useCurrentProject();
+  const P = useProjects();
   const { project, dgRun } = ctx;
   const proposals = embedded ? [] : ctx.proposals ?? [];
   // Who the view talks to (M6): a registered project by its core id, whether or not it has a run; else a run of the folder.
@@ -272,6 +275,9 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
   const stateLine = !st ? "" : !available ? (st.read_only_reason ?? S.dg.state.unavailable) : busy ? sentence(st.reason && st.busy ? st.reason : S.dg.thinking) : sentence(st.reason ?? "");
 
   const agents = embedded?.agents;
+  // The live runs this header can stop: the embedded run, else every live run of this project (or of this folder's run).
+  const stoppable = embedded?.runId ? [embedded.runId]
+    : Object.entries(P.liveRunInfo ?? {}).filter(([id, r]) => (project ? P.byCampaign[r.campaign] === project.id : id === runOnly)).map(([id]) => id);
   return (
     <section className={embedded ? "v-crew__pane v-dgv v-dgv--embedded" : "v-screen v-dgv"} aria-label={embedded ? embedded.title : S.dg.title(name)}>
       <header className="v-dgv__head">
@@ -283,6 +289,8 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
         <div className="v-dgv__acts">
           {generation !== null && <span className="v-dgv__gen" title={S.dg.generationHint}>{S.dg.generation(generation)}</span>}
           <Button size="sm" variant="ghost" disabled={busy || !available} onClick={() => void fresh()}>{S.dg.newConversation}</Button>
+          {/* P-03: only the human stops a run, from here; the Director-General itself never can. */}
+          {stoppable.map((r) => <StopRunButton key={r} runId={r} />)}
           {!embedded && <a className="v-dgv__link" href={launch}>{S.dg.startYourself}</a>}
         </div>
       </header>

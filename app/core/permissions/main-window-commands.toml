@@ -58,6 +58,7 @@ permissions = [
   "allow-ledger",
   "allow-kb-search",
   "allow-take-over",
+  "allow-run-input",
   "allow-active-runs",
   "allow-run-failures",
   "allow-stop-run",

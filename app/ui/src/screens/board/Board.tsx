@@ -5,10 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Badge, Button, StatusDot } from "../../../components/ui/base";
 import { S } from "../../../strings";
-import { api } from "../../ipc";
+import { api, errorText, newActionId } from "../../ipc";
 import { onChangedPaced } from "../../projects/poll";
 import type { RunOverview } from "../../ipc";
-import { boardCards } from "../../projects/adapter";
+import { UNSORTED_ID, boardCards } from "../../projects/adapter";
 import type { BoardCard, Lane } from "../../projects/contract";
 import { useCurrentProject } from "../../projects/current";
 import { useProjectState } from "../../projects/state";
@@ -21,6 +21,53 @@ import { workerLine } from "../../workerProvider";
 
 const LANES: Lane[] = ["backlog", "running", "review", "done"];
 const EVENT_MIN_GAP_MS = 500;
+
+/**
+ * P-04: a reply to a task's question, where the card shows it. Closed until Reply is pressed; the text goes to the task's
+ * worker through the core's receipt (`act_answer_question`), never a shell. Escape closes it.
+ */
+function CardReply({ id, title, projectId, onSent }: { id: string; title: string; projectId: string | null; onSent: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const field = `reply-${id}`;
+  const send = () => {
+    const t = text.trim();
+    if (busy || !t) return;
+    setBusy(true);
+    setNote("");
+    const envelope = { action_id: newActionId(), project_id: projectId ?? UNSORTED_ID, expect_generation: null };
+    void api.actAnswerQuestion(envelope, id, t).then(
+      (r) => {
+        const ok = r.receipt?.state === "done" || r.receipt?.state === "accepted";
+        setNote(ok ? S.inbox.replySent : S.inbox.replyNotSent(r.receipt?.detail ?? r.receipt?.reason ?? r.receipt?.state ?? ""));
+        if (ok) { setText(""); setOpen(false); onSent(); }
+      },
+      (e) => setNote(S.inbox.replyNotSent(errorText(e))),
+    ).finally(() => setBusy(false));
+  };
+  return (
+    <div className="v-card__reply">
+      {!open
+        ? <Button size="sm" variant="ghost" aria-label={S.inbox.replyLabel(title)} onClick={() => setOpen(true)}>{S.board.reply}</Button>
+        : (
+          <form onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } }}>
+            <label className="v-sr" htmlFor={field}>{S.inbox.replyLabel(title)}</label>
+            {/* Opened by the human's Reply click, so the field takes the keyboard at once. */}
+            {/* eslint-disable-next-line jsx-a11y/no-autofocus */}
+            <textarea id={field} className="v-input" rows={2} maxLength={4000} autoFocus value={text} onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } }} />
+            <span className="v-card__replyacts">
+              <Button type="submit" size="sm" busy={busy} disabled={!text.trim()}>{S.inbox.replySend}</Button>
+              <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>{S.cancel}</Button>
+            </span>
+          </form>
+        )}
+      {note && <p role="status" className="v-card__replynote">{note}</p>}
+    </div>
+  );
+}
 
 export function Board() {
   const { focus, project } = useCurrentProject();
@@ -161,6 +208,7 @@ export function Board() {
                           </span>
                           {c.provider && <span className="v-card__prov" title={workerLine(c.provider)}><ProviderLine p={c.provider} compact /></span>}
                         </button>
+                        {c.answerId && <CardReply id={c.answerId} title={c.title} projectId={project?.id ?? null} onSent={P.reload} />}
                       </li>
                     ))}
                   </ul>
