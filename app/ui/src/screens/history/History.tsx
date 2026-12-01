@@ -10,6 +10,7 @@ import { useCampaignIntegrity } from "../campaignIntegrity";
 import { FolderField } from "../FolderField";
 import type { Campaign, Report } from "../../ipc";
 import { useSavedFolder } from "../../projects/current";
+import { useProjects } from "../../projects/store";
 import { useRoute } from "../../router";
 import { ago } from "../when";
 
@@ -43,14 +44,19 @@ const REPORT_MESSAGE: Record<string, string> = {
 };
 
 const text = (a?: string, b?: string) => (a ?? "").localeCompare(b ?? "");
-const COLUMNS = (open: (c: Campaign) => void, report: (c: Campaign) => void, verify: (c: Campaign) => void): Column<Campaign>[] => [
+const COLUMNS = (open: (c: Campaign) => void, report: (c: Campaign) => void, verify: (c: Campaign) => void, runOf: (c: Campaign) => string | undefined = () => undefined): Column<Campaign>[] => [
   // The goal leads; the slug under it opens the run and names the button (the slug is what the terminal shows).
-  { key: "slug", header: S.history.colSlug, sort: (a, b) => text(a.slug, b.slug), cell: (c) => (
-    <div className="v-history__camp">
-      {c.error ? <Badge status="danger">{S.history.unreadable}: {c.error}</Badge> : <span className="v-history__goal" title={c.goal}>{c.goal ?? ""}</span>}
-      <button type="button" className="v-history__slug" title={c.slug} onClick={() => open(c)}>{c.slug}</button>
-    </div>
-  ) },
+  // ADR-15 D5a: a project runs many runs at once; a campaign whose name does not already carry its run id names it.
+  { key: "slug", header: S.history.colSlug, sort: (a, b) => text(a.slug, b.slug), cell: (c) => {
+    const id = runOf(c);
+    return (
+      <div className="v-history__camp">
+        {c.error ? <Badge status="danger">{S.history.unreadable}: {c.error}</Badge> : <span className="v-history__goal" title={c.goal}>{c.goal ?? ""}</span>}
+        <button type="button" className="v-history__slug" title={c.slug} onClick={() => open(c)}>{c.slug}</button>
+        {id && !c.slug.includes(id) && <span className="v-history__runid">{S.history.runId(id)}</span>}
+      </div>
+    );
+  } },
   { key: "status", header: S.history.colStatus, sort: (a, b) => text(a.status, b.status), cell: (c) => (c.status ? <StatusDot status={runStatusKey(c.status)} label={S.history.state[c.status] ?? c.status} /> : null) },
   { key: "passing", header: S.history.colPassing, sort: (a, b) => (a.passing ?? 0) / (a.total || 1) - (b.passing ?? 0) / (b.total || 1), cell: (c) => (c.total != null ? (
     <span className="v-history__pass">
@@ -76,6 +82,7 @@ const COLUMNS = (open: (c: Campaign) => void, report: (c: Campaign) => void, ver
 
 export function History() {
   const [, go] = useRoute();
+  const { runIds } = useProjects();
   const [loaded, setCamps] = useState<Campaign[] | null>(null);
   const camps = useCampaignIntegrity(loaded); // the list as loaded, with each "checking" badge filled in as its call returns
   const [loadErr, setLoadErr] = useState("");
@@ -152,7 +159,7 @@ export function History() {
               </div>
             )}
             {camps && camps.length > 0 && (
-              <Table caption={S.history.campaigns} columns={COLUMNS((c) => go("run", { slug: c.slug }), (c) => void showReport(c), (c) => void verifyNow(c))} rows={camps} rowKey={(c) => c.slug} />
+              <Table caption={S.history.campaigns} columns={COLUMNS((c) => go("run", { slug: c.slug }), (c) => void showReport(c), (c) => void verifyNow(c), (c) => runIds[c.slug])} rows={camps} rowKey={(c) => c.slug} />
             )}
           </section>
           <section aria-labelledby="v-history-search" className="v-panel v-history__search">

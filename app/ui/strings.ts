@@ -445,6 +445,8 @@ export const S = {
   },
   inbox: {
     title: "Inbox",
+    /** Which run an item came from: a project runs many at once (ADR-15 D5a). The campaign stands in until its run id is known. */
+    fromRun: (id: string) => `Run ${id}`,
     rule: {
       title: "Ping rule",
       summary: (perHour: number, batch: number, on: PingGroupKey[]) => {
@@ -521,6 +523,9 @@ export const S = {
     startRun: "Start a run",
     failed: "Could not read this board.",
     readOnly: "Read-only: cards move when the work and its checks do",
+    /** A project runs many runs at once (ADR-15 D5a): which run's cards the board shows. */
+    runOption: (id: string, live: boolean) => (live ? `Run ${id}, running` : `Run ${id}`),
+    runPick: "Run shown on the board",
     of: (lane: string, n: number) => `${lane}, ${n === 1 ? "1 card" : `${n} cards`}`,
   },
   projects: {
@@ -640,9 +645,9 @@ export const S = {
     campaignsEmpty: "No runs yet. Start a run and it appears here.",
     liveRuns: "Running now",
     liveRun: (id: string) => `Run ${id}`,
-    liveRunNote: "Still running. A project runs one at a time, so stop it to start another.",
-    heldBy: (id: string) => `Run ${id} is still going in this project. Stop it to start a new one.`,
     stop: "Stop run",
+    /** The accessible name of one live run's Stop: the visible word first, then which run (several can be live). */
+    stopNamed: (id: string) => `Stop run ${id}`,
     stopping: "Stopping",
     stopFailed: "Could not stop the run.",
     campaignsFailed: "Could not read the runs.",
@@ -665,6 +670,9 @@ export const S = {
   },
   crew: {
     title: "Workers",
+    /** The picker of this project's live runs (ADR-15 D5a: many run at once). */
+    runPick: "Live run shown",
+    runOption: (id: string) => `Run ${id}`,
     treeLabel: "Workers",
     barLabel: "Actions for the selection",
     details: "Details",
@@ -984,6 +992,8 @@ export const S = {
     emptyHint: "Every run you start, here or from the terminal, is listed here with its report.",
     failed: "Could not read the runs.",
     colSlug: "Run", colGoal: "Goal", colStatus: "Status", colPassing: "Passing", colUpdated: "Updated",
+    /** The run id under a campaign whose name does not carry it (a resumed or named campaign; ADR-15 D5a). */
+    runId: (id: string) => `Run ${id}`,
     unreadable: "Unreadable",
     colIntegrity: "Integrity", colActions: "Actions",
     integrityOk: "Verified", integrityFailed: "Integrity check failed", integrityUnknown: "Not checked", integrityChecking: "Checking",

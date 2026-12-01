@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setTransport } from "../src/ipc";
 import { Crew } from "../src/screens/crew/Crew";
+import { CurrentProject } from "../src/projects/current";
+import { ProjectsProvider } from "../src/projects/store";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
 import { Live, liveRun } from "./liveRun";
@@ -206,6 +208,40 @@ describe("Crew tree (S2a, US-2.1)", () => {
     await act(async () => { release(node("lead", "lead", "Lead", "in_progress", [node("t1", "task", "Backend", "in_progress")])); await Promise.resolve(); });
     expect(screen.queryByText("Backend")).toBeNull();
     expect(screen.getByText("Reviewer")).toBeTruthy();
+  });
+});
+
+// ADR-15 D5a (owner, 1 Dec 2026): a project runs many runs at once; Workers says which run it shows and moves between them.
+describe("Crew with several live runs in one project", () => {
+  const cur = { project: { schema: "vajra.project/1", id: "p_1", name: "api", root: "/src/api", created: null, archived: null, rev: 0 }, campaigns: [{ slug: "c1" }, { slug: "c2" }, { slug: "c3" }], focus: "c1", runId: "20261201-0900" };
+  const replies = {
+    crew: tree(),
+    list_campaigns: { campaigns: [] },
+    resume_targets: { targets: {
+      c1: { session_id: "s1", cwd: "/src/api", run_id: "20261201-0900" },
+      c2: { session_id: "s2", cwd: "/src/api", run_id: "20261201-0901" },
+      c3: { session_id: "s3", cwd: "/src/api", run_id: "20261201-0902" },
+    } },
+    // c3 has finished: only the live runs are offered.
+    active_runs: { count: 2, runs: [{ run_id: "20261201-0900", campaign: "c1" }, { run_id: "20261201-0901", campaign: "c2" }] },
+  };
+  it("names the live runs in a picker and opens the one chosen", async () => {
+    window.location.hash = "#/crew?slug=c1&id=20261201-0900";
+    const f = open(replies);
+    render(<ProjectsProvider><CurrentProject.Provider value={cur}><Crew /></CurrentProject.Provider></ProjectsProvider>);
+    const pick = (await screen.findByRole("combobox", { name: S.crew.runPick })) as HTMLSelectElement;
+    expect(within(pick).getAllByRole("option").map((o) => o.textContent)).toEqual([S.crew.runOption("20261201-0900"), S.crew.runOption("20261201-0901")]);
+    expect(pick.value).toBe("c1");
+    fireEvent.change(pick, { target: { value: "c2" } });
+    await waitFor(() => expect(f.calls.some((c) => c.cmd === "crew" && c.args?.slug === "c2" && c.args?.runId === "20261201-0901")).toBe(true));
+  });
+  it("with one live run shows its id, no picker", async () => {
+    window.location.hash = "#/crew?slug=c1&id=20261201-0900";
+    open({ ...replies, active_runs: { count: 1, runs: [{ run_id: "20261201-0900", campaign: "c1" }] } });
+    render(<ProjectsProvider><CurrentProject.Provider value={cur}><Crew /></CurrentProject.Provider></ProjectsProvider>);
+    await screen.findByRole("tree");
+    expect(screen.getByText("20261201-0900")).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: S.crew.runPick })).toBeNull();
   });
 });
 

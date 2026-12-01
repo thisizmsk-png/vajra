@@ -151,6 +151,8 @@ export function Inbox() {
         <div className="v-ibx__top">
           <Badge status={kind === "failed" ? "danger" : "warning"}>{S.inbox.kinds[kind]}</Badge>
           <h3 className="v-ibx__t">{i.title}</h3>
+          {/* ADR-15 D5a: a project runs many runs at once, so each item names the run it came from. */}
+          <span className="v-ibx__run">{S.inbox.fromRun(P.runIds[i.campaign] ?? i.campaign)}</span>
         </div>
         {i.kind === "plan" && (
           <div className="v-ibx__plan">

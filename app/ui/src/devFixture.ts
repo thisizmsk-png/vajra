@@ -356,7 +356,7 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
   diff: () => ({ code: 0, diff, truncated: false, timed_out: false, untracked: ["test/rateLimit.redis.test.ts"] }),
 };
 
-/** `mode`: "" is a busy day; "empty" is a first run (no campaigns, no run); "blocked" is a first run whose checks stop a start; "down" is a core that does not answer. */
+/** `mode`: "" is a busy day; "empty" is a first run (no campaigns, no run); "blocked" is a first run whose checks stop a start; "down" is a core that does not answer; "parallel" is three live runs in one project (ADR-15 D5a). */
 export function installFixture(mode = "") {
   const empty: typeof replies = { list_campaigns: () => ({ campaigns: [] }), resume_targets: () => ({ targets: {} }), active_runs: () => ({ count: 0, runs: [] }), inbox: () => ({ count: 0, items: [] }) };
   const blocked: typeof replies = { ...empty, preflight: () => ({ rows: [
@@ -364,6 +364,22 @@ export function installFixture(mode = "") {
     { name: "Vajra engine", ok: false, detail: "not installed", fix: "bash scripts/install.sh" },
   ], start_enabled: false }) };
   const stalled: typeof replies = { crew: () => stalledCrew, active_runs: () => ({ count: 0, runs: [] }) };
+  // ADR-15 D5a: three runs live at once in harbor-api, for screenshots of the Runs list and the run pickers.
+  const PAR = ["20261201-0901", "20261201-0902"];
+  const parallel: typeof replies = {
+    list_campaigns: () => ({ campaigns: [
+      { slug: `deliver-${PAR[0]}`, goal: "Cache the pricing lookups", status: "active", passing: 1, total: 4, updated: "2026-12-01 09:20", integrity: "unknown" },
+      { slug: `deliver-${PAR[1]}`, goal: "Add retries to the webhook sender", status: "active", passing: 0, total: 3, updated: "2026-12-01 09:22", integrity: "unknown" },
+      ...(replies.list_campaigns() as { campaigns: unknown[] }).campaigns,
+    ] }),
+    resume_targets: () => ({ targets: {
+      ...(replies.resume_targets() as { targets: Record<string, unknown> }).targets,
+      [`deliver-${PAR[0]}`]: { session_id: "s-0901", run_id: PAR[0], cwd: "~/code/harbor-api" },
+      [`deliver-${PAR[1]}`]: { session_id: "s-0902", run_id: PAR[1], cwd: "~/code/harbor-api" },
+    } }),
+    // Each live run carries its pinned project, as the core sends it: harbor-api's folder-derived id in this fixture.
+    active_runs: () => ({ count: 3, runs: [RUN, ...PAR].map((id) => ({ run_id: id, campaign: id === RUN ? SLUG : `deliver-${id}`, project: "p_6fd1feaf" })) }),
+  };
   const welcome = mode.startsWith("welcome-") ? welcomeFixture(mode.slice("welcome-".length)) : null;
   let revision = 0;
   let global = mode === "pings" ? { ...DEFAULT_PREFERENCES, ping: { ...DEFAULT_PING, batch_minutes: 0, questions: false } } : { ...DEFAULT_PREFERENCES };
@@ -417,7 +433,7 @@ export function installFixture(mode = "") {
       if (cmd === "folder_is_git") return { git: true };
       if (cmd === "provider_agents") return agents;
       if (cmd === "provider_agents_save") { agents = { schema: AGENTS.schema, ...(args?.agents as object) }; return agents; }
-      const r = (mode === "empty" || welcome ? empty[cmd] : mode === "blocked" ? blocked[cmd] : mode === "stalled" ? stalled[cmd] : undefined) ?? replies[cmd] ?? setupReplies[cmd];
+      const r = (mode === "empty" || welcome ? empty[cmd] : mode === "blocked" ? blocked[cmd] : mode === "stalled" ? stalled[cmd] : mode === "parallel" ? parallel[cmd] : undefined) ?? replies[cmd] ?? setupReplies[cmd];
       if (!r) throw { error: "not_in_fixture", detail: cmd };
       return r(args);
     },
