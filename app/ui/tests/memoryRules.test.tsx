@@ -37,11 +37,15 @@ function rule(id: string, over: Partial<MemoryRule> = {}): MemoryRule {
 
 const list = (rules: MemoryRule[], over: Partial<MemoryRules> = {}): MemoryRules => ({ rules, total: rules.length, store: HERE, problems: [], ...over });
 
-async function open(data: MemoryRules, stale: (ids: string[]) => Record<string, boolean> = () => ({})) {
+type StaleReply = Record<string, boolean> | Promise<Record<string, boolean>> | Error;
+async function open(data: MemoryRules, stale: (ids: string[]) => StaleReply = () => ({})) {
   const ipc = fakeIpc({
-    memory_inbox: { items: [], total: 0, problems: [] },
+    memory_inbox: { items: [], total: 0, counts: { ours: 0, others: 0 }, problems: [] },
     memory_rules: data,
-    memory_rules_stale: (a?: Record<string, unknown>) => ({ stale: stale(a!.ids as string[]) }),
+    memory_rules_stale: (a?: Record<string, unknown>) => {
+      const r = stale(a!.ids as string[]);
+      return r instanceof Error ? r : Promise.resolve(r).then((s) => ({ stale: s }));
+    },
   });
   setTransport(ipc.transport);
   render(<CurrentProject.Provider value={{ project, campaigns: [], focus: null, runId: null }}><Memory /></CurrentProject.Provider>);
@@ -152,6 +156,40 @@ describe("Rules", () => {
     expect(within(row).getByText(R.staleWhy)).toBeTruthy();
   });
 
+  // PR 322 review: Show more while the first stale answer is still on its way must not drop that answer.
+  it("keeps the first page's stale flags when Show more is clicked before they arrive", async () => {
+    const many = Array.from({ length: PAGE + 3 }, (_, i) => rule(`kb-${i.toString(16).padStart(6, "0")}`));
+    let release: () => void = () => undefined;
+    const first = new Promise<void>((r) => { release = r; });
+    let n = 0;
+    const ipc = await open(list(many), (ids) => {
+      const flags = Object.fromEntries(ids.map((i) => [i, i === "kb-000002"]));
+      return n++ === 0 ? first.then(() => flags) : flags;
+    });
+    const asks = () => ipc.calls.filter((c) => c.cmd === "memory_rules_stale");
+    await waitFor(() => expect(asks()).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: R.more(3) }));
+    await waitFor(() => expect(asks()).toHaveLength(2));
+    await act(async () => { release(); await first; });
+    const row = screen.getByText("rule kb-000002").closest("li")!;
+    await waitFor(() => expect(within(row).getByText(R.stale)).toBeTruthy());
+    expect(asks()).toHaveLength(2);
+  });
+
+  // bhishma L3 on #322: a stale check that could not run is shown as not checked, never as fresh.
+  it("shows a rule whose stale check failed as not checked", async () => {
+    await open(list([rule("kb-000001"), rule("kb-000002")]), () => ({ "kb-000001": false }));
+    const missing = (await screen.findByText("rule kb-000002")).closest("li")!;
+    await waitFor(() => expect(within(missing).getByText(R.unchecked)).toBeTruthy());
+    expect(within(missing).getByText(R.uncheckedWhy)).toBeTruthy();
+    expect(within(screen.getByText("rule kb-000001").closest("li")!).queryByText(R.unchecked)).toBeNull();
+    cleanup();
+    await open(list([rule("kb-000001")]), () => new Error("boom"));
+    const row = (await screen.findByText("rule kb-000001")).closest("li")!;
+    await waitFor(() => expect(within(row).getByText(R.unchecked)).toBeTruthy());
+    expect(within(row).queryByText(R.stale)).toBeNull();
+  });
+
   it("keyboard: the tabs move with arrow keys", async () => {
     await open(list([rule("kb-000001")]));
     const tab = screen.getByRole("tab", { name: M.rulesTab });
@@ -164,7 +202,7 @@ describe("Rules", () => {
     await open(list([]));
     expect(await screen.findByText(R.empty)).toBeTruthy();
     cleanup();
-    const ipc = fakeIpc({ memory_inbox: { items: [], total: 0, problems: [] }, memory_rules: new Error("boom") });
+    const ipc = fakeIpc({ memory_inbox: { items: [], total: 0, counts: { ours: 0, others: 0 }, problems: [] }, memory_rules: new Error("boom") });
     setTransport(ipc.transport);
     render(<CurrentProject.Provider value={{ project, campaigns: [], focus: null, runId: null }}><Memory /></CurrentProject.Provider>);
     fireEvent.click(await screen.findByRole("tab", { name: M.rulesTab }));

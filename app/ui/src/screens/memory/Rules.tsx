@@ -25,6 +25,7 @@ export const PAGE = 50;
 
 type Load = { state: "busy" } | { state: "ok"; data: MemoryRules } | { state: "error"; text: string };
 type Act = { rule: MemoryRule; action: "retire" | "supersede" };
+type Flag = boolean | "unknown";
 
 /** Groups by scope (AC-7.2.1): this project's ledger first, then global; within each, rules sharing the same paths. */
 export function groupRules(rules: MemoryRule[], here: string | null) {
@@ -48,11 +49,16 @@ export function Rules({ root }: { root: string }) {
   const [load, setLoad] = useState<Load>({ state: "busy" });
   const [shown, setShown] = useState(PAGE);
   const [act, setAct] = useState<Act | null>(null);
-  // Stale flags, kept until the next refresh (AC-7.2.3).
-  const [stale, setStale] = useState<Record<string, boolean>>({});
+  // Stale flags, kept until the next refresh (AC-7.2.3). "unknown" is a check that could not run (bhishma L3 on PR 322):
+  // never shown as fresh.
+  const [stale, setStale] = useState<Record<string, Flag>>({});
   const asked = useRef(new Set<string>());
+  // Which load an answer belongs to. An answer is kept while its load is current, so Show more (a new effect run) never
+  // drops one still in flight (PR 322 review); a refresh starts a new load and drops the old answers.
+  const gen = useRef(0);
 
   const apply = useCallback((data: MemoryRules) => {
+    gen.current += 1;
     asked.current = new Set();
     setStale({});
     setLoad({ state: "ok", data });
@@ -75,9 +81,13 @@ export function Rules({ root }: { root: string }) {
     const ids = visible.filter((r) => r.store === data.store && r.type === "rule" && r.paths.length > 0 && !asked.current.has(r.id)).map((r) => r.id).slice(0, PAGE);
     if (ids.length === 0) return;
     for (const id of ids) asked.current.add(id);
-    let live = true;
-    api.memoryRulesStale(root, ids).then((r) => live && setStale((s) => ({ ...s, ...r.stale })), () => undefined);
-    return () => { live = false; };
+    const mine = gen.current;
+    // The core leaves out an id whose `show` failed; a failed call fails them all. Either way: "unknown".
+    const answer = (got: Record<string, boolean>) => {
+      if (gen.current !== mine) return;
+      setStale((s) => ({ ...s, ...Object.fromEntries(ids.map((id) => [id, id in got ? got[id] : "unknown"])) }));
+    };
+    api.memoryRulesStale(root, ids).then((r) => answer(r.stale), () => answer({}));
   }, [visible, data, root]);
 
   const groups = useMemo(() => groupRules(visible, data?.store ?? null), [visible, data]);
@@ -116,13 +126,14 @@ export function Rules({ root }: { root: string }) {
   );
 }
 
-function RuleRow({ rule, stale, onAct }: { rule: MemoryRule; stale: boolean | undefined; onAct: (a: "retire" | "supersede") => void }) {
+function RuleRow({ rule, stale, onAct }: { rule: MemoryRule; stale: Flag | undefined; onAct: (a: "retire" | "supersede") => void }) {
   return (
     <li className="v-memory__rule">
       <div className="v-memory__rhead">
         <Badge>{M.types[rule.type]}</Badge>
         <span className="v-memory__rtitle">{plain(rule.title)}</span>
-        {stale && <Badge status="warning"><span title={R.staleWhy}>{R.stale}</span></Badge>}
+        {stale === true && <Badge status="warning"><span title={R.staleWhy}>{R.stale}</span></Badge>}
+        {stale === "unknown" && <Badge><span title={R.uncheckedWhy}>{R.unchecked}</span></Badge>}
       </div>
       {rule.body && <p className="v-memory__text v-memory__rbody">{plain(rule.body)}</p>}
       <p className="v-memory__meta">
@@ -132,7 +143,8 @@ function RuleRow({ rule, stale, onAct }: { rule: MemoryRule; stale: boolean | un
         {rule.edited_by_you && <>{" · "}{R.edited}</>}
         {" · "}{rule.id}
       </p>
-      {stale && <p className="v-memory__meta">{R.staleWhy}</p>}
+      {stale === true && <p className="v-memory__meta">{R.staleWhy}</p>}
+      {stale === "unknown" && <p className="v-memory__meta">{R.uncheckedWhy}</p>}
       <div className="v-memory__racts">
         <Button size="sm" variant="ghost" onClick={() => onAct("retire")} aria-label={`${R.retire} ${rule.id}`}>{R.retire}</Button>
         <Button size="sm" variant="ghost" onClick={() => onAct("supersede")} aria-label={`${R.supersede} ${rule.id}`}>{R.supersede}</Button>

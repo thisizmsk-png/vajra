@@ -17,6 +17,7 @@
 .v-memory__racts { display: flex; gap: var(--space-xs); }
 .v-memory__field { display: grid; gap: var(--space-xs); font: 400 12px/16px var(--font-ui); color: var(--c-text-secondary); }
 .v-memory__warn { margin: var(--space-sm) var(--space-lg) 0; color: var(--c-text-secondary); font: 400 12px/16px var(--font-ui); }
+.v-memory__view { padding: var(--space-sm) var(--space-lg) 0; }
 .v-memory__split { display: grid; grid-template-columns: minmax(240px, 2fr) minmax(0, 3fr); gap: var(--space-md); padding: var(--space-md) var(--space-lg); align-items: start; min-height: 0; }
 /* 960 px window: the sidebar leaves about 720 px, so the list stacks above the detail below that. */
 @media (max-width: 1080px) { .v-memory__split { grid-template-columns: minmax(0, 1fr); } }

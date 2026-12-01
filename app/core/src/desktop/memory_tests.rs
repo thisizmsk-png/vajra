@@ -82,7 +82,8 @@ const ATMAN: &str = "route-0123456789ab  route 'deploy' -> vajra-deploy (precisi
 #[test]
 fn inbox_lists_kb_and_atman_proposals_with_their_fields() {
     let t = Tmp::new();
-    t.kb(&pending(&[rec("kb-000001", STORE, "2026-12-01T09:00:00Z", json!({}))]), &pending(&[]), 0);
+    let mine = rec("kb-000001", STORE, "2026-12-01T09:00:00Z", json!({}));
+    t.kb(&pending(std::slice::from_ref(&mine)), &pending(&[mine]), 0);
     t.atman(ATMAN, 0);
     let r = t.app().memory_inbox(&t.repo()).unwrap();
     let items = r["items"].as_array().unwrap();
@@ -237,12 +238,76 @@ fn only_this_folders_records_are_marked_own_store() {
     t.kb(&pending(&[mine.clone(), other, global]), &pending(&[mine]), 0);
     let r = t.app().memory_inbox(&t.repo()).unwrap();
     let own: Vec<(&str, bool)> = r["items"].as_array().unwrap().iter().map(|i| (i["id"].as_str().unwrap(), i["own_store"].as_bool().unwrap())).collect();
-    assert_eq!(own, [("kb-000001", true), ("kb-000002", false), ("kb-000003", false)]);
-    assert_eq!(r["items"][1]["commands"]["forget"], Value::Null, "another project's record can't be forgotten from here");
+    // Other projects' records come after this project's and global (PR 320 review).
+    assert_eq!(own, [("kb-000001", true), ("kb-000003", false), ("kb-000002", false)]);
+    assert_eq!(r["items"][2]["commands"]["forget"], Value::Null, "another project's record can't be forgotten from here");
     // This folder has no pending records of its own: nothing is this project's.
     let t2 = Tmp::new();
     t2.kb(&pending(&[rec("kb-000002", "aaaaaaaaaaaaaaaa", "2", json!({}))]), &pending(&[]), 0);
     assert_eq!(t2.app().memory_inbox(&t2.repo()).unwrap()["items"][0]["own_store"], false);
+}
+
+// PR 320 review: records from two project stores are labelled by scope. This folder's own is "here", the global store
+// is "global", and the other project's is "other", named when it is a registered project (its git common dir hashes to
+// the store id, as the engine computes it), else unnamed.
+#[test]
+fn each_store_is_labelled_here_global_or_another_project_by_name() {
+    let t = Tmp::new();
+    // A second project, registered in the app, with a git dir of its own.
+    let proj = t.0.join("shop");
+    fs::create_dir_all(proj.join(".git/objects")).unwrap();
+    fs::write(proj.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    crate::desktop::test_project(&t.0.join("data"), &t.0.join("home"), &proj);
+    let common = fs::canonicalize(proj.join(".git")).unwrap();
+    let shop = crate::control::sha256::hex_digest(common.to_string_lossy().as_bytes())[..16].to_string();
+    let mine = rec("kb-000001", STORE, "4", json!({}));
+    let recs = [mine.clone(), rec("kb-000002", &shop, "3", json!({})), rec("kb-000003", "bbbbbbbbbbbbbbbb", "2", json!({})), rec("kb-000004", "global", "1", json!({}))];
+    t.kb(&pending(&recs), &pending(&[mine]), 0);
+    t.atman(ATMAN, 0);
+    let r = t.app().memory_inbox(&t.repo()).unwrap();
+    let got: Vec<(&str, &str, Value)> = r["items"].as_array().unwrap().iter().map(|i| (i["id"].as_str().unwrap(), i["scope"].as_str().unwrap(), i["store_name"].clone())).collect();
+    assert_eq!(
+        got,
+        [
+            ("kb-000001", "here", Value::Null),
+            ("kb-000004", "global", Value::Null),
+            ("route-0123456789ab", "global", Value::Null),
+            ("skill-abcdef012345", "global", Value::Null),
+            ("kb-000002", "other", json!("shop")),
+            ("kb-000003", "other", Value::Null),
+        ],
+        "this project with global first, then other projects; only a registered project gets a name"
+    );
+    assert_eq!(r["counts"], json!({"ours": 4, "others": 2}));
+    // A record in the registered project's store is still not this folder's.
+    assert_eq!(r["items"][4]["own_store"], false);
+    assert_eq!(r["items"][4]["commands"]["forget"], Value::Null);
+}
+
+// PR 320 review: the newest 200 is per view, so other projects' records can't push this project's out of the list.
+#[test]
+fn the_cap_is_per_view_with_a_count_for_each() {
+    let t = Tmp::new();
+    let others: Vec<Value> = (0..210).map(|i| rec(&format!("kb-{i:06x}"), "aaaaaaaaaaaaaaaa", &format!("2026-11-{:02}T{:02}:00:00Z", 2 + i / 24, i % 24), json!({}))).collect();
+    let mut all = others.clone();
+    let old = rec("kb-0fffff", STORE, "2026-10-01T00:00:00Z", json!({}));
+    all.push(old.clone());
+    t.kb(&pending(&all), &pending(&[old]), 0);
+    let r = t.app().memory_inbox(&t.repo()).unwrap();
+    let items = r["items"].as_array().unwrap();
+    assert_eq!((r["total"].as_u64(), r["counts"].clone()), (Some(211), json!({"ours": 1, "others": 210})));
+    assert_eq!(items.len(), 1 + INBOX_MAX);
+    assert_eq!((items[0]["id"].as_str(), items[0]["scope"].as_str()), (Some("kb-0fffff"), Some("here")), "this project's oldest record is still listed");
+    assert!(items[1..].iter().all(|i| i["scope"] == "other"));
+}
+
+// bhishma L2 on #320: a folder name with a control character shows as an escape but would copy as the real byte, so
+// Forget is not offered for it.
+#[test]
+fn forget_is_not_offered_for_a_folder_with_a_control_character() {
+    assert_eq!(command_for("forget", "kb", "kb-000001", false, Some("/a\nb")), None);
+    assert_eq!(command_for("forget", "kb", "kb-000001", false, Some("/a\u{1b}[2Jb")), None);
+    assert!(command_for("forget", "kb", "kb-000001", false, Some("/a b")).is_some());
 }
 
 #[test]
