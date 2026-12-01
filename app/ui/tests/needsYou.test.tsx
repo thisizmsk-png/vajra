@@ -80,6 +80,8 @@ describe("The ping rule, visible and editable", () => {
 
   it("Change opens it inline, and Save writes only the ping rule, globally, through the receipt-checked action", async () => {
     const ipc = mount([]);
+    // The rule reads its preferences once it is on screen; Change is enabled only after they arrive.
+    await screen.findByText(S.inbox.rule.summary(6, 2, ["decisions", "questions", "blocked"]));
     fireEvent.click(await screen.findByRole("button", { name: S.inbox.rule.edit }));
     fireEvent.change(screen.getByLabelText(S.inbox.rule.perHour), { target: { value: "2" } });
     fireEvent.change(screen.getByLabelText(S.inbox.rule.batch), { target: { value: "0" } });
@@ -94,6 +96,7 @@ describe("The ping rule, visible and editable", () => {
 
   it("Cancel leaves the rule as it was and sends nothing", async () => {
     const ipc = mount([]);
+    await screen.findByText(S.inbox.rule.summary(6, 2, ["decisions", "questions", "blocked"]));
     fireEvent.click(await screen.findByRole("button", { name: S.inbox.rule.edit }));
     fireEvent.change(screen.getByLabelText(S.inbox.rule.perHour), { target: { value: "1" } });
     fireEvent.click(screen.getByRole("button", { name: S.cancel }));

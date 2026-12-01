@@ -543,6 +543,7 @@ export const S = {
     empty: "Nothing needs you",
     failed: "Could not read your inbox.",
     emptyHint: "Questions, plans to approve and failures from every project appear here.",
+    emptyHintIn: (project: string) => `Questions, plans to approve and failures from ${project} appear here.`,
     open: "Open",
     approve: "Approve",
     needsProject: "Add this run to a project to approve it",
