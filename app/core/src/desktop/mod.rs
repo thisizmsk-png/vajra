@@ -327,6 +327,10 @@ pub struct App {
     run_workers: Mutex<HashMap<String, u32>>,
     /// Each running plain Codex Lead whose first turn isn't read back yet, by stream (bhishma MUST, S12).
     lead_checks: Mutex<HashMap<String, LeadCheck>>,
+    /// The marker of every plain Codex Lead this app launched, by stream, kept while its stream runs (also after its own
+    /// read-back is decided): a project runs many runs at once (ADR-15 D5a), and one Lead's session file in the project
+    /// must not read as an unmarked session to another Lead's read-back.
+    lead_markers: Mutex<HashMap<String, PathBuf>>,
     /// Each core run's record, by run id: live until its protocol finalizes, so it is never listed as an orphan
     /// between tickets (6h).
     live_records: Mutex<HashMap<String, std::sync::Weak<record::CoreRecord>>>,
@@ -518,6 +522,7 @@ impl App {
             limits: Mutex::new(caps::RunLimits::default()),
             run_workers: Mutex::new(HashMap::new()),
             lead_checks: Mutex::new(HashMap::new()),
+            lead_markers: Mutex::new(HashMap::new()),
             live_records: Mutex::new(HashMap::new()),
             live_logs: Mutex::new(HashMap::new()),
             log_anchors: Default::default(),
@@ -747,16 +752,15 @@ impl App {
         Ok(json!({"campaigns": list}))
     }
 
-    /// ADR-15 D5: may a run in `cwd` with `workers` start now? One run per project, `max_runs` in the app, and the
-    /// worker ceiling across concurrent runs. Over a cap the start is held with a reason (`run_held`), never queued.
-    /// The control service keeps each session apart (per-session nonce, dirs, workers), which is what makes a second
-    /// concurrent run safe; the caps bound what runs at once.
+    /// ADR-15 D5, revised by D5a (owner, 1 Dec 2026): may a run with `workers` start now? `max_runs` in the app and the
+    /// worker ceiling across concurrent runs; another run in the same project never holds it. Over a cap the start is
+    /// held with a reason (`run_held`), never queued. The control service keeps each session apart (per-session nonce,
+    /// dirs, workers) and every path a run writes is keyed by its own run id, which is what makes concurrent runs safe,
+    /// also in one project; the caps bound what runs at once.
     ///
-    /// Projects are the store ids pinned when each run was launched (`launch_project` for the requested start, the guarded
-    /// record for every live run), never re-read from the worker-writable `.git`: rewriting an active worktree's `.git`
-    /// cannot make its project look free or make another one look busy. A live run with no pinned project refuses the
-    /// start. The caps compare the ids as opaque keys.
-    fn within_caps(&self, project: &str, workers: u32) -> Result<(), Value> {
+    /// Every live run must still have its pinned project (the guarded record, never the worker-writable `.git`): the
+    /// Director-General and the Runs list place each run by it, so a live run with none refuses the start, fail closed.
+    fn within_caps(&self, workers: u32) -> Result<(), Value> {
         // A worker count no start may ask for is a bad request, never a full ceiling (#80 review).
         if !(1..=16).contains(&workers) {
             return Err(invalid("maxInFlight", "must be 1 to 16"));
@@ -777,7 +781,7 @@ impl App {
         // Core runs (a seated proposal's, under its lead) count beside classic runs, so neither kind can start over the other.
         let active: Vec<caps::Active> = active.into_iter().chain(self.lead_runs.active()).collect();
         let limits = *lock(&self.limits);
-        caps::check(limits, &active, Path::new(project), workers).map_err(|h| h.to_json())
+        caps::check(limits, &active, workers).map_err(|h| h.to_json())
     }
 
     /// The run caps and their bounds.
@@ -942,9 +946,17 @@ impl App {
     /// reason on its stream. A Lead whose first turn never shows within `LEAD_PROOF_WAIT` is ended too. Runs on every
     /// busy tick (`LIVE_WAIT`), so a failing Lead runs at most about that long after its first turn starts.
     pub fn check_codex_leads(&self) {
-        use crate::adapter::profiles::{LeadVerdict, codex_lead_verdict};
+        use crate::adapter::profiles::{LeadVerdict, codex_lead_verdict_among};
         let pending: Vec<(String, LeadCheck)> = lock(&self.lead_checks).iter().map(|(s, c)| (s.clone(), c.clone())).collect();
+        // ADR-15 D5a: the markers of the other live plain Codex Leads, whose own session files may sit in the same
+        // project. A Lead that ended drops out, so its marker no longer excuses any file.
+        let markers: Vec<(String, PathBuf)> = {
+            let mut m = lock(&self.lead_markers);
+            m.retain(|s, _| self.sup.is_running(s).unwrap_or(false));
+            m.iter().map(|(s, p)| (s.clone(), p.clone())).collect()
+        };
         for (stream, c) in pending {
+            let siblings: Vec<PathBuf> = markers.iter().filter(|(s, _)| *s != stream).map(|(_, p)| p.clone()).collect();
             if !self.sup.is_running(&stream).unwrap_or(false) {
                 lock(&self.lead_checks).remove(&stream);
                 continue;
@@ -957,7 +969,7 @@ impl App {
                 // read-back window, and judging only the newest would let a flood push the Lead's real file out of view.
                 LeadVerdict::NotApplied(format!("more than {LEAD_FILES_CAP} Codex sessions started since the Lead did, so its own session can't be picked out to check its Vajra profile"))
             } else {
-                match codex_lead_verdict(&found.files, &c.want, &c.marker) {
+                match codex_lead_verdict_among(&found.files, &c.want, &c.marker, &siblings) {
                     // After Applied, a pass that no longer finds the marked file means it vanished or changed.
                     LeadVerdict::Pending if c.after_applied.is_some() => {
                         LeadVerdict::NotApplied("the Lead's Codex session file vanished or changed right after its Vajra profile was shown in force".into())
@@ -1078,9 +1090,9 @@ impl App {
             return Err(fail("session_running", "this session is already running; stop it before starting it again"));
         }
         // FG-02c (decision Q1): a run starts only in a project's folder; nothing makes one silently. The run's project: pinned
-        // before any worker of it can touch the repo's `.git` (#80 review), and the one the caps are checked against.
+        // before any worker of it can touch the repo's `.git` (#80 review). Another run in it never holds this one (D5a).
         let (loc, project) = self.launch_project(cwd)?;
-        self.within_caps(&project.id, workers)?;
+        self.within_caps(workers)?;
         // Before any control state changes: which adapter this run is on, and the guarded record with the exact (location,
         // project) checked above. If either cannot be written the launch is refused with the session's control state and
         // nonce untouched: a resume never guesses the provider from the worker-writable index, and a run without its pin
@@ -1582,7 +1594,8 @@ impl App {
                 // bhishma MUST (S12): the launch's marker names its session file for the first-turn read-back.
                 let marker = profiles::codex_lead_marker(&data, &profile);
                 deny.push(marker.clone());
-                // A second Lead in this project was already held by the one-run-per-project cap, under the launching lock.
+                // Other Leads may run in this project too (ADR-15 D5a): each has its own marker, and each read-back skips
+                // only the files its live siblings' markers name (`lead_markers`).
                 let codex = self.codex_for_lead()?;
                 let a = profiles::codex_run_lead_argv(&codex, &input.ask, &profile, &deny, &project, &tmp).map_err(invalid_input)?;
                 // The pty supervisor passes no CODEX_HOME (`sessions::ENV_ALLOW`), so the Lead's Codex writes under ~/.codex.
@@ -1592,6 +1605,7 @@ impl App {
             }
         }, false, workers)?;
         if let (Some(c), Some(stream)) = (check.into_inner(), r["stream"].as_str()) {
+            lock(&self.lead_markers).insert(stream.to_string(), c.marker.clone());
             lock(&self.lead_checks).insert(stream.to_string(), c);
         }
         self.note("run_started", &[]);
