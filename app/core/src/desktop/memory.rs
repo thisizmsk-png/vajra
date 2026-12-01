@@ -126,6 +126,34 @@ pub fn parse_kb_pending(stdout: &str) -> Option<Vec<Value>> {
 /// `atman.sh review`: Atman's own pending proposals (routes, and skill or agent bullets). Its kb section repeats the kb
 /// pending list (already read as JSON), so it is skipped. The text is Atman's (`describe`, `_clean_bullet`): one line
 /// `<id>  <description>`, then indented `bullet:`, `evidence:` and `WARNING:` lines.
+/// When Atman created proposal `id`: the `created` field of its own proposal file (`<id>.json`, as Atman's
+/// `load_proposals` reads it). Only a regular file, at most 256 KiB, whose `id` is this id, and only a time in Atman's
+/// one format (`YYYY-MM-DDTHH:MM:SSZ`), so it sorts with the ledger's times. Anything else is `None`. Only a sort key.
+pub fn atman_created(dir: &std::path::Path, id: &str) -> Option<String> {
+    if !is_atman_id(id) {
+        return None;
+    }
+    let p = dir.join(format!("{id}.json"));
+    let meta = std::fs::symlink_metadata(&p).ok()?;
+    if !meta.is_file() || meta.len() > 256 * 1024 {
+        return None;
+    }
+    let v: Value = serde_json::from_slice(&std::fs::read(&p).ok()?).ok()?;
+    if str_of(&v, "id") != id {
+        return None;
+    }
+    let t = str_of(&v, "created");
+    let shape = t.len() == 20
+        && t.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'T',
+            13 | 16 => b == b':',
+            19 => b == b'Z',
+            _ => b.is_ascii_digit(),
+        });
+    shape.then(|| t.to_string())
+}
+
 pub fn parse_atman_review(stdout: &str) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for line in stdout.lines() {
@@ -222,7 +250,20 @@ impl App {
         // Atman is optional on older engines: a missing script is "not installed", not a failure of the inbox.
         if self.bridge.scripts_dir.join("atman.sh").is_file() {
             match self.bridge.run(&Request::AtmanReview) {
-                Ok(o) if o.exit() == Some(0) && o.whole() => items.extend(parse_atman_review(&o.stdout)),
+                Ok(o) if o.exit() == Some(0) && o.whole() => {
+                    // `review` prints no times, oldest first (PR 320 review). The time comes from the proposal file
+                    // that names each listed id; the review stays the source of what is pending. Undated ones keep
+                    // Atman's order reversed, newest first.
+                    let mut got = parse_atman_review(&o.stdout);
+                    let dir = self.home.join(".claude").join("vajra").join("proposals");
+                    for it in &mut got {
+                        if let Some(t) = atman_created(&dir, str_of(it, "id")) {
+                            it["since"] = json!(t);
+                        }
+                    }
+                    got.reverse();
+                    items.extend(got);
+                }
                 _ => problems.push("atman"),
             }
         }
@@ -230,7 +271,7 @@ impl App {
         for it in &mut items {
             link_run(it, &runs);
         }
-        // Newest first. Atman lines carry no time: they keep Atman's own order, after the dated kb records.
+        // Newest first across both sources, before the cap; an item with no time goes after the dated ones.
         items.sort_by(|a, b| str_of(b, "since").cmp(str_of(a, "since")));
         // Scope (PR 320 review): "here" only for a record this folder's own pending list names; "global" for the global
         // store and Atman (its proposals are global); "other" for any other project's store, named when a registered

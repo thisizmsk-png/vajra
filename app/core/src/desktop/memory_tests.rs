@@ -97,10 +97,11 @@ fn inbox_lists_kb_and_atman_proposals_with_their_fields() {
     assert_eq!(kb["store"], STORE);
     assert_eq!(kb["trigger"]["session"], SID);
     let ids: Vec<&str> = items.iter().filter_map(|i| i["id"].as_str()).collect();
-    assert_eq!(ids, ["kb-000001", "route-0123456789ab", "skill-abcdef012345"], "Atman's kb section is not listed twice");
-    assert_eq!(items[1]["type"], "route");
-    assert_eq!(items[2]["body"], "check its preconditions first");
-    assert_eq!(items[2]["evidence"], "{\"failures\":4}");
+    // Undated Atman proposals come after the dated, in Atman's order reversed (it prints oldest first).
+    assert_eq!(ids, ["kb-000001", "skill-abcdef012345", "route-0123456789ab"], "Atman's kb section is not listed twice");
+    assert_eq!(items[2]["type"], "route");
+    assert_eq!(items[1]["body"], "check its preconditions first");
+    assert_eq!(items[1]["evidence"], "{\"failures\":4}");
     assert_eq!(r["problems"], json!([]));
 }
 
@@ -271,8 +272,8 @@ fn each_store_is_labelled_here_global_or_another_project_by_name() {
         [
             ("kb-000001", "here", Value::Null),
             ("kb-000004", "global", Value::Null),
-            ("route-0123456789ab", "global", Value::Null),
             ("skill-abcdef012345", "global", Value::Null),
+            ("route-0123456789ab", "global", Value::Null),
             ("kb-000002", "other", json!("shop")),
             ("kb-000003", "other", Value::Null),
         ],
@@ -318,6 +319,42 @@ fn an_id_pending_in_two_stores_is_bound_to_its_store_or_not_offered() {
     let unique = find("aaaaaaaaaaaaaaaa", "kb-000002");
     assert_eq!(unique["commands"]["approve"], format!("{kb} approve kb-000002"));
     assert_eq!(unique["same_id_elsewhere"], false);
+}
+
+// PR 320 review: Atman's review prints no times and lists oldest first. Times come from each proposal's own file, so
+// the newest 200 holds the newest of both sources; a file that is not that proposal's, or an odd time, is ignored.
+#[test]
+fn the_cap_keeps_the_newest_of_kb_and_atman_together() {
+    let t = Tmp::new();
+    let recs: Vec<Value> = (0..210).map(|i| rec(&format!("kb-{i:06x}"), "global", &format!("2026-11-{:02}T{:02}:00:00Z", 2 + i / 24, i % 24), json!({}))).collect();
+    t.kb(&pending(&recs), &pending(&[]), 0);
+    // Oldest first, as Atman prints them.
+    let ids = ["route-000000000001", "route-000000000002", "route-000000000003", "route-000000000004", "route-000000000005"];
+    let review: String = ids.iter().map(|i| format!("{i}  route 'x' -> vajra-x (precision 0.9)\n")).collect();
+    t.atman(&review, 0);
+    let dir = t.0.join("home/.claude/vajra/proposals");
+    fs::create_dir_all(&dir).unwrap();
+    let put = |id: &str, body: Value| fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
+    put(ids[0], json!({"id": ids[0], "created": "2026-10-01T00:00:00Z"})); // older than every kb record: cut
+    put(ids[1], json!({"id": ids[1], "created": "2026-12-01T10:00:00Z"})); // the newest of all
+    put(ids[2], json!({"id": "route-00000000000f", "created": "2026-12-09T00:00:00Z"})); // another proposal's: ignored
+    put(ids[3], json!({"id": ids[3], "created": "tomorrow"})); // not Atman's format: ignored
+    let r = t.app().memory_inbox(&t.repo()).unwrap();
+    let items = r["items"].as_array().unwrap();
+    assert_eq!((items.len(), r["total"].as_u64()), (INBOX_MAX, Some(215)));
+    assert_eq!((items[0]["id"].as_str(), items[0]["since"].as_str()), (Some(ids[1]), Some("2026-12-01T10:00:00Z")), "a new Atman proposal leads");
+    assert_eq!(items[1]["id"], format!("kb-{:06x}", 209));
+    assert!(!items.iter().any(|i| i["id"] == ids[0]), "an old Atman proposal is cut like an old kb record");
+    // Without kb records: dated first, then the undated in Atman's order reversed (newest first).
+    let few = Tmp::new();
+    few.kb(&pending(&[]), &pending(&[]), 0);
+    few.atman(&review, 0);
+    let fdir = few.0.join("home/.claude/vajra/proposals");
+    fs::create_dir_all(&fdir).unwrap();
+    fs::write(fdir.join(format!("{}.json", ids[1])), json!({"id": ids[1], "created": "2026-12-01T10:00:00Z"}).to_string()).unwrap();
+    let r = few.app().memory_inbox(&few.repo()).unwrap();
+    let order: Vec<&str> = r["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(order, [ids[1], ids[4], ids[3], ids[2], ids[0]], "dated first, then Atman's own order newest first");
 }
 
 // PR 320 review: the newest 200 is per view, so other projects' records can't push this project's out of the list.
