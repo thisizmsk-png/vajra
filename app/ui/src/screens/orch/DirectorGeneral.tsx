@@ -7,13 +7,13 @@
 // Director-General is the project's lead chat agent before any run exists, so a registered project is asked by its id,
 // run or none. Only a folder the core has no project for yet needs a run of it; with neither, the view links to the
 // launcher.
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, UIEvent } from "react";
 import { Badge, Button, Card, Icon, StatusDot, Text } from "../../../components/ui/base";
 import { S } from "../../../strings";
 import type { StatusKey } from "../../../strings";
 import { errorText } from "../../ipc";
-import type { InboxItem, LeadStatus, Relay } from "../../ipc";
+import type { InboxItem, Line, LeadStatus, Relay } from "../../ipc";
 import { useCurrentProject } from "../../projects/current";
 import { useCommands } from "../../palette";
 import { toHash } from "../../router";
@@ -22,8 +22,9 @@ import type { ProposalOverride } from "../../accountsContract";
 import { Home } from "../home/Home";
 import { actionId, dg, envelope, useDgReload } from "./dgApi";
 import type { Outcome, Target } from "./dgApi";
-import { toolCalls, turns } from "./transcript";
+import { toolCalls, turnRows } from "./transcript";
 import { Composer } from "./Composer";
+import { SteerScopeContext } from "./steerScope";
 import "./dg.css";
 
 // The per-worker provider editor loads only for a proposal that carries workers (it brings the accounts and pickers with it).
@@ -32,6 +33,10 @@ const ProposalWorkers = lazy(() => import("./ProposalWorkers"));
 const END_SLACK_PX = 24;
 
 const WINDOW_ROWS = 400;
+/** Rows asked for each time the reader pages to earlier turns. */
+const PAGE_ROWS = 200;
+/** The most rows read in one go to close a gap between the held rows and the newest window. */
+const MAX_BRIDGE_ROWS = 20000;
 const BUSY_POLL_MS = 2000;
 /** How often the relay cards are read again while one is queued or held. */
 export const RELAY_POLL_MS = 3000;
@@ -58,7 +63,25 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
   const [loadErr, setLoadErr] = useState("");
   const [stream, setStream] = useState<string | null>(null);
   const [generation, setGeneration] = useState<number | null>(null);
-  const [lines, setLines] = useState<string[]>([]);
+  // The newest WINDOW_ROWS rows (re-read as the conversation grows), and the older rows the reader paged in above them.
+  // Every row keeps its stream seq, so a turn has the same id however many pages are held (V07).
+  const [tail, setTail] = useState<Line[]>([]);
+  const [older, setOlder] = useState<Line[]>([]);
+  const tailRef = useRef<Line[]>([]);
+  const olderRef = useRef<Line[]>([]);
+  olderRef.current = older;
+  /** The oldest seq the core still keeps for this stream; rows before the oldest held one exist while it is lower. */
+  const [firstSeq, setFirstSeq] = useState(0);
+  const [paging, setPaging] = useState<"" | "busy" | "failed">("");
+  /** Output arrived while the reader was away from the bottom. */
+  const [unseen, setUnseen] = useState(false);
+  const newest = useRef(-1);
+  const rows = useMemo(() => {
+    const from = tail[0]?.seq ?? Infinity;
+    return [...older.filter((r) => r.seq < from), ...tail];
+  }, [older, tail]);
+  const lines = useMemo(() => rows.map((r) => r.text), [rows]);
+  const hasEarlier = rows.length > 0 && rows[0].seq > firstSeq;
   const [echo, setEcho] = useState<string | null>(null);
   const [askId, setAskId] = useState<string | null>(null);
   const [askErr, setAskErr] = useState("");
@@ -92,13 +115,48 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
     setStream(s);
   }, []);
 
+  const clearRows = useCallback(() => {
+    tailRef.current = [];
+    setTail([]); setOlder([]); setFirstSeq(0); setPaging(""); setUnseen(false);
+    newest.current = -1;
+  }, []);
+
   const readStream = useCallback(async (s: string) => {
     const n = ++reads.current.asked;
     try {
       const w = await dg.window(s, WINDOW_ROWS);
+      const got = Array.isArray(w?.lines) ? w.lines : [];
+      // The reader paged to earlier turns and the window moved on by more than it holds (the output came while the
+      // window was hidden, say): fetch the rows between what is held and the new window, so no hole opens.
+      const first0 = got[0]?.seq;
+      const bridge: Line[] = [];
+      if (first0 !== undefined && olderRef.current.length && tailRef.current.length) {
+        let next = tailRef.current[tailRef.current.length - 1].seq + 1;
+        while (next < first0 && bridge.length < MAX_BRIDGE_ROWS) {
+          const part = await dg.windowFrom(s, next, first0 - next);
+          if (s !== active.current) return;
+          const rows = (Array.isArray(part?.lines) ? part.lines : []).filter((l) => l.seq >= next && l.seq < first0);
+          if (!rows.length) break; // the core no longer keeps them
+          bridge.push(...rows);
+          next = rows[rows.length - 1].seq + 1;
+        }
+      }
       if (s !== active.current || n <= reads.current.applied) return;
       reads.current.applied = n;
-      setLines(Array.isArray(w?.lines) ? w.lines.map((l) => l.text) : []);
+      const top = got.length ? got[got.length - 1].seq : -1;
+      // Output the reader has not seen: newer than anything held, while they are reading further up.
+      if (newest.current >= 0 && top > newest.current && !atEnd.current) setUnseen(true);
+      newest.current = Math.max(newest.current, top);
+      setFirstSeq(Number.isSafeInteger(w?.first_seq) ? w.first_seq : 0);
+      // The tail is the newest window, so it slides forward as the conversation grows. Once the reader has paged to
+      // earlier turns, the rows that slid out of it join the held older rows: nothing between them is ever lost.
+      const first = got[0]?.seq;
+      if (first !== undefined) {
+        const slid = [...tailRef.current, ...bridge].filter((r) => r.seq < first);
+        if (slid.length) setOlder((o) => (o.length ? [...o, ...slid.filter((r) => r.seq > o[o.length - 1].seq)] : o));
+      }
+      tailRef.current = got;
+      setTail(got);
     } catch {
       /* the status line already says whether it can be reached; an unreadable window leaves the last one */
     }
@@ -130,7 +188,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
   }, [dgKey, coreProject, runOnly, follow]);
 
   useEffect(() => {
-    setSt(null); follow(null); setGeneration(null); setLines([]); setEcho(null); setAskId(null); setAskErr("");
+    setSt(null); follow(null); setGeneration(null); clearRows(); setEcho(null); setAskId(null); setAskErr("");
     void readStatus();
   }, [readStatus, follow]);
   useEffect(() => { if (stream) void readStream(stream); }, [stream, readStream]);
@@ -146,7 +204,44 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
     return () => clearInterval(t);
   }, [busy, readStatus, readStream, stream]);
 
-  const shown = turns(lines);
+  const shown = useMemo(() => turnRows(rows), [rows]);
+
+  // Older turns: the rows just before the oldest one held, asked for by seq (the same read the worker stream pages with).
+  // The scroll anchor is kept: what the reader was looking at stays where it was while rows land above it.
+  const anchor = useRef<{ height: number; top: number } | null>(null);
+  const earlier = async () => {
+    const s = active.current;
+    const first = rows[0]?.seq;
+    if (!s || first === undefined || paging === "busy" || first <= firstSeq) return;
+    const from = Math.max(firstSeq, first - PAGE_ROWS);
+    setPaging("busy");
+    try {
+      const w = await dg.windowFrom(s, from, first - from);
+      if (s !== active.current) return;
+      const got = (Array.isArray(w?.lines) ? w.lines : []).filter((l) => l.seq < first);
+      const el = pane.current;
+      if (el) anchor.current = { height: el.scrollHeight, top: el.scrollTop };
+      // The core may have dropped these rows meanwhile (its log is capped): then there is nothing earlier to show.
+      if (got.length === 0 && Number.isSafeInteger(w?.first_seq)) setFirstSeq(Math.max(firstSeq, w.first_seq, first));
+      setOlder((o) => [...got, ...o]);
+      setPaging("");
+    } catch {
+      if (s === active.current) setPaging("failed");
+    }
+  };
+  useLayoutEffect(() => {
+    const a = anchor.current;
+    const el = pane.current;
+    if (!a || !el) return;
+    anchor.current = null;
+    el.scrollTop = a.top + (el.scrollHeight - a.height);
+    lastTop.current = el.scrollTop;
+  }, [older]);
+  const toNewest = () => {
+    atEnd.current = true;
+    setUnseen(false);
+    pin();
+  };
   const lastYou = [...shown].reverse().find((t) => t.role === "you");
   const showEcho = echo !== null && lastYou?.text !== echo;
   // New lines, the reader's own question and a new proposal bring the end into view, but only while the reader is at
@@ -164,7 +259,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
     });
   }, []);
   useEffect(() => () => { if (frame.current) cancelAnimationFrame(frame.current); frame.current = 0; }, []);
-  useEffect(() => { if (atEnd.current) pin(); }, [lines.length, showEcho, proposals.length, pin]);
+  useEffect(() => { if (atEnd.current) pin(); }, [tail, showEcho, proposals.length, pin]);
   // A proposal's worker table and a long answer arrive after that scroll and push the newest turn (and Start run) below
   // the fold. While the reader is at the end, growth keeps them there; once they scroll up, nothing moves them.
   // A callback ref, not a mount effect: the column only exists once there is a project with a run, which can be long
@@ -183,7 +278,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
   // scroll event by its distance from the end would unpin on our own scroll when more content lands before the event.)
   const onScroll = (e: UIEvent<HTMLDivElement>) => {
     const s = e.currentTarget;
-    if (s.scrollHeight - s.scrollTop - s.clientHeight <= END_SLACK_PX) atEnd.current = true;
+    if (s.scrollHeight - s.scrollTop - s.clientHeight <= END_SLACK_PX) { atEnd.current = true; setUnseen(false); }
     else if (s.scrollTop < lastTop.current) atEnd.current = false;
     lastTop.current = s.scrollTop;
   };
@@ -236,7 +331,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
     if (!r.ok) { setAskErr(r.outcome.text); return; }
     setGeneration(r.value.generation);
     follow(r.value.stream);
-    setLines([]);
+    clearRows();
     setEcho(null);
   };
   const cancelRef = useRef(cancel);
@@ -300,18 +395,35 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
             {shown.length === 0 && !showEcho && st && (
               <div className="v-dgv__empty"><p className="v-dgv__empty-t">{S.dg.empty}</p><p>{embedded ? S.dg.emptyHintLead : S.dg.emptyHint}</p></div>
             )}
-            {shown.map((t, i) => <TurnView key={i} role={t.role} text={t.text} agents={agents} />)}
+            {hasEarlier && (
+              <div className="v-dgv__earlier">
+                <Button size="sm" variant="ghost" busy={paging === "busy"} onClick={() => void earlier()}>{S.dg.showEarlier}</Button>
+                {paging === "failed" && <span role="alert" className="v-dgv__err">{S.dg.earlierFailed}</span>}
+              </div>
+            )}
+            {shown.map((t) => <TurnView key={t.id} role={t.role} text={t.text} agents={agents} />)}
             {showEcho && <TurnView role="you" text={echo!} />}
             {busy && <p className="v-dgv__thinking" role="status"><i aria-hidden="true" />{S.dg.thinking}</p>}
           </div>
-          {!embedded && <Relays target={callTarget} tick={lines.length + (busy ? 1 : 0)} />}
+          {unseen && (
+            <div className="v-dgv__fresh">
+              <Button size="sm" variant="secondary" onClick={toNewest}>{S.dg.newOutput}</Button>
+            </div>
+          )}
+          {!embedded && <Relays target={callTarget} tick={tail.length + (busy ? 1 : 0)} />}
           <Proposals items={proposals} target={target} />
           <div aria-hidden="true" />
         </div>
       </div>
 
-      <Composer id={embedded ? "lead-ask" : "dg-ask"} label={S.dg.ask} placeholder={embedded ? S.dg.askLeadPlaceholder : S.dg.askPlaceholder}
-        field={field} available={available} canAsk={canAsk} cancellable={busy && !!askId} sending={sending} askErr={askErr} onSend={onSend} onCancel={onCancel} />
+      {/* Beside the box: which project this message goes to (embedded, the Workers screen already says it with the run). */}
+      {(() => {
+        const box = (
+          <Composer id={embedded ? "lead-ask" : "dg-ask"} label={S.dg.ask} placeholder={embedded ? S.dg.askLeadPlaceholder : S.dg.askPlaceholder}
+            field={field} available={available} canAsk={canAsk} cancellable={busy && !!askId} sending={sending} askErr={askErr} onSend={onSend} onCancel={onCancel} />
+        );
+        return embedded || !project ? box : <SteerScopeContext.Provider value={{ project: project.name, run: null }}>{box}</SteerScopeContext.Provider>;
+      })()}
     </section>
   );
 }

@@ -119,6 +119,22 @@ pub fn git_common_dir(dir: &Path) -> Option<PathBuf> {
     looks_like_git_dir(&common).then_some(common)
 }
 
+/// The git dir of a work tree, without running git: the folder's own `.git` directory, or for a linked worktree the
+/// `worktrees/<id>` dir its `.git` file names, only when the back-link holds. `None` for anything else.
+pub fn git_dir(dir: &Path) -> Option<PathBuf> {
+    let dotgit = dir.join(".git");
+    let meta = fs::symlink_metadata(&dotgit).ok()?;
+    let gd = if meta.is_dir() {
+        fs::canonicalize(&dotgit).ok()?
+    } else if meta.is_file() {
+        linked_worktree_common(dir, &dotgit)?;
+        fs::canonicalize(dir.join(read_small(&dotgit)?.trim().strip_prefix("gitdir:")?.trim())).ok()?
+    } else {
+        return None;
+    };
+    gd.join("HEAD").is_file().then_some(gd)
+}
+
 /// The common dir a `.git` file really links to, or `None` unless the back-link holds.
 fn linked_worktree_common(dir: &Path, dotgit: &Path) -> Option<PathBuf> {
     let line = read_small(dotgit)?;

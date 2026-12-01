@@ -80,6 +80,8 @@ const noProject = () => Promise.reject({ error: "no_project", detail: S.dg.noPro
 export const dg = {
   /** The tail of a conversation's stream (a read; not keyed by run, unchanged by FG-02c). */
   window: (stream: string, rows: number) => api.streamWindow(stream, null, rows),
+  /** `rows` rows starting exactly at seq `from`: an older page of the conversation (V07). */
+  windowFrom: (stream: string, from: number, rows: number) => api.streamWindow(stream, from, rows),
   status: (t: Target): Promise<LeadStatus> =>
     t.projectId ? api.leadStatusForProject(t.projectId) : t.runId ? api.leadStatus(t.runId) : noProject(),
   ask: (t: Target, env: Envelope, text: string): Promise<Result<AskStarted>> =>

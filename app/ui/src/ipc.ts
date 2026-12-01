@@ -129,6 +129,14 @@ export type Tail = { lines: Line[]; gap: boolean; head_seq: number; spill_start:
 export type StreamWindow = { lines: Line[]; head_seq: number; first_seq: number; at_start: boolean; at_end: boolean; gap: boolean };
 export type ResumeTarget = { session_id: string; run_id: string; cwd: string; /** The adapter that ran it; absent reads as claude. */ provider?: string };
 export type ActiveRuns = { count: number; runs: unknown[] };
+/** `import_scan`: `recognised`, `absent` (no such source here) or `unrecognised` (there, but not a form the core reads). */
+export type ImportLayout = "recognised" | "absent" | "unrecognised";
+export type ImportSession = { session_id: string; cwd: string; started: string | null; last_activity: number | null; known: boolean };
+export type ImportWorktree = { path: string; branch: string | null; detached: boolean; main: boolean; last_activity: number | null; sessions: ImportSession[] };
+export type ImportRepo = { root: string; name: string; project: boolean; layout: ImportLayout; last_activity: number | null; worktrees: ImportWorktree[] };
+export type ImportScan = { repos: ImportRepo[]; layout: { git: ImportLayout; transcripts: ImportLayout }; truncated: boolean };
+export type ImportItem = { kind: "repo" | "worktree"; path: string } | { kind: "session"; session_id: string; cwd: string };
+export type ImportResult = { kind?: string; path?: string; session_id?: string; outcome: "created" | "existing" | "restored" | "refused"; detail?: string };
 export type Json = Record<string, unknown>;
 export type EvidenceStatus = "pass" | "fail" | "not_run" | "unverified" | "checking" | "stale";
 export type EvidenceRow = {
@@ -480,6 +488,10 @@ export const api = {
   projectList: (includeArchived = false) => call<{ projects: Project[]; skipped: number; truncated: boolean }>("project_list", { includeArchived }),
   /** Git repositories on this Mac that are not projects yet, from the common code folders and any `extra` absolute folders. Read only; `truncated` means the scan stopped early. */
   projectDiscover: (extra: string[] = []) => call<{ found: { root: string; name: string; worktrees: number }[]; truncated: boolean }>("project_discover", { extra }),
+  /** Import existing worktrees (US-1.4): repositories, their worktrees and the Claude Code sessions run in them. Read only; selects nothing. */
+  importScan: (extra: string[] = []) => call<ImportScan>("import_scan", { extra }),
+  /** Record only the confirmed items; each is checked again by the core and answered on its own. */
+  importConfirm: (items: ImportItem[]) => call<{ results: ImportResult[] }>("import_confirm", { items }),
   /** Add a folder. Fails `nested` (with `with: {id, name}`) when it overlaps a project unless `confirmNested`; `refused_folder` for home, the Claude folder or Vajra's data. */
   projectAdd: (path: string, confirmNested = false) =>
     call<{ outcome: "created" | "existing" | "restored"; project: Project }>("project_add", { path, confirmNested }),
