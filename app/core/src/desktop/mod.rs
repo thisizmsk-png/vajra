@@ -373,6 +373,9 @@ pub struct App {
     /// home and the folder names under it. Only the read-back sets it, so the file tailed is the one whose profile was
     /// checked. In memory: after an app restart the run is no longer live, and the thread says not available.
     codex_lead_files: Mutex<HashMap<String, (PathBuf, crate::providers::effective::RolloutRef)>>,
+    /// Where an ended run's dropped Run lead tailer had read up to, by session id (PR 340 review): a resume of that run
+    /// reuses the session id and the stream, so its new tailer starts here and never pushes the old thread again.
+    lead_positions: Mutex<HashMap<String, crate::crew::tailer::TailPos>>,
     /// Held from the caps check until the run is recorded, so two Start clicks
     /// (or two projects at once) cannot both pass the check on the same count.
     launching: Mutex<()>,
@@ -584,6 +587,7 @@ impl App {
             transcripts: Mutex::new(HashMap::new()),
             lead_transcripts: Mutex::new(HashMap::new()),
             codex_lead_files: Mutex::new(HashMap::new()),
+            lead_positions: Mutex::new(HashMap::new()),
             launching: Mutex::new(()),
             limits: Mutex::new(caps::RunLimits::default()),
             run_workers: Mutex::new(HashMap::new()),
@@ -1148,10 +1152,15 @@ impl App {
             .collect();
         // A Codex Run lead's file is kept while its run is (the crew view still reads its thread), never longer.
         lock(&self.codex_lead_files).retain(|s, _| runs.contains_key(s));
+        // A position is kept only while its run is (its crew view or a resume may still need it).
+        lock(&self.lead_positions).retain(|sid, _| runs.values().any(|r| &r.session_id == sid));
         drop(runs);
         for r in done {
             let _ = self.pump_run_lead(&r);
-            lock(&self.lead_transcripts).remove(&r.session_id);
+            let dropped = lock(&self.lead_transcripts).remove(&r.session_id);
+            if let Some(tr) = dropped {
+                lock(&self.lead_positions).insert(r.session_id.clone(), tr.position());
+            }
         }
     }
 
@@ -1998,9 +2007,14 @@ impl App {
         if !live && !map.contains_key(&run.session_id) && self.bus.tail(&stream, 0, 1).head_seq > 0 {
             return Ok(());
         }
-        let tr = map
-            .entry(run.session_id.clone())
-            .or_insert_with(|| Transcript::new(tailer, Redactor::default()).scrubbing_secrets());
+        // A resumed run whose tailer the reaper dropped picks up where that tailer stopped (PR 340 review).
+        let tr = map.entry(run.session_id.clone()).or_insert_with(|| {
+            let t = match lock(&self.lead_positions).remove(&run.session_id) {
+                Some(p) => tailer.resume_at(p),
+                None => tailer,
+            };
+            Transcript::new(t, Redactor::default()).scrubbing_secrets()
+        });
         tr.absorb(&red);
         if let Err(e) = tr.pump(&self.bus, &stream) {
             self.note("transcript_read_failed", &[("kind", e.kind() as u64)]);

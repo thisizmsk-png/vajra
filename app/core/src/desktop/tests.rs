@@ -1210,6 +1210,43 @@ fn an_ended_runs_run_lead_tailer_is_dropped_after_a_last_read() {
     assert_eq!(count("LEAD-MARKER"), before, "nothing is repeated");
 }
 
+/// PR 340 review: a run ends, the reaper drops its Run lead tailer, then the run is resumed under the same session id
+/// and stream. The new tailer starts where the dropped one stopped: no old line is pushed again, and new ones arrive.
+#[test]
+fn a_resumed_run_after_its_tailer_was_dropped_repeats_no_run_lead_line() {
+    let t = Tmp::new();
+    let app = t.app();
+    let sid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let cwd = t.0.join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    let (_, first) = seed_worker(&t, &cwd, sid);
+    let lead = t.home().join(".claude/projects").join(project_slug(&cwd)).join(format!("{sid}.jsonl"));
+    fs::write(&lead, format!("{}\n", first.replace("Run these Bash commands", "LEAD-MARKER run these Bash commands"))).unwrap();
+    let stream = format!("run-{sid}");
+    let spawn = || app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: cwd.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
+    spawn();
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: cwd.clone(), nonces: Redactor::default() });
+    lock(&app.control).start_session(sid, "20261105-1230").unwrap();
+    app.refresh_workers();
+    app.sup.kill(&stream).unwrap();
+    app.sup.wait(&stream, Duration::from_secs(5)).unwrap();
+    app.reap_runs();
+    assert!(!lock(&app.lead_transcripts).contains_key(sid));
+    // The resume: the same session id, back under the same run stream.
+    spawn();
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1300".into(), campaign: "c".into(), cwd: cwd.clone(), nonces: Redactor::default() });
+    lock(&app.control).start_session(sid, "20261105-1300").unwrap();
+    append_echo(&lead, &first, "AFTER-RESUME");
+    app.refresh_workers();
+    let rl = format!("rl-{sid}");
+    let count = |m: &str| app.bus.tail(&rl, 0, MAX_PAGE).lines.iter().filter(|l| l.text.contains(m)).count();
+    assert_eq!(count("AFTER-RESUME"), 1, "the resumed run's new line arrives once");
+    // The marker line is also the start of the echo line, so count the seed line alone: it must still be there once.
+    let seed = app.bus.tail(&rl, 0, MAX_PAGE).lines.iter().filter(|l| l.text.contains("LEAD-MARKER")).count();
+    assert_eq!(seed, 1, "the old thread is not pushed again");
+    app.sup.kill(&stream).unwrap();
+}
+
 /// bhishma on #300, L1: a Run lead transcript replaced by a symlink is never followed, even to a file the general
 /// allowlist permits (the app data folder holds every session's nonce file). Nothing from it reaches the rl- stream or
 /// the Director-General's view.

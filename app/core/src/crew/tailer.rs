@@ -47,6 +47,15 @@ enum Source {
     Codex { home: PathBuf, at: RolloutRef },
 }
 
+/// Where a tail has read up to: the end of its last whole line, the file it read, and whether it is inside a record it
+/// is skipping. A tailer dropped and made again from this reads only what came after (PR 340 review).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TailPos {
+    offset: u64,
+    ino: Option<u64>,
+    skipping: bool,
+}
+
 impl Tailer {
     pub fn new(allow: Allowlist, path: PathBuf) -> Self {
         Self::of(Source::Claude { allow, path })
@@ -76,6 +85,17 @@ impl Tailer {
                 Err(e) => Err(e),
             },
         }
+    }
+
+    /// The position to resume from. A partial last line is not counted: it is read again, whole, once it ends.
+    pub fn position(&self) -> TailPos {
+        TailPos { offset: self.offset - self.partial.len() as u64, ino: self.ino, skipping: self.skipping }
+    }
+
+    /// Start at `pos` instead of byte 0. A file that shrank or was replaced since still restarts from 0 (`poll`).
+    pub fn resume_at(mut self, pos: TailPos) -> Self {
+        (self.offset, self.ino, self.skipping) = (pos.offset, pos.ino, pos.skipping);
+        self
     }
 
     pub fn poll(&mut self) -> io::Result<Chunk> {
@@ -169,6 +189,11 @@ impl Transcript {
     }
 
     /// The steer nonce rotates on resume: later lines redact the new one too.
+    /// Where the tail has read up to (`Tailer::position`).
+    pub fn position(&self) -> TailPos {
+        self.tailer.position()
+    }
+
     pub fn absorb(&mut self, redactor: &Redactor) {
         self.redactor.absorb(redactor);
     }
