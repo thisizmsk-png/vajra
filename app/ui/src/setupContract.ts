@@ -41,10 +41,15 @@ const ENGINE_LINES: readonly EngineLine[] = ["bundled", "skills_copy"];
 /** `command` is empty, and `line` null, when there is no line to paste. A command is kept only with a known `line`. */
 /** `agents_missing`: how many of the agents the installed engine's workflows call are not in Claude Code's agents folder
  *  (the engine install adds them). Null when the core did not say (no engine installed, or an older core). */
-export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null; line: EngineLine | null; agents_missing: number | null }
+/** An agent or skill an engine install placed that has changed or gone since (bhishma L4, L8). */
+export interface PlacedItem { kind: "agent" | "skill"; name: string; state: "changed" | "removed" }
+/** `placed`: those entries, until the owner keeps each as theirs. Empty from an older core. */
+export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null; line: EngineLine | null; agents_missing: number | null; placed?: PlacedItem[] }
 export interface SetupList { rows: SetupRow[]; engine: EngineRow }
 
 type O = Record<string, unknown>;
+/** One plain agent file or skill folder name: no dot first, no separator, nothing to hide. */
+const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const obj = (v: unknown): v is O => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown, max = 300): v is string => typeof v === "string" && v.length > 0 && v.length <= max && !CONTROL.test(v) && !INVISIBLE.test(v);
 const optText = (v: unknown, max = 300): string | null | undefined => (v === null || v === undefined ? null : text(v, max) ? v : undefined);
@@ -85,8 +90,21 @@ export function parseSetupList(v: unknown): ParseResult<SetupList> {
   const line = v.engine.command !== "" && ENGINE_LINES.includes(v.engine.line as EngineLine) ? (v.engine.line as EngineLine) : null;
   const reason = ENGINE_REASONS.includes(v.engine.reason as EngineReason) && state !== "installed" ? (v.engine.reason as EngineReason) : null;
   const engine: EngineRow = { installed: v.engine.installed && state === "installed", command: line ? v.engine.command : "", state, one_click: (known || v.engine.state === undefined) && state !== "installing" && v.engine.one_click === true, reason, line,
-    agents_missing: Number.isInteger(v.engine.agents_missing) && (v.engine.agents_missing as number) >= 0 ? (v.engine.agents_missing as number) : null };
+    agents_missing: Number.isInteger(v.engine.agents_missing) && (v.engine.agents_missing as number) >= 0 ? (v.engine.agents_missing as number) : null,
+    placed: placedItems(v.engine.placed) };
   return { ok: true, value: { rows, engine } };
+}
+
+/** Only well-formed entries with a plain folder or file name are kept; anything else is dropped, never shown. */
+function placedItems(v: unknown): PlacedItem[] {
+  if (!Array.isArray(v)) return [];
+  const out: PlacedItem[] = [];
+  for (const i of v.slice(0, 256)) {
+    if (!obj(i) || (i.kind !== "agent" && i.kind !== "skill") || (i.state !== "changed" && i.state !== "removed")) continue;
+    if (typeof i.name !== "string" || !PLAIN_NAME.test(i.name)) continue;
+    out.push({ kind: i.kind, name: i.name, state: i.state });
+  }
+  return out;
 }
 
 // `setup_plan` (`vajra.setup_plan/1`): the one-click plan, or why it is install it yourself. Only these fields are kept.
@@ -174,7 +192,7 @@ export function parseSetupPlan(v: unknown): ParseResult<PlanAnswer> {
 
 export type RunOutcome = "installed" | "failed" | "rolled_back" | "broken";
 const OUTCOMES: readonly RunOutcome[] = ["installed", "failed", "rolled_back", "broken"];
-export interface RunReport { outcome: RunOutcome; reason: string | null; exit: number | null; version: string | null; /** Engine only: the folder an edited copy was kept in. */ backup: string | null; /** Engine only: skill folders preserved as user-owned during recovery. */ kept_skills: string[] }
+export interface RunReport { outcome: RunOutcome; reason: string | null; exit: number | null; version: string | null; /** Engine only: the folder an edited copy was kept in. */ backup: string | null; /** Engine only: skill folders preserved as user-owned during recovery. */ kept_skills: string[]; /** Engine only: changed agents left as the user's. */ kept_agents: string[] }
 
 /** `setup_run`: an unknown outcome reads as broken, never as installed. */
 export function parseSetupRun(v: unknown): RunReport | null {
@@ -187,6 +205,8 @@ export function parseSetupRun(v: unknown): RunReport | null {
   // A backup is one plain folder name under the work area, nothing else.
   const backup = typeof v.backup === "string" && /^backup-[A-Za-z0-9._-]{1,80}$/.test(v.backup) ? v.backup : null;
   const kept = v.kept_skills === undefined ? [] : texts(v.kept_skills, 256, 128);
-  if (!kept || kept.some((name) => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name))) return null;
-  return { outcome, reason, exit: typeof r.exit === "number" ? r.exit : null, version, backup, kept_skills: [...new Set(kept)] };
+  if (!kept || kept.some((name) => !PLAIN_NAME.test(name))) return null;
+  const keptAgents = v.kept_agents === undefined ? [] : texts(v.kept_agents, 256, 128);
+  if (!keptAgents || keptAgents.some((name) => !PLAIN_NAME.test(name))) return null;
+  return { outcome, reason, exit: typeof r.exit === "number" ? r.exit : null, version, backup, kept_skills: [...new Set(kept)], kept_agents: [...new Set(keptAgents)] };
 }

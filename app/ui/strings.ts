@@ -1588,6 +1588,17 @@ export const S = {
     engineRestart: "Restart any Claude Code session running in a terminal so it picks up the new engine.",
     engineBackup: (name: string) => `Your edited copy was kept in ~/.claude/.vajra-install/${name}.`,
     engineKeptSkill: (name: string) => `Kept your changed skill folder as yours: ~/.claude/skills/${name}. Future engine installs will leave it alone.`,
+    engineKeptAgent: (name: string) => `Kept your changed agent as yours: ~/.claude/agents/${name}. Future engine installs will leave it alone.`,
+    // bhishma L4, L7, L8 on PR 332: what an engine install placed that has changed or gone since.
+    placedTitle: "Changed since Vajra placed them",
+    placedLede: "The engine install added these. Vajra never overwrites them, and doesn't add a removed one back unless you ask.",
+    placedPath: (kind: "agent" | "skill", name: string) => kind === "agent" ? `~/.claude/agents/${name}` : `~/.claude/skills/${name}`,
+    placedState: { changed: "Changed", removed: "Removed" } as Record<string, string>,
+    placedKeep: "Keep as mine",
+    placedKeepLabel: (name: string) => `Keep ${name} as yours and stop listing it`,
+    placedOffer: "Add back on next install",
+    placedOfferLabel: (name: string) => `Add ${name} back on the next engine install`,
+    placedFailed: "Couldn't save that choice.",
     engineNote: {
       no_hooks: "Vajra's guard is not active in Claude Code. Run install.sh in a terminal to turn it on.",
       copies_workflows: "Copies the Vajra workflows into ~/.claude/workflows.",

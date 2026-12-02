@@ -297,6 +297,56 @@ describe("preserved skills after engine recovery", () => {
     expect((await screen.findByText(/Kept your changed skill folder as yours/)).textContent).toContain("~/.claude/skills/spec");
     expect(screen.getByText(C.outcome[outcome])).toBeTruthy();
   });
+  it("names a kept agent too (bhishma L8)", async () => {
+    expect(parseSetupRun({ report, kept_agents: ["arjuna.md"] })).toMatchObject({ kept_agents: ["arjuna.md"], kept_skills: [] });
+    expect(parseSetupRun({ report })).toMatchObject({ kept_agents: [] });
+    expect(parseSetupRun({ report, kept_agents: ["../arjuna.md"] })).toBeNull();
+    const ipc = fakeIpc({ setup_plan: ENGINE_PLAN, setup_consent: { token: TOKEN },
+      setup_run: { report, kept_agents: ["arjuna.md"] }, tail: { lines: [] } });
+    setTransport(ipc.transport);
+    render(<OneClick row={{ id: "engine", name: C.engine, state: "broken", engine: true }} reload={async () => {}} opened={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: C.enginePlan }));
+    fireEvent.click(await screen.findByRole("button", { name: C.engineVerb.update }));
+    expect((await screen.findByText(/Kept your changed agent as yours/)).textContent).toContain("~/.claude/agents/arjuna.md");
+  });
+});
+
+describe("entries an engine install placed that changed since (bhishma L4, L7, L8)", () => {
+  const placed = [
+    { kind: "agent", name: "bhima.md", state: "removed" },
+    { kind: "skill", name: "spec", state: "changed" },
+    { kind: "skill", name: "../escape", state: "changed" },
+    { kind: "tool", name: "x", state: "changed" },
+    { kind: "skill", name: "y", state: "deleted" },
+  ];
+  it("keeps only well-formed entries and reads an older core as none", () => {
+    const r = parseSetupList({ ...engineOn, engine: { ...engineOn.engine, placed } });
+    expect(r.ok && r.value.engine.placed).toEqual([{ kind: "agent", name: "bhima.md", state: "removed" }, { kind: "skill", name: "spec", state: "changed" }]);
+    const old = parseSetupList(engineOn);
+    expect(old.ok && old.value.engine.placed).toEqual([]);
+  });
+  it("lists each with its path, keeps a changed one as the owner's, and adds a removed one back", async () => {
+    let list: unknown = { ...engineOn, engine: { ...engineOn.engine, placed } };
+    const ipc = fakeIpc({ setup_list: () => list, setup_placed: () => { list = engineOn; return { ok: true }; } });
+    setTransport(ipc.transport);
+    render(<SetupPanel />);
+    const section = within(await screen.findByRole("region", { name: C.placedTitle }));
+    expect(section.getByText("~/.claude/agents/bhima.md")).toBeTruthy();
+    expect(section.getByText("~/.claude/skills/spec")).toBeTruthy();
+    expect(section.queryByText(/escape/)).toBeNull();
+    expect(section.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
+    fireEvent.click(section.getByRole("button", { name: C.placedOfferLabel("bhima.md") }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: C.placedTitle })).toBeNull());
+    expect(ipc.calls.find((c) => c.cmd === "setup_placed")?.args).toEqual({ kind: "agent", name: "bhima.md", action: "offer" });
+  });
+  it("says so when the choice can't be saved", async () => {
+    const ipc = fakeIpc({ setup_list: { ...engineOn, engine: { ...engineOn.engine, placed } }, setup_placed: new Error("io") });
+    setTransport(ipc.transport);
+    render(<SetupPanel />);
+    const section = within(await screen.findByRole("region", { name: C.placedTitle }));
+    fireEvent.click(section.getByRole("button", { name: C.placedKeepLabel("spec") }));
+    expect(await section.findByText(C.placedFailed)).toBeTruthy();
+  });
 });
 
 describe("engine row", () => {
@@ -307,7 +357,7 @@ describe("engine row", () => {
     expect(r.getByText(C.engineBroken)).toBeTruthy();
     expect(r.getByText(LIST.engine.command)).toBeTruthy();
     const odd = parseSetupList({ ...LIST, engine: { installed: true, command: "x", state: "magic", one_click: true, line: "skills_copy" } });
-    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null });
+    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null, placed: [] });
   });
 
   it("says to remove a leftover folder with no line, keeps only the known reason, and fits the bundled line", async () => {

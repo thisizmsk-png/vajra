@@ -1392,7 +1392,8 @@ impl App {
         use crate::providers::install::engine::manual::Source;
         let line = self.engine_line();
         l.engine.command = line.command;
-        l.engine.agents_missing = crate::providers::install::engine::extras::agents_missing(&self.home);
+        l.engine.agents_missing = crate::providers::install::engine::extras::agents_missing(&self.home, &self.data);
+        l.engine.placed = crate::providers::install::engine::placed::status(&self.home, &self.data);
         (l.engine.line, l.engine.reason) = match line.source {
             Source::Bundled | Source::SkillsCopy => (Some(line.source.wire()), None),
             Source::Leftover | Source::Unavailable => (None, (!l.engine.installed).then_some(line.source.wire())),
@@ -1504,7 +1505,31 @@ impl App {
             })
             .and_then(|r| r)
             .map_err(|c| fail(c, "setup refused"))?;
-        Ok(serde_json::json!({ "stream": run::stream(flow::ID), "report": done.report, "case": done.case, "backup": done.backup, "kept_skills": done.kept_skills }))
+        Ok(serde_json::json!({ "stream": run::stream(flow::ID), "report": done.report, "case": done.case, "backup": done.backup, "kept_skills": done.kept_skills, "kept_agents": done.kept_agents }))
+    }
+
+    /// `setup_placed`: the owner's choice on an agent or skill Setup names as changed or removed since an engine
+    /// install placed it (bhishma L4, L7, L8). `keep`: it is theirs, Setup stops naming it, and it is never offered
+    /// again. `offer`: forget the name, so the next engine install offers it if it is missing. Writes only the app's
+    /// own record in app data; nothing in Claude Code's folders is touched.
+    pub fn setup_placed(&self, kind: &str, name: &str, action: &str) -> Res {
+        use crate::providers::install::engine::placed;
+        let which = placed::Which::parse(kind).ok_or_else(|| fail("bad_request", "kind is agent or skill"))?;
+        let keep = match action {
+            "keep" => true,
+            "offer" => false,
+            _ => return Err(fail("bad_request", "action is keep or offer")),
+        };
+        if name.is_empty() || name.len() > 256 || name.starts_with('.') || name.contains(['/', '\0']) {
+            return Err(fail("bad_request", "not an entry name"));
+        }
+        let found = placed::decide(&self.data, which, name, keep).map_err(|e| fail("io", e))?;
+        if !found {
+            return Err(fail("not_found", "not an entry Vajra placed"));
+        }
+        let line = format!("setup id=engine placed kind={kind} action={action}");
+        let _ = crate::control::audit::append_line(&self.claude.join("vajra/audit.log"), "SETUP", &line, std::time::SystemTime::now());
+        Ok(serde_json::json!({ "ok": true }))
     }
 
     /// `setup_plan` (`vajra.setup_plan/1`): the one-click plan for catalog harness `id` (ADR-17 rule 3: the exact

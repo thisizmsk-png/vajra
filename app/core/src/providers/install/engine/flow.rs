@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use super::bundle::{self, Engine};
 use super::extras;
+use super::placed;
 use super::fsat::{Dir, Kind};
 use super::place::{self, Found, Place, SKILL};
 use super::workflows;
@@ -126,7 +127,12 @@ pub fn plan(m: &Machine) -> Offer {
     let shipped = extras::shipped(&engine);
     let recovering = place.journal().filter(|j| j.phase != place::Phase::Committed);
     let owned = recovering.as_ref().and_then(|j| j.before.as_ref()).map(|b| &b.added);
-    let Ok(adds) = extras::missing_after_recovery(place.claude.as_ref(), place.skills.as_ref(), m.uid, &shipped, owned) else { return Offer::Manual("not_writable") };
+    let Ok(mut adds) = extras::missing_after_recovery(place.claude.as_ref(), place.skills.as_ref(), m.uid, &shipped, owned) else { return Offer::Manual("not_writable") };
+    // A name Vajra placed before is never offered again: if it is missing, the owner removed it (bhishma L4). Setup's
+    // "Offer it again" forgets the name.
+    let record = placed::load(m.data);
+    adds.agents.retain(|n| !record.agents.contains_key(n));
+    adds.skills.retain(|n| !record.skills.contains_key(n));
     let mut notes = vec!["no_hooks", "copies_workflows"];
     if !adds.agents.is_empty() || !adds.skills.is_empty() {
         notes.push("adds_agents_skills");
@@ -380,6 +386,8 @@ pub struct Done {
     pub backup: Option<String>,
     /// Changed or replaced skills left in place as user-owned folders during recovery or rollback.
     pub kept_skills: Vec<String>,
+    /// Changed agents left in place as the user's during recovery or rollback (bhishma L8).
+    pub kept_agents: Vec<String>,
     pub case: &'static str,
 }
 
@@ -391,16 +399,24 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         _ => "fresh",
     };
     // Every exit reports folders retained by recovery, even when a later installer attempt fails.
-    let kept_skills = std::cell::RefCell::new(Vec::<String>::new());
+    let kept = std::cell::RefCell::new(extras::Kept::default());
     let done = |report: Report, backup: Option<String>| {
         audit(ctx, prep, case, &report);
-        let mut kept_skills = kept_skills.borrow().clone();
-        kept_skills.sort();
-        kept_skills.dedup();
-        Done { report, backup, case, kept_skills }
+        let mut k = kept.borrow().clone();
+        for v in [&mut k.agents, &mut k.skills] {
+            v.sort();
+            v.dedup();
+        }
+        Done { report, backup, case, kept_skills: k.skills, kept_agents: k.agents }
     };
     let fail = |reason: &'static str| done(Report::new(Outcome::Failed, Some(reason), None), None);
     let Ok(place) = Place::open(m.home, m.data, m.uid) else { return fail("not_writable") };
+    // Take away what `added` names, and record anything kept as the user's so Setup keeps naming it (bhishma L8).
+    let remove_extras = |added: &extras::Added| -> bool {
+        let ok = extras::remove(&place.claude, &place.skills, &place.work, m.uid, added, &mut kept.borrow_mut());
+        let _ = placed::note_kept(m.data, added, &kept.borrow());
+        ok
+    };
     let _lock = match lock(&place) {
         Ok(l) => l,
         Err(r) => return fail(r),
@@ -418,7 +434,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         let back = place.workflows_dir(m.uid).is_ok_and(|wf| workflows::restore(&wf, &workflows::Snapshot(b.workflows.clone())).is_ok());
         let sig_back = restore_sig(m.home, &SigState { sig: b.sig.clone(), flag: b.flag });
         // The agents and skills that install was adding go too (only ones that are still what it wrote).
-        let extras_back = extras::remove(&place.claude, &place.skills, &place.work, m.uid, &b.added, &mut kept_skills.borrow_mut());
+        let extras_back = remove_extras(&b.added);
         if !(back && sig_back && extras_back) {
             let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, "rollback_failed");
             return done(Report::new(Outcome::Broken, Some("rollback_failed"), None), None);
@@ -484,7 +500,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
     let journal = match place.save_before(&journal, place::Before { workflows: snap.0.clone(), sig: sig.sig.clone(), flag: sig.flag, added: added.clone() }) {
         Ok(j) => j,
         Err(_) => {
-            let _ = extras::remove(&place.claude, &place.skills, &place.work, m.uid, &added, &mut kept_skills.borrow_mut());
+            let _ = remove_extras(&added);
             if place.roll_back(&journal).is_err() {
                 let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, "rollback_failed");
                 return done(Report::new(Outcome::Broken, Some("rollback_failed"), None), None);
@@ -510,7 +526,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         // Everything outside the folder goes back first; the journal is cleared only by the folder rollback, after it,
         // and only once the workflows and signature were confirmed (Codex P1 on #213). Otherwise the journal stays,
         // runs stay off and the next consented run restores them again from it.
-        let outside = workflows::restore(&wf, &snap).is_ok() & restore_sig(m.home, &sig) & extras::remove(&place.claude, &place.skills, &place.work, m.uid, &added, &mut kept_skills.borrow_mut());
+        let outside = workflows::restore(&wf, &snap).is_ok() & restore_sig(m.home, &sig) & remove_extras(&added);
         let ok = outside && place.roll_back(&journal).is_ok();
         if let Some(k) = key {
             let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, k);
@@ -573,6 +589,9 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
     match place.commit(&journal, &prep.engine.version, &m.pin.sha256) {
         Ok(backup) => {
             let _ = ctx.marks.clear(ID);
+            // What this install placed, with its hashes: never offered again once removed (L4), named in Setup once
+            // changed (L8).
+            let _ = placed::note_placed(m.data, &place.claude, &place.skills, m.uid, &added);
             done(Report { version: Some(prep.engine.version.clone()), ..Report::new(Outcome::Installed, None, exit) }, backup)
         }
         // Once the journal is Committed the verified install is kept: the next consented run finishes it, and the

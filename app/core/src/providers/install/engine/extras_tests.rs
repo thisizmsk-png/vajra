@@ -312,9 +312,9 @@ fn a_legacy_journal_cannot_authorise_removing_a_placed_skill_without_content_evi
         skill.as_object_mut().unwrap().remove("contents");
     }
     let legacy: Added = serde_json::from_value(json).unwrap();
-    let mut kept = Vec::new();
+    let mut kept = Kept::default();
     assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy, &mut kept));
-    assert_eq!(kept, ["spec", "testing"]);
+    assert_eq!(kept.skills, ["spec", "testing"]);
     assert_eq!(std::fs::read(w.skills().join("spec/SKILL.md")).unwrap(), b"# spec");
     assert_eq!(std::fs::read(w.skills().join("testing/SKILL.md")).unwrap(), b"# testing");
 }
@@ -349,8 +349,10 @@ fn an_identical_agent_appearing_after_staging_is_never_owned_by_rollback() {
     std::fs::create_dir_all(w.agents()).unwrap();
     std::fs::write(w.agents().join("arjuna.md"), b"# arjuna").unwrap();
     super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
-    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut Vec::new()));
+    let mut kept = Kept::default();
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut kept));
     assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna");
+    assert!(kept.agents.is_empty(), "a file that was never this install's is not reported as kept");
     assert!(place.strays().is_empty(), "unused staged agents are discarded");
 }
 
@@ -366,7 +368,7 @@ fn a_hash_only_legacy_agent_journal_cannot_authorise_unlinking_an_identical_file
         json["agents"][name] = sha256_hex(bytes).into();
     }
     let legacy: Added = serde_json::from_value(json).unwrap();
-    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy, &mut Vec::new()));
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy, &mut Kept::default()));
     assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna");
     assert_eq!(std::fs::read(w.agents().join("bhima.md")).unwrap(), b"# bhima");
 }
@@ -379,11 +381,11 @@ fn an_unchanged_skill_that_cannot_be_removed_still_reports_failed_rollback() {
     let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
     super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
     private(&w.skills(), 0o555);
-    let mut kept = Vec::new();
+    let mut kept = Kept::default();
     let complete = remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut kept);
     private(&w.skills(), 0o755);
     assert!(!complete, "an unchanged tree's failed removal is a rollback failure");
-    assert!(kept.is_empty(), "not a changed user-owned folder");
+    assert!(kept.skills.is_empty() && kept.agents.is_empty(), "not a changed user-owned folder");
     assert!(w.skills().join("spec/SKILL.md").is_file());
 }
 
@@ -419,7 +421,9 @@ fn removal_leaves_anything_that_changed_since_it_was_placed() {
     std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
     std::fs::create_dir_all(w.skills().join("spec")).unwrap();
     std::fs::write(w.skills().join("spec/SKILL.md"), "replaced since").unwrap();
-    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut Vec::new()));
+    let mut kept = Kept::default();
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut kept));
+    assert_eq!(kept, Kept { agents: vec!["arjuna.md".into()], skills: vec!["spec".into()] }, "both changed entries are named (bhishma L8)");
     assert_eq!(names(&w.agents()), ["arjuna.md"]);
     assert_eq!(std::fs::read_to_string(w.agents().join("arjuna.md")).unwrap(), "edited since");
     assert_eq!(names(&w.skills()), ["spec"]);
@@ -482,18 +486,75 @@ fn the_absent_count_follows_links() {
 }
 
 /// What the Set up list reports: unknown with no engine, the count the installed engine's own agents are short by
-/// after the app's install it is zero.
+/// after the app's install it is zero. An agent the owner deleted after Vajra placed it is not "missing" and is not
+/// offered again (bhishma L4) until the owner asks for it back.
 #[test]
 fn the_setup_list_count_is_unknown_without_an_engine_and_zero_after_an_install() {
     let w = World::new("setup-count", GOOD);
-    assert_eq!(agents_missing(&w.home), None);
+    assert_eq!(agents_missing(&w.home, &w.data), None);
     assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
-    assert_eq!(agents_missing(&w.home), Some(0));
+    assert_eq!(agents_missing(&w.home, &w.data), Some(0));
     std::fs::remove_file(w.agents().join("bhima.md")).unwrap();
-    assert_eq!(agents_missing(&w.home), Some(1));
-    // The same one-click install puts it back (a Repair), and the consent names it.
+    assert_eq!(agents_missing(&w.home, &w.data), Some(0), "the owner removed it");
+    let update = w.plan();
+    assert!(adds(&update).0.is_empty(), "a deleted agent is not re-offered on the next install");
+    assert_eq!(w.run(&update).report.outcome, Outcome::Installed);
+    assert!(!w.agents().join("bhima.md").exists());
+    // "Offer it again" in Setup forgets the name: the next one-click install puts it back, and the consent names it.
+    assert!(super::super::placed::decide(&w.data, super::super::placed::Which::Agent, "bhima.md", false).unwrap());
+    assert_eq!(agents_missing(&w.home, &w.data), Some(1));
     let repair = w.plan();
     assert_eq!(adds(&repair).0, ["bhima.md"]);
     assert_eq!(w.run(&repair).report.outcome, Outcome::Installed);
-    assert_eq!(agents_missing(&w.home), Some(0));
+    assert_eq!(agents_missing(&w.home, &w.data), Some(0));
+}
+
+fn placed_states(w: &World) -> Vec<(&'static str, String, &'static str)> {
+    super::super::placed::status(&w.home, &w.data).into_iter().map(|i| (i.kind, i.name, i.state)).collect()
+}
+
+/// bhishma L8 and L4: a committed install records exactly what it placed (never the user's own entries of the same
+/// names), Setup names an edit, and a deleted skill is not re-offered.
+#[test]
+fn an_install_records_only_what_it_placed_and_setup_names_later_edits() {
+    let w = World::new("record", GOOD);
+    std::fs::create_dir_all(w.agents()).unwrap();
+    std::fs::write(w.agents().join("arjuna.md"), "my own arjuna").unwrap();
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    let r = super::super::placed::load(&w.data);
+    assert_eq!(r.agents.keys().collect::<Vec<_>>(), ["bhima.md"], "the user's own arjuna is not Vajra's");
+    assert_eq!(r.skills.keys().collect::<Vec<_>>(), ["spec", "testing"]);
+    assert!(placed_states(&w).is_empty());
+    std::fs::write(w.agents().join("arjuna.md"), "edited again").unwrap();
+    std::fs::write(w.skills().join("spec/SKILL.md"), "my edits").unwrap();
+    std::fs::write(w.agents().join("bhima.md"), "my bhima").unwrap();
+    std::fs::remove_dir_all(w.skills().join("testing")).unwrap();
+    assert_eq!(placed_states(&w), [("agent", "bhima.md".to_string(), "changed"), ("skill", "spec".to_string(), "changed"), ("skill", "testing".to_string(), "removed")]);
+    assert_eq!(adds(&w.plan()), (Vec::new(), Vec::new()), "the deleted skill is not offered again");
+}
+
+/// bhishma L7 and L8: a changed skill or agent that a crash recovery keeps as the user's stays named in Setup after
+/// the install result is gone, until the owner keeps it as theirs.
+#[test]
+fn what_a_recovery_keeps_is_recorded_until_the_owner_keeps_it() {
+    let w = World::new("record-kept", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+    let j = place.swap_in(&staged, &p.found).unwrap();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added: added.clone() }).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    std::fs::write(w.skills().join("spec/SKILL.md"), "my edits").unwrap();
+    std::fs::write(w.agents().join("arjuna.md"), "my arjuna").unwrap();
+    let d = w.run(&w.plan());
+    assert_eq!(d.report.outcome, Outcome::Installed, "{:?}", d.report);
+    assert_eq!((d.kept_agents.as_slice(), d.kept_skills.as_slice()), (["arjuna.md".to_string()].as_slice(), ["spec".to_string()].as_slice()));
+    assert_eq!(placed_states(&w), [("agent", "arjuna.md".to_string(), "changed"), ("skill", "spec".to_string(), "changed")]);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed, "a later install is not blocked");
+    assert_eq!(placed_states(&w).len(), 2, "still named after the result is gone");
+    assert!(super::super::placed::decide(&w.data, super::super::placed::Which::Skill, "spec", true).unwrap());
+    assert!(super::super::placed::decide(&w.data, super::super::placed::Which::Agent, "arjuna.md", true).unwrap());
+    assert!(placed_states(&w).is_empty());
+    assert_eq!(std::fs::read_to_string(w.skills().join("spec/SKILL.md")).unwrap(), "my edits", "the owner's edits are never touched");
 }

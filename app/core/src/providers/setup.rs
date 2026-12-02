@@ -76,6 +76,9 @@ pub struct EngineRow {
     /// How many of the agents the installed engine's workflows call are not in Claude Code's agents folder. Null when
     /// no engine copy is installed (it names them). The engine install adds them; nothing is replaced.
     pub agents_missing: Option<usize>,
+    /// The agents and skills an engine install placed that are changed or gone since, and that the owner has not kept
+    /// as theirs (bhishma L4, L8): each `{ kind, name, state }`. A removed one is never offered again.
+    pub placed: Vec<crate::providers::install::engine::placed::Item>,
 }
 
 /// The engine-scripts row: `installed` is the file detection, `installing` whether the install lock is held now,
@@ -99,6 +102,7 @@ pub fn engine_row(installed: bool, installing: bool, interrupted: bool, marks: &
         reason: None,
         line: None,
         agents_missing: None,
+        placed: Vec::new(),
     }
 }
 

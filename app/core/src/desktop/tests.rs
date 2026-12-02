@@ -6199,6 +6199,36 @@ fn the_terminal_line_installs_from_the_bundled_engine_on_a_clean_mac() {
     assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&json!("skills_copy"), &Value::Null), "{l}");
 }
 
+/// bhishma L4, L7 and L8 on #332: Setup names an engine-placed skill that changed or an agent that is gone, and the
+/// owner's choice writes only the app's record (nothing in Claude Code's folders).
+#[test]
+fn setup_names_changed_placed_entries_and_the_owner_keeps_or_offers_them() {
+    use crate::providers::install::engine::placed;
+    let t = Tmp::new();
+    let app = t.app();
+    let skill = t.home().join(".claude/skills/spec");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "my edits").unwrap();
+    let hash = crate::providers::install::engine::pack::sha256_hex(b"# spec");
+    let record = json!({ "agents": { "bhima.md": { "sha256": hash } }, "skills": { "spec": { "contents": { "SKILL.md": hash } } } });
+    fs::write(t.0.join("data").join(placed::FILE), record.to_string()).unwrap();
+    let l = app.setup_list().unwrap();
+    assert_eq!(l["engine"]["placed"], json!([{ "kind": "agent", "name": "bhima.md", "state": "removed" }, { "kind": "skill", "name": "spec", "state": "changed" }]), "{l}");
+    app.setup_placed("skill", "spec", "keep").unwrap();
+    app.setup_placed("agent", "bhima.md", "offer").unwrap();
+    assert_eq!(app.setup_list().unwrap()["engine"]["placed"], json!([]));
+    assert_eq!(fs::read_to_string(skill.join("SKILL.md")).unwrap(), "my edits", "the folder is never touched");
+    for (kind, name, action, want) in [
+        ("tool", "spec", "keep", "bad_request"),
+        ("skill", "spec", "delete", "bad_request"),
+        ("skill", "../spec", "keep", "bad_request"),
+        ("skill", ".hidden", "keep", "bad_request"),
+        ("agent", "bhima.md", "keep", "not_found"),
+    ] {
+        assert_eq!(code(&app.setup_placed(kind, name, action).unwrap_err()), want, "{kind} {name} {action}");
+    }
+}
+
 // ---------------------------------------------------------------- ADR 16.6 at startup
 
 /// A stored baseline copy with no anchor: `take_or_load` calls it tampered, so the app opens with agents off.

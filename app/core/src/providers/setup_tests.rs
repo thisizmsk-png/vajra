@@ -204,7 +204,7 @@ fn no_mcp_or_control_tool_can_reach_set_up_or_sign_in() {
     // example drives no install either.
     let banned = [
         "providers::setup", "open_sign_in", "SignInCommand", "setup_sign_in_command", "setup_list", "userpath::refresh",
-        "providers::install", "setup_plan", "setup_consent", "setup_run", "spawn_setup", "Consents",
+        "providers::install", "setup_plan", "setup_consent", "setup_run", "setup_placed", "spawn_setup", "Consents",
     ];
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut dirs = vec![root.join("src/control"), root.join("examples")];

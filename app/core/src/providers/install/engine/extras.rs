@@ -91,6 +91,14 @@ enum AgentsDir {
     Unmanaged,
 }
 
+/// `~/.claude/agents` when it is the user's own private folder (the only kind an install places agents in).
+pub fn agents_folder(claude: &Dir, uid: u32) -> Option<Dir> {
+    match agents_dir(claude, uid) {
+        Ok(AgentsDir::Ours(d)) => Some(d),
+        _ => None,
+    }
+}
+
 fn agents_dir(claude: &Dir, uid: u32) -> Result<AgentsDir, Refused> {
     match claude.stat_at(AGENTS).map_err(|_| Refused::Io)? {
         None => Ok(AgentsDir::Absent),
@@ -130,6 +138,13 @@ pub fn missing(claude: Option<&Dir>, skills: Option<&Dir>, uid: u32, s: &Shipped
     Ok(Missing { agents, skills })
 }
 
+/// The changed agents and skills a recovery or rollback left in place as the user's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub agents: Vec<String>,
+    pub skills: Vec<String>,
+}
+
 /// What an install is adding, saved in the journal before any of it is placed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Added {
@@ -161,6 +176,11 @@ impl Agent {
         let Self::Staged { dev, ino, sha256, .. } = self else { return false };
         dir.stat_at(name).is_ok_and(|st| st.is_some_and(|st| st.kind == Kind::File && st.nlink == 1 && (st.dev, st.ino) == (*dev, *ino)))
             && dir.read(name, MAX_AGENT).is_ok_and(|bytes| sha256_hex(&bytes) == *sha256)
+    }
+
+    /// Whether `dir/name` is still the single file this install placed, with the bytes it wrote.
+    pub fn placed(&self, dir: &Dir, name: &str) -> bool {
+        self.unchanged(dir, name)
     }
 
     fn discard(&self, work: &Dir) -> bool {
@@ -388,9 +408,10 @@ pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) ->
 
 /// Take away what `added` names, wherever the install got to: an agent only while it is a single regular file with
 /// the bytes that were written, a placed skill only while its identity and every name and byte match staging.
-/// Anything else is someone else's by now and stays, with kept skill names returned for the install result. A changed
+/// Anything else is someone else's by now and stays, with the kept names returned for the install result. A changed
 /// tree is a completed recovery step; false is reserved for cleanup that could not be completed.
-pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added, kept_skills: &mut Vec<String>) -> bool {
+pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added, kept: &mut Kept) -> bool {
+    let kept_skills = &mut kept.skills;
     let mut ok = true;
     if !added.agents.is_empty() {
         if let Ok(AgentsDir::Ours(dir)) = agents_dir(claude, uid) {
@@ -399,6 +420,9 @@ pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added, k
                     Ok(Some(st)) if st.kind == Kind::File && st.nlink == 1 => {
                         if agent.unchanged(&dir, name) {
                             ok &= dir.remove_file(name).is_ok();
+                        } else if matches!(agent, Agent::Staged { dev, ino, .. } if (st.dev, st.ino) == (*dev, *ino)) {
+                            // The file this install wrote, changed since: left as the user's, and named (bhishma L8).
+                            kept.agents.push(name.clone());
                         }
                     }
                     Ok(_) => {}
@@ -435,10 +459,13 @@ pub fn agents_absent(home: &std::path::Path, names: impl IntoIterator<Item = Str
 }
 
 /// How many of the installed engine's own bundled agents (`skills/vajra/bundled-agents/*.md`) have no file in
-/// `~/.claude/agents`. None when no engine copy is there to say which agents it needs. Read only: two folder listings.
-pub fn agents_missing(home: &std::path::Path) -> Option<usize> {
+/// `~/.claude/agents`. None when no engine copy is there to say which agents it needs. An agent Vajra placed before
+/// (named in the app's record in `data`) is not counted: if it is gone, the owner removed it and no install adds it
+/// back (bhishma L4). Read only: two folder listings and the record.
+pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<usize> {
     let bundled = home.join(".claude/skills").join(super::place::SKILL).join("bundled-agents");
-    let names: Vec<String> = std::fs::read_dir(bundled).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| plain(n) && n.ends_with(".md")).collect();
+    let placed = super::placed::load(data);
+    let names: Vec<String> = std::fs::read_dir(bundled).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| plain(n) && n.ends_with(".md") && !placed.agents.contains_key(n)).collect();
     Some(agents_absent(home, names))
 }
 

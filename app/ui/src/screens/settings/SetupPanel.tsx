@@ -6,7 +6,7 @@ import { Button, Text } from "../../../components/ui/base";
 import { S } from "../../../strings";
 import { api } from "../../ipc";
 import { parseSetupList, parseSetupPlan, parseSetupRun } from "../../setupContract";
-import type { RunReport, SetupList, SetupPlan, SetupRow } from "../../setupContract";
+import type { PlacedItem, RunReport, SetupList, SetupPlan, SetupRow } from "../../setupContract";
 import { LoadingRows, Problem, problemDetail } from "../states";
 import { ProviderIcon } from "../ProviderIcon";
 import { openSignIn } from "../../terminal/TerminalDock";
@@ -192,7 +192,12 @@ export function OneClick({ row, reload, opened, guided = false, label, why }: { 
       </dl>
   );
   const noteLines = p.notes.map((n) => notes[n] && <Text key={n} variant="body-sm" muted>{notes[n]}</Text>);
-  const keptSkills = s.at === "done" && s.report.kept_skills.map((name) => <Text key={name} variant="body-sm">{C.engineKeptSkill(name)}</Text>);
+  const keptSkills = s.at === "done" && (
+    <>
+      {s.report.kept_agents.map((name) => <Text key={`a-${name}`} variant="body-sm">{C.engineKeptAgent(name)}</Text>)}
+      {s.report.kept_skills.map((name) => <Text key={`s-${name}`} variant="body-sm">{C.engineKeptSkill(name)}</Text>)}
+    </>
+  );
   const progress = (
     <>
       {s.at === "running" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.running}</Text></p>}
@@ -311,6 +316,40 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
         </div>
       )}
       {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} />}
+      {(engine.placed?.length ?? 0) > 0 && <Placed items={engine.placed ?? []} reload={reload} />}
+    </section>
+  );
+}
+
+/** bhishma L4, L7, L8 on PR 332: what an engine install placed that changed or went since. A changed one can be kept as
+ * the owner's (no longer listed); a removed one can be added back by the next engine install. Neither button touches
+ * the folder or file itself. */
+function Placed({ items, reload }: { items: PlacedItem[]; reload: () => Promise<void> }) {
+  const id = useId();
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const decide = (i: PlacedItem, action: "keep" | "offer") => {
+    setBusy(`${i.kind}:${i.name}`);
+    setError("");
+    api.setupPlaced(i.kind, i.name, action).then(() => reload(), (e) => setError(problemDetail(e))).finally(() => setBusy(""));
+  };
+  return (
+    <section className="v-setup__steps" aria-labelledby={id}>
+      <h4 id={id} className="v-prov__title">{C.placedTitle}</h4>
+      <Text variant="body-sm" muted>{C.placedLede}</Text>
+      <ul className="v-setup__cmds v-setup__placed">
+        {items.map((i) => (
+          <li key={`${i.kind}:${i.name}`}>
+            <span className="v-setup__tool">{C.placedState[i.state]}</span>
+            <code className="v-prov__path">{C.placedPath(i.kind, i.name)}</code>
+            <span className="v-setup__actions">
+              {i.state === "removed" && <Button size="sm" variant="ghost" disabled={busy !== ""} aria-label={C.placedOfferLabel(i.name)} onClick={() => decide(i, "offer")}>{C.placedOffer}</Button>}
+              <Button size="sm" variant="ghost" disabled={busy !== ""} aria-label={C.placedKeepLabel(i.name)} onClick={() => decide(i, "keep")}>{C.placedKeep}</Button>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {error && <Problem title={C.placedFailed} detail={error} />}
     </section>
   );
 }
