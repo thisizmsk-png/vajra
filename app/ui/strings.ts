@@ -399,9 +399,13 @@ export const S = {
   },
   column: {
     label: (name: string) => `${name} project`,
-    leading: (runId: string) => `Leading run ${runId}`,
+    /** The Director-General oversees; the Run lead leads (owner rule, 2 Dec). */
+    leading: (runId: string) => `Overseeing run ${runId}`,
     /** Several runs of the project are live (ADR-15 D5a). */
-    leadingMany: (n: number) => `Leading ${n} runs`,
+    leadingMany: (n: number) => `Overseeing ${n} runs`,
+    /** The Run lead's row under a live run: it opens that run's tree. */
+    runLeadRow: "Run lead",
+    runLeadLabel: (runId: string) => `Run lead, run ${runId}. Open its tree of workers`,
     /** The heading over one live run's workers when several are live. */
     runGroup: (runId: string) => `Run ${runId}`,
     noRun: "No run active",

@@ -319,6 +319,7 @@ function Frame() {
             <ProjectColumn project={project} campaigns={current.campaigns} crews={crews} route={route} liveCampaigns={P.liveCampaigns ?? null}
               onOrch={() => go("orch", {}, pid)}
               onWorker={(w, c) => go("worker", { slug: c.campaign, id: c.runId, worker: w.id }, pid)}
+              onRunLead={(c) => go("crew", { slug: c.campaign, id: c.runId }, pid)}
               onSession={(s) => go("review", { slug: s }, pid)} />
           )}
           <div className="v-center">

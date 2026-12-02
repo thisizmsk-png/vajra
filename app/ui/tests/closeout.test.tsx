@@ -62,6 +62,22 @@ describe("closing finished workers: sidebar", () => {
     expect(picked).toEqual(["r2:w-open", "r1:w-open"]);
   });
 
+  // S1: the Director-General oversees, each live run has a Run lead row, and that run's workers sit under it.
+  it("shows a Run lead row per live run, with its workers nested under it, and the row opens that run", () => {
+    setTransport(fakeIpc({ closeout_status: rows }).transport);
+    const opened: string[] = [];
+    render(<ProjectColumn project={project} campaigns={[]} crews={[crew]} route={{ screen: "orch", params: {}, project: "p_1" }} onOrch={() => {}}
+      onWorker={() => {}} onRunLead={(c) => opened.push(c.runId)} onSession={() => {}} />);
+    const group = screen.getByRole("group", { name: S.column.runGroup("r1") });
+    const lead = within(group).getByRole("button", { name: S.column.runLeadLabel("r1") });
+    // The lead comes first, and the workers are inside the same group, after it.
+    expect(lead.compareDocumentPosition(within(group).getByText("Backend")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText(S.column.leading("r1"))).toBeTruthy();
+    expect(screen.queryByText(/^Leading/)).toBeNull();
+    fireEvent.click(lead);
+    expect(opened).toEqual(["r1"]);
+  });
+
   it("Close finished sends one guarded action and lists what it kept and why", async () => {
     const f = fakeIpc({
       closeout_status: rows,
