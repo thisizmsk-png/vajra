@@ -239,7 +239,10 @@ export type LeadStatus = {
   project_name?: string | null;
   /** When unavailable because of the project store: `not_a_project`, `project_archived` or `project_missing`. For
    *  `not_a_project`, `action: "add_project"` and the folder `path` let the window offer to add it (decision Q1). */
-  error?: "not_a_project" | "project_archived" | "project_missing"; action?: "add_project"; path?: string;
+  error?: "not_a_project" | "project_archived" | "project_missing"; path?: string;
+  /** M1: when unavailable, what to do in words, read before anyone types. `action` says which fix the window links to:
+   *  `open_setup` (a setup step fails) or `install_claude` (no Claude Code found). */
+  fix?: string; action?: "add_project" | "open_setup" | "install_claude";
 };
 export type NewConversation = { project_id: string; generation: number; stream: string };
 /** ADR-14 (read-only, B1): a task waiting on the human. `body` and `context` are untrusted text, shown as plain text. */

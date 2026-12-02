@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
 import { diffLines, parseSandboxPlan, parseSandboxResult } from "../src/sandboxContract";
 import { SandboxPanel, SandboxSheet, sandboxState } from "../src/screens/settings/SandboxSheet";
-import { failure } from "../src/screens/orch/dgApi";
 import { noteSandboxApply } from "../src/welcome/facts";
 import { derive } from "../src/welcome/model";
 import { S } from "../strings";
@@ -373,10 +372,3 @@ describe("Settings > Providers > OS sandbox", () => {
   });
 });
 
-describe("the Director-General's sandbox refusal", () => {
-  it("carries the action that opens the reviewed change", () => {
-    const f = failure({ error: "lead_guard_missing", detail: "needs the sandbox", action: "enable_sandbox" });
-    expect(f.action).toBe("enable_sandbox");
-    expect(failure({ error: "lead_guard_missing", detail: "pre-tool-use.sh is missing" }).action).toBeUndefined();
-  });
-});

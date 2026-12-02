@@ -112,26 +112,17 @@ describe("Director-General conversation", () => {
     expect((composer() as HTMLTextAreaElement).value).toBe("Again?");
   });
 
-  it("Given the OS sandbox is off, When I ask, Then Turn on the sandbox opens the reviewed change, and after it passes I can ask again", async () => {
-    const plan = { schema: "vajra.sandbox_plan/1", busy: false, plan: { settings: "/Users/me/.claude/settings.json", policy: "/Users/me/.claude/skills/vajra/config/sandbox.json", exists: true, changes: [{ path: "sandbox.filesystem.denyWrite", op: "append", after: "~/Library/Application Support/VajraDesktop" }], hash: "cd".repeat(32) } };
-    const { f } = mount({
-      ask_lead: () => { throw { error: "lead_guard_missing", detail: "Asking the Director-General needs Claude Code's OS sandbox.", action: "enable_sandbox" }; },
-      sandbox_plan: plan,
-      sandbox_consent: { token: "t".repeat(32) },
-      sandbox_apply: { outcome: "applied", reason: null, backup: null, doctor: { active: true, lines: [] } },
-    });
-    await screen.findByRole("log", { name: S.dg.transcript });
-    fireEvent.change(composer(), { target: { value: "Plan the next run" } });
-    fireEvent.click(screen.getByRole("button", { name: S.dg.send }));
-    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.turnOn }));
-    // The exact change is shown before anything is written.
-    expect((await screen.findByLabelText(S.sandbox.diffLabel)).textContent).toContain("VajraDesktop");
-    expect(f.calls.some((c) => c.cmd === "sandbox_apply")).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: S.sandbox.apply }));
-    expect(await screen.findByText(S.sandbox.outcome.applied)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: S.dg.sandboxAskAgain }));
-    expect(screen.queryByRole("button", { name: S.sandbox.turnOn })).toBeNull();
-    expect((composer() as HTMLTextAreaElement).value).toBe("Plan the next run");
+  it("Given an ask would be refused, Then before I type the header says why, the fix is shown with Continue setup, and Send is off", async () => {
+    const why = "Vajra's setup isn't finished, so the Director-General can't answer yet.";
+    const { f } = mount({ lead_status: { available: false, busy: false, name: "Director-General", read_only_reason: why, fix: "Finish the steps in Setup, then come back here.", action: "open_setup" } });
+    expect(await screen.findByText(why)).toBeTruthy();
+    expect(screen.getByText("Finish the steps in Setup, then come back here.")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: S.dg.setup.open }).length).toBeGreaterThan(0);
+    fireEvent.change(composer(), { target: { value: "Hi" } });
+    const send = screen.getByRole("button", { name: S.dg.send });
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(send);
+    expect(f.calls.some((c) => c.cmd === "ask_lead")).toBe(false);
   });
 
   it("Given another guard refusal, Then no sandbox action is offered", async () => {

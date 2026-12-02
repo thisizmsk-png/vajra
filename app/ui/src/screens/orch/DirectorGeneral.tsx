@@ -22,7 +22,6 @@ import { toHash } from "../../router";
 import { Empty, LoadingRows, Problem } from "../states";
 import type { ProposalOverride } from "../../accountsContract";
 import { Home } from "../home/Home";
-import { SandboxSheet } from "../settings/SandboxSheet";
 import { actionId, dg, envelope, useDgReload } from "./dgApi";
 import type { Outcome, Target } from "./dgApi";
 import { toolCalls, turnRows } from "./transcript";
@@ -89,8 +88,6 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
   const [echo, setEcho] = useState<string | null>(null);
   const [askId, setAskId] = useState<string | null>(null);
   const [askErr, setAskErr] = useState("");
-  // AC-3.4.10: the ask was refused because the OS sandbox is off; the window offers the reviewed change.
-  const [needsSandbox, setNeedsSandbox] = useState(false);
   const [sending, setSending] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const pane = useRef<HTMLDivElement>(null);
@@ -310,7 +307,6 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
     const r = await dg.ask(callTarget, envelope(target, actionId(), generation), text);
     setSending(false);
     if (!still(key, at)) return false;
-    setNeedsSandbox(!r.ok && r.action === "enable_sandbox");
     if (!r.ok) { setEcho(null); setAskErr(r.outcome.text); return false; }
     setAskId(r.value.ask_id);
     if (typeof r.value.generation === "number") setGeneration(r.value.generation);
@@ -403,6 +399,8 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
           {embedded && <p className="v-subagents__lede">{S.dg.leadIs}</p>}
           {embedded?.intro}
           {!embedded && ctx.setup && <SetupStep href={setupHref} next={ctx.setupNext ?? "other"} />}
+
+          {st && !available && st.fix && <OffFix fix={st.fix} href={st.action === "open_setup" || st.action === "install_claude" ? setupHref : undefined} />}
           {agents && <SubAgentList agents={agents} />}
           <div role="log" aria-label={S.dg.transcript} aria-live="polite" className="v-dgv__log">
             {shown.length === 0 && !showEcho && st && (
@@ -418,7 +416,6 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
             {showEcho && <TurnView role="you" text={echo!} />}
             {busy && <p className="v-dgv__thinking" role="status"><i aria-hidden="true" />{S.dg.thinking}</p>}
           </div>
-          {needsSandbox && <SandboxOffer onOn={() => { setNeedsSandbox(false); setAskErr(""); }} />}
           {unseen && (
             <div className="v-dgv__fresh">
               <Button size="sm" variant="secondary" onClick={toNewest}>{S.dg.newOutput}</Button>
@@ -440,20 +437,6 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
         return embedded || !project ? box : <SteerScopeContext.Provider value={{ project: project.name, run: null }}>{box}</SteerScopeContext.Provider>;
       })()}
     </section>
-  );
-}
-
-/** The sandbox is off (AC-3.4.10): a "Turn on the sandbox" action that opens the reviewed change right here. After a
- *  passing check the refusal clears and the user can ask again. */
-function SandboxOffer({ onOn }: { onOn: () => void }) {
-  const [open, setOpen] = useState(false);
-  const [on, setOn] = useState(false);
-  return (
-    <Card className="v-dgv__sandbox">
-      {!open && <Button size="sm" onClick={() => setOpen(true)}>{S.sandbox.turnOn}</Button>}
-      {open && <SandboxSheet start done={(r) => { if (r.outcome === "applied") setOn(true); }} />}
-      {on && <Button size="sm" variant="ghost" onClick={onOn}>{S.dg.sandboxAskAgain}</Button>}
-    </Card>
   );
 }
 
@@ -490,6 +473,17 @@ function SetupStep({ href, next }: { href: string; next: string }) {
     <p className="v-dgv__setup" role="status">
       <span>{S.dg.setup.next[next] ?? S.dg.setup.next.other}</span>
       <a className="v-dgv__link" href={href}>{S.dg.setup.open}</a>
+    </p>
+  );
+}
+
+/** M1: the Director-General can't answer now. The status says why (in the header) and what to do, read before anyone
+ *  types; `href` opens the setup step that fixes it. */
+function OffFix({ fix, href }: { fix: string; href?: string }) {
+  return (
+    <p className="v-dgv__setup" role="status">
+      <span>{fix}</span>
+      {href && <a className="v-dgv__link" href={href}>{S.dg.setup.open}</a>}
     </p>
   );
 }

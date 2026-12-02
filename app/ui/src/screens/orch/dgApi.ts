@@ -27,8 +27,7 @@ export type Target = { projectId: string | null; runId: string | null };
 /** FG-11's envelope (ADR-15 §3.1). */
 export type Envelope = { action_id: string; project_id: string | null; expect_generation: number | null };
 export type Outcome = { kind: "pending" | "done" | "refused" | "unknown"; text: string };
-/** `action`: what the window can offer for this refusal. `enable_sandbox` (AC-3.4.10) opens the reviewed sandbox change. */
-export type Result<T> = { ok: true; value: T } | { ok: false; outcome: Outcome; code: string | null; action?: "enable_sandbox" };
+export type Result<T> = { ok: true; value: T } | { ok: false; outcome: Outcome; code: string | null };
 
 /** `provider_error` (H9): a worker's failure, typed by the core, which also owns the retry policy. The message arrives
  *  already redacted. Nothing here switches an account or a provider; moving a worker is a new pick the user confirms. */
@@ -64,11 +63,8 @@ export function actionId(): string {
 export const envelope = (t: Target, id: string, expect: number | null): Envelope => ({ action_id: id, project_id: t.projectId, expect_generation: expect });
 
 /** A failure as the receipt would say it: a core refusal with its reason, or unknown when no answer came back. */
-export function failure(e: unknown, changed = S.dg.receipt.changed): { outcome: Outcome; code: string | null; action?: "enable_sandbox" } {
+export function failure(e: unknown, changed = S.dg.receipt.changed): { outcome: Outcome; code: string | null } {
   if (!isIpcError(e)) return { outcome: { kind: "unknown", text: S.dg.receipt.unknown }, code: null };
-  if (e.error === "lead_guard_missing" && e.action === "enable_sandbox") {
-    return { outcome: { kind: "refused", text: S.dg.receipt.refused(errorText(e)) }, code: e.error, action: "enable_sandbox" };
-  }
   if (e.error === "proposal_changed" || e.error === "stale_generation") return { outcome: { kind: "refused", text: changed }, code: e.error };
   if (e.error === "lead_busy") return { outcome: { kind: "refused", text: S.dg.busy }, code: e.error };
   return { outcome: { kind: "refused", text: S.dg.receipt.refused(errorText(e)) }, code: e.error };

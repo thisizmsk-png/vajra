@@ -35,8 +35,6 @@ use crate::sessions::user_env;
 use crate::vajra::bridge::Request;
 use crate::vajra::preflight::find_on_path;
 
-#[cfg(test)]
-pub(super) use crate::control::lead::SANDBOX_NEEDED;
 /// `read_only` detail for a run loaded from the index whose directory the app has no record of.
 const NO_TRUSTED_CWD: &str = "the app has no trusted record of this run's directory (it was not asked about before the restart)";
 /// File name of the run's directory inside `<data>/control/lead/<run_id>/`.
@@ -263,6 +261,18 @@ fn status_off(why: String) -> Res {
     Ok(json!({"available": false, "read_only_reason": why, "busy": false, "name": orchestrator::NAME}))
 }
 
+/// `status_off` with what to do (`fix`, in words) and the action the window offers for it (`open_setup` links to the
+/// setup step, `install_claude` to the Claude Code row).
+fn status_fix(why: String, fix: &str, action: &str) -> Res {
+    let mut v = status_off(why)?;
+    v["fix"] = json!(fix);
+    v["action"] = json!(action);
+    Ok(v)
+}
+
+const CLAUDE_FIX: &str = "Install Claude Code in Setup, then come back here.";
+const SETUP_FIX: &str = "Finish the steps in Setup, then come back here.";
+
 /// `status_off` for a lookup that failed. A store refusal says which, so the window can offer "Add this folder as a
 /// project" (decision Q1).
 fn store_refusal(e: &LeadError) -> Res {
@@ -335,7 +345,20 @@ impl App {
         let off = status_off;
         let busy = lock(&self.lead.active).get(&orch.id).map(|a| a.ask_id.clone());
         if self.lead.bin().is_none() {
-            return off("claude not found".into());
+            return status_fix("claude not found".into(), CLAUDE_FIX, "install_claude");
+        }
+        // M1 (vajra-174): the cheap preconditions an ask checks before it spawns, read now, so the header says "can't
+        // answer" with the fix before the person types rather than after. An ask in flight already passed them.
+        if busy.is_none() {
+            if let Err(e) = self.ask_preconditions() {
+                let why = e.detail().unwrap_or_else(|| e.code().to_string());
+                // Agents off (git baseline) has its own fix; the setup step shows the same row.
+                let fix = self.workers.off_fix().filter(|f| !f.is_empty()).unwrap_or(SETUP_FIX);
+                return match e {
+                    LeadError::GuardMissing(_) | LeadError::DoctorFailed => status_fix(why, fix, "open_setup"),
+                    _ => off(why),
+                };
+            }
         }
         // ADR-15 2.1 states, each with its reason in words.
         let running = self.running_in_project(&orch.id);
@@ -1493,6 +1516,16 @@ impl App {
         Ok(())
     }
 
+    /// What `orchestrator_status` checks before anyone types: the same guard preconditions the ask checks, on the same
+    /// environment, so the header never reads "waiting for a question" for an ask that would be refused. The doctor
+    /// runs at most once per `DOCTOR_TTL` while it passes.
+    fn ask_preconditions(&self) -> Result<(), LeadError> {
+        if self.lead.closing.load(Ordering::SeqCst) {
+            return Err(LeadError::ShuttingDown);
+        }
+        self.guard_preconditions(&self.lead.env())
+    }
+
     /// Nothing is spawned unless every one of these holds: the guard script is a regular file, the doctor passes,
     /// and the Lead's environment keeps `HOME` and a `PATH` that has `bash` and `jq` (without them the guard would
     /// fail closed and block every Lead tool).
@@ -1517,24 +1550,21 @@ impl App {
         Ok(())
     }
 
-    /// `vajra-doctor.sh` must pass, and it must report the OS sandbox with its denyWrite on the app dir as active.
-    /// Without the sandbox the worker guard is the only thing keeping a worker out of the files the Lead trusts
-    /// (its settings, MCP config and session mapping), so the Lead is unavailable rather than half-protected.
+    /// `vajra-doctor.sh` must pass. The OS sandbox is advisory here as everywhere (owner, 2 Dec): when it is off the
+    /// worker guard is the layer that keeps a worker out of the files the Director-General trusts, and the doctor only
+    /// warns, so the ask runs. The sandbox changes the proof wording, never whether the Director-General answers.
     fn doctor_ok(&self) -> Result<(), LeadError> {
-        let mut cache = lock(&self.lead.doctor);
-        if let Some((at, true)) = *cache {
-            if at.elapsed() < DOCTOR_TTL {
-                return Ok(());
-            }
+        if self.doctor_cached() == Some(true) {
+            return Ok(());
         }
-        let out = self.bridge.run(&Request::Doctor).ok().filter(|o| o.exit() == Some(0));
-        let verdict = match out {
-            None => Err(LeadError::DoctorFailed),
-            Some(o) if crate::providers::install::sandbox::rule_active(&o.stdout) => Ok(()),
-            Some(_) => Err(LeadError::SandboxOff),
-        };
-        *cache = Some((Instant::now(), verdict.is_ok()));
-        verdict
+        let ok = self.bridge.run(&Request::Doctor).ok().is_some_and(|o| o.exit() == Some(0));
+        *lock(&self.lead.doctor) = Some((Instant::now(), ok));
+        if ok { Ok(()) } else { Err(LeadError::DoctorFailed) }
+    }
+
+    /// The doctor's last verdict while it is fresh (`DOCTOR_TTL`), without running it: `None` when there is none.
+    fn doctor_cached(&self) -> Option<bool> {
+        (*lock(&self.lead.doctor)).filter(|(at, _)| at.elapsed() < DOCTOR_TTL).map(|(_, ok)| ok)
     }
 
     /// Write `<orchestrator dir>/{settings,mcp}.json` and check the settings file on disk is the generated one, byte for

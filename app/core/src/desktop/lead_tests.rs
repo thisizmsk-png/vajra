@@ -947,24 +947,57 @@ fn a_forged_lead_session_id_in_the_worker_writable_index_is_ignored() {
     assert!(stream_text(&t, &app).iter().all(|l| !l.contains("forged")));
 }
 
+/// Exit 0 with only WARN lines: exactly what the real doctor does when the sandbox and its denyWrite are off.
+const DOCTOR_SANDBOX_OFF: &str = "#!/bin/sh\necho 'WARN  OS sandbox is off (the enforced boundary; enable with /sandbox)'\necho 'WARN  Vajra Desktop denyWrite not active (the guard is the only layer for its control queue)'\nexit 0\n";
+
+/// M1 (vajra-174), owner 2 Dec: the sandbox is advisory for the Director-General too. With it off, the status reads
+/// available and the ask runs; the guard stays the layer that keeps workers out of the Director-General's files.
 #[test]
-fn lead_is_unavailable_when_the_doctor_passes_but_the_sandbox_denywrite_is_off() {
+fn the_director_general_answers_with_the_sandbox_off() {
     let t = Tmp::new();
     let app = t.app();
-    let doctor = t.home().join(".claude/skills/vajra/scripts/vajra-doctor.sh");
-    // Exit 0 with only WARN lines: exactly what the real doctor does when sandbox/denyWrite is off.
-    std::fs::write(&doctor, "#!/bin/sh\necho 'WARN  OS sandbox is off (the enforced boundary; enable with /sandbox)'\necho 'WARN  Vajra Desktop denyWrite not active (the guard is the only layer for its control queue)'\nexit 0\n").unwrap();
-    let e = app.ask_lead(RUN_ID, "hi").unwrap_err();
-    assert_eq!(code(&e), "lead_guard_missing");
-    assert!(e["detail"].as_str().unwrap_or_default()== SANDBOX_NEEDED, "{e}");
-    assert_eq!(e["action"], "enable_sandbox", "the window offers the reviewed change, not a bare /sandbox");
-    assert_eq!(e["reason"], "sandbox_off", "a typed reason the window maps to the setup step");
-    assert!(t.ledger().is_empty() && t.files("stdin.").is_empty(), "nothing recorded or spawned");
-    // Once the sandbox is on, the same ask goes through.
-    std::fs::write(&doctor, DOCTOR_OK).unwrap();
-    *lock(&app.lead.doctor) = None;
-    assert!(app.ask_lead(RUN_ID, "hi").is_ok());
-    wait_until("the ask", || idle(&app));
+    std::fs::write(t.home().join(".claude/skills/vajra/scripts/vajra-doctor.sh"), DOCTOR_SANDBOX_OFF).unwrap();
+    let st = app.lead_status(RUN_ID).unwrap();
+    assert_eq!(st["available"], true, "{st}");
+    assert!(st.get("fix").is_none(), "{st}");
+    app.ask_lead(RUN_ID, "hi").unwrap();
+    wait_until("the ask", || idle(&app) && t.ask_states().len() == 3);
+    assert!(!t.files("stdin.").is_empty(), "the Director-General was asked");
+}
+
+/// M1: when every ask would be refused for a reason other than the sandbox, the status says so, with what to do,
+/// before anyone types; and the ask then refuses the same way.
+#[test]
+fn the_status_says_unavailable_with_a_fix_before_an_ask_the_doctor_would_refuse() {
+    let t = Tmp::new();
+    let app = t.app();
+    std::fs::write(t.home().join(".claude/skills/vajra/scripts/vajra-doctor.sh"), "#!/bin/sh\necho 'FAIL  something'\nexit 1\n").unwrap();
+    let st = app.lead_status(RUN_ID).unwrap();
+    assert_eq!(st["available"], false, "{st}");
+    assert_eq!(st["read_only_reason"], crate::control::lead::DOCTOR_FAILED, "{st}");
+    assert_eq!((st["action"].as_str(), st["fix"].as_str().is_some_and(|f| f.contains("Setup"))), (Some("open_setup"), true), "{st}");
+    // The project form says the same.
+    let pid = app.projects.find_by_path(&t.repo()).unwrap().unwrap().id;
+    assert_eq!(app.lead_status_for_project(&pid).unwrap()["action"], "open_setup");
+    // The ask agrees with the status, and nothing was spawned.
+    assert_eq!(code(&app.ask_lead(RUN_ID, "hi").unwrap_err()), "lead_guard_missing");
+    assert!(t.files("stdin.").is_empty());
+    // Fixed: the status reads available again (a failing verdict is never cached as a pass).
+    std::fs::write(t.home().join(".claude/skills/vajra/scripts/vajra-doctor.sh"), DOCTOR_OK).unwrap();
+    assert_eq!(app.lead_status(RUN_ID).unwrap()["available"], true);
+}
+
+#[test]
+fn the_status_says_unavailable_when_the_guard_script_is_missing_or_claude_is_not_found() {
+    let t = Tmp::new();
+    let app = t.app();
+    std::fs::remove_file(t.home().join(super::GUARD_SCRIPT)).unwrap();
+    let st = app.lead_status(RUN_ID).unwrap();
+    assert_eq!((st["available"].as_bool(), st["action"].as_str()), (Some(false), Some("open_setup")), "{st}");
+    assert!(st["read_only_reason"].as_str().unwrap().contains("pre-tool-use.sh"), "{st}");
+    app.lead.set_bin(None);
+    let st = app.lead_status(RUN_ID).unwrap();
+    assert_eq!((st["available"].as_bool(), st["action"].as_str()), (Some(false), Some("install_claude")), "{st}");
 }
 
 #[test]
@@ -1542,7 +1575,9 @@ fn after_a_restart_another_runs_nonce_in_the_shared_history_is_redacted_when_b_i
     std::fs::create_dir_all(&proj).unwrap();
     let line = |text: String| json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}).to_string();
     std::fs::write(proj.join(format!("{lead_sid}.jsonl")), format!("{}\n{}\n", line(format!("run A used {nonce_a}")), line(format!("run B used {nonce_b}")))).unwrap();
-    // A fresh app: nothing in memory. Run B is the first one asked about.
+    // A fresh app: nothing in memory. Run B is the first one asked about. The earlier life is gone (a second app open on the
+    // same data folder would have agents off, and the status now says so before an ask).
+    drop(first);
     let app = App::open(&t.data(), &t.home()).unwrap();
     app.lead.set_bin(Some(t.bin("claude")));
     app.lead.set_env(vec![("HOME", t.home().into()), ("PATH", format!("{}:/usr/bin:/bin", t.0.join("bin").display()).into())]);
@@ -2209,10 +2244,6 @@ fn the_sandbox_turned_on_with_consent_lets_the_director_general_be_asked() {
     app.set_terminals_live(Arc::new(|| false));
     let settings = sandbox_home(&t, None);
     std::fs::write(&settings, "{\"model\": \"mine\", \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"my-notify.sh\"}]}]}}").unwrap();
-    // Off: the ask is refused with the action that opens the reviewed change.
-    let e = app.ask_lead(RUN_ID, "hi").unwrap_err();
-    assert_eq!((code(&e), e["action"].as_str()), ("lead_guard_missing", Some("enable_sandbox")), "{e}");
-    assert_eq!(e["detail"], SANDBOX_NEEDED);
     // The plan lists the change, the denyWrite entry included.
     let p = app.sandbox_plan().unwrap();
     let deny = &p["plan"]["changes"][0]["after"]["filesystem"]["denyWrite"];
@@ -2312,7 +2343,9 @@ fn a_doctor_that_still_fails_rolls_the_settings_back() {
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{\"model\": \"a\"}");
     // The backup is kept for the user.
     assert_eq!(std::fs::read_to_string(r["backup"].as_str().unwrap()).unwrap(), "{\"model\": \"a\"}");
-    assert_eq!(code(&app.ask_lead(RUN_ID, "hi").unwrap_err()), "lead_guard_missing");
+    // The sandbox stays off, which is advisory (owner, 2 Dec): the Director-General still answers.
+    assert!(app.ask_lead(RUN_ID, "hi").is_ok());
+    wait_until("the ask", || idle(&app));
     let audit = std::fs::read_to_string(t.home().join(".claude/vajra/audit.log")).unwrap_or_default();
     assert!(audit.contains("DENY desktop-control reason=\"sandbox-settings outcome=rolled_back"), "{audit}");
 }

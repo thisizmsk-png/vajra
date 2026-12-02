@@ -435,7 +435,6 @@ export const S = {
   },
   /** The project's Director-General conversation (FG-02, ADR-15 §2). Every label says Director-General (owner, 2026-11-08). */
   dg: {
-    sandboxAskAgain: "Ask again",
     showEarlier: "Show earlier messages",
     earlierFailed: "Could not load earlier messages.",
     newOutput: "New messages below",

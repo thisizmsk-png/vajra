@@ -85,6 +85,11 @@ impl WorkerHost {
         self.baseline.as_ref().map(|_| ()).map_err(|o| o.why.clone())
     }
 
+    /// While agents are off: what to do, in words (empty when only an action fixes it).
+    pub fn off_fix(&self) -> Option<&'static str> {
+        self.baseline.as_ref().err().map(|o| o.fix)
+    }
+
     /// While git is missing: the action that opens Apple's installer.
     pub fn install_action(&self) -> Option<&'static str> {
         self.baseline.as_ref().err().and_then(|o| o.action)
