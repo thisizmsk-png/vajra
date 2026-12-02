@@ -38,6 +38,9 @@ export const ICONS = {
   director: <><circle cx="8" cy="5" r="2.4" /><path d="M3.2 13.5c.6-2.6 2.5-4 4.8-4s4.2 1.4 4.8 4" /></>,
   /** A note on a dense row (a worker that ran on another model, or a provider error): the words sit beside it for readers. */
   alert: <><path d="M8 2.2 14.2 13H1.8Z" /><path d="M8 6.5v2.8M8 11.2v.1" /></>,
+  // The Return key (↵) for key caps: the system UI font has no such glyph, and asking for one makes WebKit load its
+  // whole fallback font list (about 25 fonts, several MB) into the page's process.
+  return: <><path d="M12.5 3.5v4a2 2 0 0 1-2 2H3.5" /><path d="m6 7-2.5 2.5L6 12" /></>,
 } satisfies Record<string, ReactNode>;
 export type IconName = keyof typeof ICONS;
 

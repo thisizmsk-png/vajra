@@ -160,4 +160,6 @@ textarea.v-input { height: auto; min-height: 72px; padding: var(--space-sm); res
 
 .v-kbd-group { display: inline-flex; gap: 3px; font: inherit; }
 .v-kbd { display: inline-block; min-width: 18px; height: 18px; padding: 0 4px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-surface); color: var(--c-text-muted); font: 500 11px/16px var(--font-ui); text-align: center; }
+/* A key drawn as an icon (Return) sits on the cap's text line, the size of its glyph. */
+.v-kbd__icon { display: inline-block; width: 10px; height: 10px; vertical-align: -1px; }
 .v-button--primary .v-kbd { background: transparent; border-color: var(--c-kbd-on-action); color: inherit; }

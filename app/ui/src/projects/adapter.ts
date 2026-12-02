@@ -8,7 +8,7 @@ import type { Campaign, EvidenceRow, InboxItem, ResumeTarget, RunOverview } from
 import { PROJECT_SCHEMA, validId } from "../projectContract";
 import type { Project as StoreProject } from "../projectContract";
 import { parseWorkerProvider } from "../workerProvider";
-import { runStalled } from "../screens/crew/crewLive";
+import { runStalled } from "../screens/crew/stall";
 import { parseWhen } from "../screens/when";
 import type { ActiveCrew, BoardCard, DayGroup, Lane, Project, ProjectId, ProjectSummary, SessionRow, SessionStatus, TabState } from "./contract";
 

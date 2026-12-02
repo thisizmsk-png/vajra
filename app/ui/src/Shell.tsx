@@ -17,7 +17,8 @@ import type { Current } from "./projects/current";
 import { ProjectTabs, stateText } from "./shell/ProjectTabs";
 import { ProjectColumn } from "./shell/ProjectColumn";
 import { FindRepos } from "./shell/FindRepos";
-import { ImportWorktrees } from "./shell/ImportWorktrees";
+// Mounted only while open, so its code loads on the first open, not at startup (the idle memory gate).
+const ImportWorktrees = lazy(() => import("./shell/ImportWorktrees").then((m) => ({ default: m.ImportWorktrees })));
 
 // Only unfinished setup needs the setup view, so it is its own chunk: the idle shell never loads it.
 const Welcome = lazy(() => import("./welcome/Welcome").then((m) => ({ default: m.Welcome })));
@@ -300,7 +301,7 @@ function Frame() {
             )}
             <Search />
             {/* Mounted only while open: nothing of it lives in the idle window. */}
-            {importing && <ImportWorktrees open={true} onClose={() => setImporting(false)} onImported={P.reload} onAddByPath={addProject} />}
+            {importing && <Suspense fallback={null}><ImportWorktrees open={true} onClose={() => setImporting(false)} onImported={P.reload} onAddByPath={addProject} /></Suspense>}
           </header>
           {showColumn && project && (
             <ProjectColumn project={project} campaigns={current.campaigns} crews={crews} route={route} liveCampaigns={P.liveCampaigns ?? null}
