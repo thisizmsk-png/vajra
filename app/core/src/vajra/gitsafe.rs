@@ -11,9 +11,10 @@
 //! So every bridged git call but `--version` (`needs_isolation`) runs `isolate`d: the repository's own config files
 //! are never read by it.
 //! - The git dir, common dir and top level are found from the nearest `.git` entry without running git (`discover`:
-//!   git's own discovery would read the repo config and its includes). The config is then read once (`read_config`): the
-//!   user's global file by git outside any repository, and the repo's local `config` as bytes this code reads itself
-//!   (no FIFO wait, capped), parsed with its includes left unread (system file off, as on every bridged call). None of
+//!   git's own discovery would read the repo config and its includes). The config is then read once: the repo's local
+//!   `config` as bytes this code reads itself (no FIFO wait, capped), parsed with its includes left unread
+//!   (`read_local`), and the user's global file with its conditional includes judged against this repository but no
+//!   repo-owned file read (`read_global`). The system file is off, as on every bridged call. None of
 //!   these reads a working file, an object or an index, so none runs a filter, driver, hook or fetch.
 //! - From that one read, only `PASSED` keys go on, as command-scope `GIT_CONFIG_KEY_<n>` pairs: data the output
 //!   depends on (case, unicode and mode handling, line endings, excludes, a branch's upstream). Never a key naming a
@@ -329,30 +330,32 @@ fn read_capped(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// The passed pairs and format of the effective config, read without git ever opening a file the repository names
-/// (#299: an `include.path` naming a FIFO stalled the read until the deadline, and the include is read again by
-/// every later git):
-/// - the user's global config, by a `config --list` run in the private dir with discovery stopped there, so no
-///   repository is found and no repo file is read;
-/// - then the repo's local `config`, whose bytes this code reads once (`read_capped`) into the private dir, parsed
-///   there with `--no-includes`: an include in the repo's own config is never followed. Only this file gives the
-///   repository format. `config.worktree` is not read: no isolated call honours it (module doc).
-fn read_config(git: &Path, common: &Path, home: Option<&Path>, dir: &Path, deadline: Instant) -> Result<(Vec<(String, String)>, Format), Output> {
-    let ceiling = dir.parent().unwrap_or(dir);
-    let list = |extra: &[&str]| -> Result<Vec<u8>, Output> {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(not_run("git ran out of time", true));
-        }
-        let argv: Vec<String> = prefix().into_iter().chain(["config", "--list", "-z"].into_iter().chain(extra.iter().copied()).map(String::from)).collect();
-        let mut env: Vec<(&str, &Path)> = base_env();
-        env.push(("GIT_CEILING_DIRECTORIES", ceiling));
-        let o = run_process_env(git, &argv, Some(dir), left, home, None, &env).map_err(|e| not_run(&e.to_string(), false))?;
-        // A cut or killed run is never whole (`exit` is `None`): the caller gets that output as the answer.
-        if o.exit() == Some(0) { Ok(o.stdout_raw) } else { Err(o) }
-    };
-    let unreadable = || not_run("the repository config could not be read", false);
-    let (mut pairs, _) = parse(&list(&[])?).ok_or_else(unreadable)?;
+/// One `config --list -z` in the private dir, with `env` on top of `ENV`. The config is read without git ever opening
+/// a file the repository names (#299: an `include.path` naming a FIFO stalled the read until the deadline):
+/// `read_local` for the repo's own file, `read_global` for the user's. `config.worktree` is not read: no isolated call
+/// honours it (module doc).
+fn config_list(git: &Path, home: Option<&Path>, dir: &Path, env: &[(&str, &Path)], extra: &[&str], deadline: Instant) -> Result<Vec<u8>, Output> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(not_run("git ran out of time", true));
+    }
+    let argv: Vec<String> = prefix().into_iter().chain(["config", "--list", "-z"].into_iter().chain(extra.iter().copied()).map(String::from)).collect();
+    let mut all: Vec<(&str, &Path)> = base_env();
+    all.extend_from_slice(env);
+    let o = run_process_env(git, &argv, Some(dir), left, home, None, &all).map_err(|e| not_run(&e.to_string(), false))?;
+    // A cut or killed run is never whole (`exit` is `None`): the caller gets that output as the answer.
+    if o.exit() == Some(0) { Ok(o.stdout_raw) } else { Err(o) }
+}
+
+fn unreadable() -> Output {
+    not_run("the repository config could not be read", false)
+}
+
+/// The repo's local `config`: its bytes read once by this code (`read_capped`) into the private dir, parsed there by
+/// git with `--no-includes` and discovery stopped, so an include in it is never followed. The only source of the
+/// repository format and `core.worktree`. `core.excludesFile` from it is dropped (bhishma L2 on #347): a cloned repo
+/// sets this file, so the excludes file comes from the user's global config only.
+fn read_local(git: &Path, common: &Path, home: Option<&Path>, dir: &Path, deadline: Instant) -> Result<(Vec<(String, String)>, Format), Output> {
     let local = match read_capped(&common.join("config")) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -360,9 +363,20 @@ fn read_config(git: &Path, common: &Path, home: Option<&Path>, dir: &Path, deadl
     };
     let copy = dir.join("repo-config");
     write_new(&copy, &local).map_err(|_| not_run("the private git dir could not be written", false))?;
-    let (more, fmt) = parse(&list(&["--no-includes", "--file", &copy.to_string_lossy()])?).ok_or_else(unreadable)?;
-    pairs.extend(more);
+    let ceiling = dir.parent().unwrap_or(dir);
+    let out = config_list(git, home, dir, &[("GIT_CEILING_DIRECTORIES", ceiling)], &["--no-includes", "--file", &copy.to_string_lossy()], deadline)?;
+    let (mut pairs, fmt) = parse(&out).ok_or_else(unreadable)?;
+    pairs.retain(|(k, _)| !k.eq_ignore_ascii_case("core.excludesfile"));
     Ok((pairs, fmt))
+}
+
+/// The user's global config, includes followed, with `gitdir:` and `onbranch:` conditions judged against this
+/// repository (Codex P2 on #347): `GIT_DIR` is the real git dir, while `GIT_COMMON_DIR` is the private dir, whose
+/// `config` holds only the format, so the repo's own config and its includes are never read. Must run after the
+/// private dir's `config` and links are in place.
+fn read_global(git: &Path, gitdir: &Path, home: Option<&Path>, dir: &Path, deadline: Instant) -> Result<Vec<(String, String)>, Output> {
+    let out = config_list(git, home, dir, &[("GIT_DIR", gitdir), ("GIT_COMMON_DIR", dir)], &[], deadline)?;
+    Ok(parse(&out).ok_or_else(unreadable)?.0)
 }
 
 /// `core.excludesFile` pinned to a checked copy (#299): the file it names is read once (`read_capped`: a regular file,
@@ -405,16 +419,16 @@ pub fn isolate(git: &Path, cwd: &Path, home: Option<&Path>, scratch: Option<&Pat
     // From here the guard removes the dir on every return.
     let mut iso = Isolated { dir: dir.clone(), env: Vec::new() };
     let fail = |_| not_run("the private git dir could not be written", false);
-    let (mut pairs, fmt) = read_config(git, &common, home, &dir, deadline)?;
+    let (local, fmt) = read_local(git, &common, home, &dir, deadline)?;
     // A work tree moved elsewhere (`core.worktree` in the repo config) would point the call at files the caller never
     // named. It must name the top level found above (#299): an ancestor such as the home folder is refused too.
-    // Relative, it is relative to the git dir, as git reads it.
-    if let Some(wt) = &fmt.worktree {
+    // Relative, it is relative to the git dir, as git reads it. Git applies the common config's `core.worktree` to the
+    // main checkout only (no `extensions.worktreeConfig` here), so a linked checkout is not held to it (Codex P2 on #347).
+    if let Some(wt) = fmt.worktree.as_ref().filter(|_| gitdir == common) {
         if gitdir.join(wt).canonicalize().ok().as_deref() != Some(top.as_path()) {
             return Err(not_run("the repository's work tree is not the folder asked about", false));
         }
     }
-    pin_excludes(&mut pairs, home, &dir);
     write_new(&dir.join("config"), format_config(&fmt).as_bytes()).map_err(fail)?;
     for name in LINKED {
         let real = common.join(name);
@@ -422,6 +436,10 @@ pub fn isolate(git: &Path, cwd: &Path, home: Option<&Path>, scratch: Option<&Pat
             std::os::unix::fs::symlink(&real, dir.join(name)).map_err(fail)?;
         }
     }
+    // Global first, then local, as git's own order (a later entry wins).
+    let mut pairs = read_global(git, &gitdir, home, &dir, deadline)?;
+    pairs.extend(local);
+    pin_excludes(&mut pairs, home, &dir);
     let mut env: Vec<(String, OsString)> = vec![
         ("GIT_DIR".into(), gitdir.into()),
         ("GIT_COMMON_DIR".into(), dir.into()),

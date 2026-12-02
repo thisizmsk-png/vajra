@@ -385,6 +385,48 @@ fn a_global_excludes_file_is_honoured_through_a_private_copy() {
 }
 
 #[test]
+fn a_global_conditional_include_is_judged_against_the_repository() {
+    // Codex P2 on #347: the global config was read outside every repository, so an `includeIf "gitdir:..."` never
+    // matched and the settings it supplies (here the excludes file) were lost.
+    let t = T::new();
+    let (repo, _) = hostile_repo(&t);
+    fs::write(t.home().join("ignores"), "new.txt\n").unwrap();
+    fs::write(t.home().join("work.inc"), "[core]\n\texcludesFile = ~/ignores\n").unwrap();
+    fs::write(t.home().join(".gitconfig"), format!("[includeIf \"gitdir:{}/\"]\n\tpath = ~/work.inc\n", repo.display())).unwrap();
+    let listed = ok(&t.bridge(), &repo, &["ls-files", "--others", "--exclude-standard"]);
+    assert!(!listed.contains("new.txt"), "the conditional include did not apply: {listed}");
+    assert!(t.marks().is_empty(), "{:?}", t.marks());
+}
+
+#[test]
+fn a_linked_checkout_is_not_held_to_the_main_checkouts_worktree_setting() {
+    // Codex P2 on #347: git applies the common config's `core.worktree` to the main checkout only, so a repo that sets
+    // it to the main checkout still has working linked checkouts.
+    let t = T::new();
+    let (repo, _) = hostile_repo(&t);
+    let wt = t.root.join("linked");
+    t.git(&repo, &["-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--no-checkout", "--detach", wt.to_str().unwrap()]);
+    t.git(&repo, &["-c", "core.hooksPath=/dev/null", "config", "core.worktree", repo.to_str().unwrap()]);
+    let b = t.bridge();
+    assert_eq!(run(&b, &wt, &["rev-parse", "HEAD"]).exit(), Some(0), "the linked checkout");
+    assert_eq!(run(&b, &repo, &["rev-parse", "HEAD"]).exit(), Some(0), "the main checkout it names");
+    assert!(t.marks().is_empty(), "{:?}", t.marks());
+}
+
+#[test]
+fn a_repo_local_excludes_file_is_not_read() {
+    // bhishma L2 on #347: a cloned repo's own config could name any readable file as its excludes file (a file-name
+    // oracle). Only the user's global config may name it.
+    let t = T::new();
+    let (repo, _) = hostile_repo(&t);
+    fs::write(t.root.join("ignores"), "new.txt\n").unwrap();
+    t.git(&repo, &["-c", "core.hooksPath=/dev/null", "config", "core.excludesFile", t.root.join("ignores").to_str().unwrap()]);
+    let listed = ok(&t.bridge(), &repo, &["ls-files", "--others", "--exclude-standard"]);
+    assert!(listed.contains("new.txt"), "the repo-local excludes file was read: {listed}");
+    assert!(t.marks().is_empty(), "{:?}", t.marks());
+}
+
+#[test]
 fn a_bridge_with_no_scratch_folder_runs_no_repo_call() {
     let t = T::new();
     let (repo, _) = hostile_repo(&t);
