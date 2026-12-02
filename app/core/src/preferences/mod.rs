@@ -690,7 +690,8 @@ pub(crate) fn open_at(
 impl View {
     pub fn json(self) -> Value {
         let mut value = json!(self);
-        value["caps"] = json!({"active_runs":1,"workers_per_run":16,"editable":false});
+        // The app-wide run cap (ADR-15 D5a: no per-project cap; any project may hold several of these runs).
+        value["caps"] = json!({"active_runs":crate::desktop::caps::DEFAULT_MAX_RUNS,"workers_per_run":16,"editable":false});
         value
     }
 }

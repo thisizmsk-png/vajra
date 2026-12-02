@@ -117,7 +117,7 @@ pub fn tools() -> Value {
 pub fn tools_with(seats: bool) -> Value {
     json!([
         {"name": "list_workers",
-         "description": "List the workers of the current Vajra run with their task, status and round.",
+         "description": "List the live Vajra runs you can see (a project may run several at once, each with its run_id) and their workers with task, status and round. Pass run_id for one run.",
          "inputSchema": {"type": "object", "additionalProperties": false,
             "properties": {"run_id": {"type": "string", "pattern": "^[0-9]{8}-[0-9]{4}$"}}}},
         {"name": "inspect_worker",

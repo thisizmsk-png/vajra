@@ -37,8 +37,9 @@ export type ProjectsView = {
   /** The core's total without `run_proposal` items: what the Inbox badge counts. `inboxCount` stays the "needs you" total.
    * null when the core did not send a usable one (an older core): the badge then counts the list it has. */
   inboxCampaignCount: number | null;
-  crew: ActiveCrew | null;
-  /** How many runs the core says are live (today at most one; ADR-15 D5 raises it). */
+  /** One crew per live run, keyed by project and run id, ordered by run id (ADR-15 D5a: a project runs many at once). */
+  crews: ActiveCrew[];
+  /** How many runs the core says are live, across every project. */
   runs: number;
   /** The run ids the core says are live: a screen polls its run only while it is one of these. */
   liveRuns: string[];
@@ -70,6 +71,11 @@ export function workersOf(root: CrewNodeDto): WorkerRow[] {
   return out;
 }
 
+/** The live crews of one project, newest run first (run ids are `YYYYMMDD-HHMM`, so they sort by time). */
+export function crewsOf(crews: ActiveCrew[], project: ProjectId | null | undefined): ActiveCrew[] {
+  return project ? crews.filter((c) => c.project === project).sort((a, b) => (a.runId < b.runId ? 1 : a.runId > b.runId ? -1 : 0)) : [];
+}
+
 const MAX_OWNER_READS = 24;
 /** The store project that owns each recorded folder that is not exactly a registered project's folder. `ownerCache`
  * keeps answers for as long as the project list (ids and removed flags) is the same, so a poll asks nothing again. */
@@ -96,11 +102,11 @@ async function ownersOf(ownerCache: Map<string, string | null>, campaigns: Campa
 
 const EMPTY: ProjectIndex = { projects: [], byCampaign: {} };
 const Ctx = createContext<ProjectsView>({
-  state: "loading", error: "", down: false, ...EMPTY, runIds: {}, campaigns: [], inbox: [], inboxCount: 0, inboxCampaignCount: null, inboxFailed: false, crew: null, runs: 0, liveRuns: [], summaries: new Map(), reload: () => {},
+  state: "loading", error: "", down: false, ...EMPTY, runIds: {}, campaigns: [], inbox: [], inboxCount: 0, inboxCampaignCount: null, inboxFailed: false, crews: [], runs: 0, liveRuns: [], summaries: new Map(), reload: () => {},
 });
 
 export function ProjectsProvider({ children }: { children: ReactNode }) {
-  const [data, setData] = useState<Omit<ProjectsView, "reload">>({ state: "loading", error: "", down: false, ...EMPTY, runIds: {}, campaigns: [], inbox: [], inboxCount: 0, inboxCampaignCount: null, inboxFailed: false, crew: null, runs: 0, liveRuns: [], summaries: new Map() });
+  const [data, setData] = useState<Omit<ProjectsView, "reload">>({ state: "loading", error: "", down: false, ...EMPTY, runIds: {}, campaigns: [], inbox: [], inboxCount: 0, inboxCampaignCount: null, inboxFailed: false, crews: [], runs: 0, liveRuns: [], summaries: new Map() });
   const seq = useRef(0);
   const ownerCache = useRef(new Map<string, string | null>());
 
@@ -142,19 +148,25 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
       for (const [slug, t] of Object.entries(tmap)) if (t && typeof t.run_id === "string") runIds[slug] = t.run_id;
       // The inbox and the live run add urgency; if they fail the projects still show, without those marks.
       const items = inbox.status === "fulfilled" && Array.isArray(inbox.value?.items) ? inbox.value.items : [];
-      const run = active.status === "fulfilled" && Array.isArray(active.value?.runs)
-        ? (active.value.runs as { run_id?: unknown; campaign?: unknown }[]).find((r) => typeof r.run_id === "string" && typeof r.campaign === "string")
-        : undefined;
-      let crew: ActiveCrew | null = null;
-      if (run) {
+      // Every live run gets its own crew (ADR-15 D5a): a project may run several, so none is dropped for another.
+      // Each is keyed by its project and run id; a run listed twice is read once.
+      const seen = new Set<string>();
+      const live = (active.status === "fulfilled" && Array.isArray(active.value?.runs) ? active.value.runs as { run_id?: unknown; campaign?: unknown }[] : [])
+        .filter((r): r is { run_id: string; campaign: string; project?: unknown } => typeof r.run_id === "string" && typeof r.campaign === "string")
+        .filter((r) => !seen.has(r.run_id) && !!seen.add(r.run_id));
+      const crews: ActiveCrew[] = await Promise.all(live.map(async (r): Promise<ActiveCrew> => {
+        // The campaign's project as the index places it; else the project the core pinned the run to at launch.
+        const pinned = typeof r.project === "string" && index.projects.some((p) => p.id === r.project) ? r.project as ProjectId : undefined;
+        const key = { project: index.byCampaign[r.campaign] ?? pinned, campaign: r.campaign, runId: r.run_id };
         try {
-          const root = await api.crew(run.campaign as string, run.run_id as string);
-          crew = { campaign: run.campaign as string, runId: run.run_id as string, workers: root && Array.isArray(root.children) ? workersOf(root) : [] };
+          const root = await api.crew(r.campaign, r.run_id);
+          return { ...key, workers: root && Array.isArray(root.children) ? workersOf(root) : [] };
         } catch {
-          crew = { campaign: run.campaign as string, runId: run.run_id as string, workers: [] };
+          return { ...key, workers: [] };
         }
-      }
-      // A newer load started while the crew was asked for: whatever this one learned (answer or failure) is stale.
+      }));
+      crews.sort((a, b) => (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0));
+      // A newer load started while the crews were asked for: whatever this one learned (answer or failure) is stale.
       if (mine !== seq.current) return;
       const runs = active.status === "fulfilled" && Array.isArray(active.value?.runs) ? active.value.runs.length : 0;
       const liveRuns = active.status === "fulfilled" && Array.isArray(active.value?.runs)
@@ -169,12 +181,12 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
       const listed = items.filter((i) => i.kind !== "run_proposal").length;
       const cc = inbox.status === "fulfilled" ? inbox.value?.campaign_count : undefined;
       const campaignCount = typeof cc === "number" && Number.isSafeInteger(cc) && cc >= listed && cc <= (inbox.status === "fulfilled" ? inbox.value.count : listed) ? cc : null;
-      setData({ state: "ok", error: "", down: false, ...index, runIds, campaigns: shown, inbox: items, inboxCount: inbox.status === "fulfilled" && Number.isSafeInteger(inbox.value?.count) && inbox.value.count >= items.length ? inbox.value.count : items.length, inboxCampaignCount: campaignCount, inboxFailed: inbox.status === "rejected", crew, runs, liveRuns, liveCampaigns, liveProjects, summaries: summarize(index, shown, items, crew) });
+      setData({ state: "ok", error: "", down: false, ...index, runIds, campaigns: shown, inbox: items, inboxCount: inbox.status === "fulfilled" && Number.isSafeInteger(inbox.value?.count) && inbox.value.count >= items.length ? inbox.value.count : items.length, inboxCampaignCount: campaignCount, inboxFailed: inbox.status === "rejected", crews, runs, liveRuns, liveCampaigns, liveProjects, summaries: summarize(index, shown, items, crews) });
     })();
   }, []);
 
   useEffect(load, [load]);
-  const live = data.crew !== null;
+  const live = data.crews.length > 0;
   // Paced, and held back while the window is hidden (one read on showing).
   useEffect(() => onChangedPaced(EVENT_MIN_GAP_MS, load, () => {
     // The core says something moved: a read already in flight started before that and must not be joined.

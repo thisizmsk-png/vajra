@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
 import { History } from "../src/screens/history/History";
+import { ProjectsProvider } from "../src/projects/store";
 import { Settings } from "../src/screens/settings/Settings";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
@@ -29,6 +30,18 @@ describe("History", () => {
     const table = await screen.findByRole("table");
     expect(within(table).getByText("1/4")).toBeTruthy();
     expect(within(table).getByText(/bad signature/)).toBeTruthy();
+  });
+
+  // ADR-15 D5a: a project runs many runs at once. A campaign whose name does not carry its run id (a resumed or named
+  // one) shows the run id; one named after its run does not repeat it.
+  it("names the run of a campaign whose name does not already carry it", async () => {
+    const list = { campaigns: [{ slug: "a-camp", goal: "first", status: "active" }, { slug: "deliver-20261201-0901", goal: "second", status: "active" }] };
+    const targets = { targets: { "a-camp": { session_id: "s1", cwd: "/r", run_id: "20261201-0900" }, "deliver-20261201-0901": { session_id: "s2", cwd: "/r", run_id: "20261201-0901" } } };
+    setTransport(fakeIpc({ list_campaigns: list, resume_targets: targets, active_runs: { count: 0, runs: [] } }).transport);
+    render(<ProjectsProvider><History /></ProjectsProvider>);
+    const table = await screen.findByRole("table");
+    await waitFor(() => expect(within(table).getByText(S.history.runId("20261201-0900"))).toBeTruthy());
+    expect(within(table).queryByText(S.history.runId("20261201-0901"))).toBeNull();
   });
 
   // A narrow table shortens the run name with an ellipsis, so the whole name is also the tooltip, as it is for the goal.

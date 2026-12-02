@@ -68,7 +68,7 @@ export function PreferenceForm({ projectId, projectName, section, onDirty, agent
       <p>{C.modelHint(view.effective.model || C.nativeModel)}</p>
       {select("workers", C.workers, Array.from({ length: 16 }, (_, i) => [String(i + 1), String(i + 1)] as const))}
       {select("rounds", C.rounds, [["1", "1"], ["2", "2"], ["3", "3"]])}
-      <p>{C.caps(view.caps?.active_runs ?? 1, view.caps?.workers_per_run ?? 16)}</p>
+      <p>{C.caps(view.caps?.active_runs ?? 6, view.caps?.workers_per_run ?? 16)}</p>
       <p>{C.defaultsHint}</p>
     </>}
     {section === "keyboard" && <>

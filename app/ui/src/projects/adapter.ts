@@ -131,8 +131,8 @@ export function actionProject(index: ProjectIndex, item: Owned): ProjectId | und
   return typeof item.project_id === "string" && (item.project_id === UNSORTED_ID || validId("p", item.project_id)) ? item.project_id : item.campaign ? index.byCampaign[item.campaign] : undefined;
 }
 
-/** The tab of each project: needs-you count, the urgent state, and worker pips for the project that owns the live run. */
-export function summarize(index: ProjectIndex, campaigns: Campaign[], inbox: InboxItem[], crew: ActiveCrew | null): Map<ProjectId, ProjectSummary> {
+/** The tab of each project: needs-you count, the urgent state, and worker pips from every live run it owns (ADR-15 D5a). */
+export function summarize(index: ProjectIndex, campaigns: Campaign[], inbox: InboxItem[], crews: ActiveCrew[]): Map<ProjectId, ProjectSummary> {
   const out = new Map<ProjectId, ProjectSummary>();
   for (const p of index.projects) out.set(p.id, { needsYou: 0, state: null, pips: [], live: false });
   // A run proposal names its project, not a campaign (FG-02b): by the core's id when it is a registered project, else
@@ -157,9 +157,9 @@ export function summarize(index: ProjectIndex, campaigns: Campaign[], inbox: Inb
     const state: TabState = s.needsYou > 0 ? "needs_you" : st === "stopped" ? "stopped" : st === "failed" ? "failed" : null;
     s.state = state;
   }
-  if (crew) {
+  for (const crew of crews) {
     const s = out.get(index.byCampaign[crew.campaign]);
-    if (s) { s.pips = crew.workers.map((w) => w.status); s.live = true; }
+    if (s) { s.pips = [...s.pips, ...crew.workers.map((w) => w.status)]; s.live = true; }
   }
   return out;
 }

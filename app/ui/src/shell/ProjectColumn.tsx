@@ -7,20 +7,22 @@ import { sessionsByDay } from "../projects/adapter";
 import type { ActiveCrew, Project, WorkerRow } from "../projects/contract";
 import { api, newActionId } from "../ipc";
 import type { Campaign, CloseFinishedResult } from "../ipc";
-import { unsavedText, useCloseout } from "../projects/closeout";
+import { unsavedText, useCloseouts } from "../projects/closeout";
 import type { Route } from "../router";
 import { ProviderMark } from "../screens/ProviderLine";
 
-export function ProjectColumn({ project, campaigns, crew, route, onOrch, onWorker, onSession, liveCampaigns = null }: {
+const isActive = (w: WorkerRow) => w.status === "in_progress" || w.status === "claimed" || w.status === "question";
+
+export function ProjectColumn({ project, campaigns, crews, route, onOrch, onWorker, onSession, liveCampaigns = null }: {
   project: Project;
   campaigns: Campaign[];
   /** The campaigns a process of this app runs now (null: not known), so an old "running" run reads Stalled. */
   liveCampaigns?: string[] | null;
-  /** The live run, only when it is this project's. */
-  crew: ActiveCrew | null;
+  /** Every live run of this project, newest first, each with its own workers (ADR-15 D5a). */
+  crews: ActiveCrew[];
   route: Route;
   onOrch: () => void;
-  onWorker: (w: WorkerRow) => void;
+  onWorker: (w: WorkerRow, crew: ActiveCrew) => void;
   onSession: (slug: string) => void;
 }) {
   const [q, setQ] = useState("");
@@ -30,14 +32,18 @@ export function ProjectColumn({ project, campaigns, crew, route, onOrch, onWorke
     const live = liveKey === null ? null : new Set(liveKey ? liveKey.split("\n") : []);
     return sessionsByDay(needle ? campaigns.filter((c) => `${c.goal ?? ""} ${c.slug}`.toLowerCase().includes(needle)) : campaigns, new Date(), live);
   }, [campaigns, q, liveKey]);
+  // The newest live run leads the Director-General's card; the others are listed with their workers below.
+  const crew = crews[0] ?? null;
   const focus = crew ? campaigns.find((c) => c.slug === crew.campaign) : campaigns[0];
-  const live = crew?.workers.filter((w) => w.status === "in_progress" || w.status === "claimed" || w.status === "question").length ?? 0;
+  const all = crews.flatMap((c) => c.workers);
+  const live = all.filter(isActive).length;
   const onOrchView = route.screen === "orch";
-  const closeout = useCloseout(crew?.campaign ?? null, crew?.runId ?? null);
+  const closeout = useCloseouts(crews);
   const [closing, setClosing] = useState(false);
   const [closed, setClosed] = useState<CloseFinishedResult | "failed" | null>(null);
   // Enabled while some finished worker is still open; the core decides what is safe, this only offers the click.
-  const anyFinished = [...closeout.rows.values()].some((r) => r.state !== "closed" && r.state !== "working" && r.state !== "waiting_on_you");
+  const anyFinished = [...closeout.rows.values()].some((m) => [...m.values()].some((r) => r.state !== "closed" && r.state !== "working" && r.state !== "waiting_on_you"));
+  const many = crews.length > 1;
   const closeFinished = () => {
     if (closing) return;
     setClosing(true);
@@ -46,7 +52,22 @@ export function ProjectColumn({ project, campaigns, crew, route, onOrch, onWorke
       () => setClosed("failed"),
     ).finally(() => { setClosing(false); closeout.reload(); });
   };
-  const nameOf = (id: string, fallback: string) => crew?.workers.find((w) => w.id === id)?.name ?? (fallback || id);
+  const nameOf = (id: string, fallback: string) => all.find((w) => w.id === id)?.name ?? (fallback || id);
+  const row = (c: ActiveCrew, w: WorkerRow) => {
+    const active = route.screen === "worker" && route.params.worker === w.id && (!route.params.id || route.params.id === c.runId);
+    const co = closeout.rows.get(c.runId)?.get(w.id);
+    const isClosed = co?.state === "closed";
+    return (
+      <button key={`${c.runId}:${w.id}`} type="button" className={`${active ? "v-w2 is-active" : "v-w2"}${isClosed ? " is-closed" : ""}`} onClick={() => onWorker(w, c)} aria-current={active ? "page" : undefined}>
+        <span className="v-w2__a"><span className="v-w2__name">{w.name}</span>
+          {isClosed && <span className="v-w2__tag" title={S.closeout.closedHint}>{S.closeout.closed}</span>}
+          {(co?.state === "unsaved_work" || co?.state === "terminal_busy") && <span className="v-w2__tag v-w2__tag--warn" title={unsavedText(co)}>{co.state === "unsaved_work" ? S.closeout.unsaved : S.closeout.busyTag}</span>}
+          <StatusDot status={w.status} label={w.statusLabel} className="v-w2__s" /></span>
+        {/* Two lines at most: the task, and the provider as an icon at the end; its words are in the worker's pane. */}
+        <span className="v-w2__b"><span className="v-w2__t">{w.task}</span>{w.provider && <ProviderMark p={w.provider} />}</span>
+      </button>
+    );
+  };
 
   return (
     <aside className="v-pcol" aria-label={S.column.label(project.name)}>
@@ -61,7 +82,7 @@ export function ProjectColumn({ project, campaigns, crew, route, onOrch, onWorke
             <Icon name="director" />
             <span>{S.views.orch}</span>
             <span className="v-sr">, </span>
-            <span className="v-dg__run">{crew ? S.column.leading(crew.runId) : S.column.noRun}</span>
+            <span className="v-dg__run">{many ? S.column.leadingMany(crews.length) : crew ? S.column.leading(crew.runId) : S.column.noRun}</span>
           </span>
           <span className="v-sr">, </span>
           <span className="v-dg__c">{focus?.goal ?? (crew ? crew.campaign : S.column.waiting)}</span>
@@ -79,8 +100,8 @@ export function ProjectColumn({ project, campaigns, crew, route, onOrch, onWorke
         {!project.bucket && (
           <section aria-labelledby="v-pcol-workers">
             <h2 id="v-pcol-workers" className="v-pcol__h">{S.column.workers}
-              {crew && crew.workers.length > 0 && <span className="v-pcol__count">{S.column.workersActive(live, crew.workers.length)}</span>}
-              {crew && crew.workers.length > 0 && (
+              {all.length > 0 && <span className="v-pcol__count">{S.column.workersActive(live, all.length)}</span>}
+              {all.length > 0 && (
                 <Button size="sm" variant="ghost" className="v-pcol__bulk" disabled={closing || !anyFinished} busy={closing} onClick={closeFinished} title={S.closeout.closeFinishedHint}>{S.closeout.closeFinished}</Button>
               )}
             </h2>
@@ -100,21 +121,15 @@ export function ProjectColumn({ project, campaigns, crew, route, onOrch, onWorke
                 </div>
               )}
             </div>
-            {crew && crew.workers.length > 0 ? crew.workers.map((w) => {
-              const active = route.screen === "worker" && route.params.worker === w.id;
-              const co = closeout.rows.get(w.id);
-              const isClosed = co?.state === "closed";
-              return (
-                <button key={w.id} type="button" className={`${active ? "v-w2 is-active" : "v-w2"}${isClosed ? " is-closed" : ""}`} onClick={() => onWorker(w)} aria-current={active ? "page" : undefined}>
-                  <span className="v-w2__a"><span className="v-w2__name">{w.name}</span>
-                    {isClosed && <span className="v-w2__tag" title={S.closeout.closedHint}>{S.closeout.closed}</span>}
-                    {(co?.state === "unsaved_work" || co?.state === "terminal_busy") && <span className="v-w2__tag v-w2__tag--warn" title={unsavedText(co)}>{co.state === "unsaved_work" ? S.closeout.unsaved : S.closeout.busyTag}</span>}
-                    <StatusDot status={w.status} label={w.statusLabel} className="v-w2__s" /></span>
-                  {/* Two lines at most: the task, and the provider as an icon at the end; its words are in the worker's pane. */}
-                  <span className="v-w2__b"><span className="v-w2__t">{w.task}</span>{w.provider && <ProviderMark p={w.provider} />}</span>
-                </button>
-              );
-            }) : <p className="v-pcol__none">{crew ? S.column.noWorkers : S.column.workersHint}</p>}
+            {/* One group per live run when there are several, so each worker shows which run it is in (ADR-15 D5a). */}
+            {many ? crews.map((c) => (
+              <div key={c.runId} role="group" aria-label={S.column.runGroup(c.runId)} className="v-pcol__run">
+                <div className="v-day" aria-hidden="true"><span>{S.column.runGroup(c.runId)}</span><em>{S.column.workersActive(c.workers.filter(isActive).length, c.workers.length)}</em></div>
+                {c.workers.length > 0 ? c.workers.map((w) => row(c, w)) : <p className="v-pcol__none">{S.column.noWorkers}</p>}
+              </div>
+            ))
+              : crew && crew.workers.length > 0 ? crew.workers.map((w) => row(crew, w))
+              : <p className="v-pcol__none">{crew ? S.column.noWorkers : S.column.workersHint}</p>}
           </section>
         )}
         <section aria-labelledby="v-pcol-sessions">

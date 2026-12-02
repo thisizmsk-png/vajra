@@ -114,8 +114,9 @@ const withChildren = (n: CrewNodeDto, out: string[] = []): string[] => {
 
 export function Crew() {
   const [route, go] = useRoute();
-  const { liveRuns, campaigns, projects, byCampaign, state: storeState } = useProjects();
-  const here = useCurrentProject().project;
+  const { liveRuns, campaigns, projects, byCampaign, state: storeState, liveCampaigns, runIds } = useProjects();
+  const { project: here, campaigns: hereCampaigns } = useCurrentProject();
+  const liveCampaignSet = new Set(liveCampaigns ?? []);
   const ownProject = here?.id ?? null;
   const byCampaignRef = useRef(byCampaign);
   byCampaignRef.current = byCampaign;
@@ -250,11 +251,20 @@ export function Crew() {
   // ⌘K: go to any worker of this run by name.
   useCommands(root ? agents(root).map((n) => ({ id: n.id, label: S.palette.goWorker(n.title), hint: statusLabel(n), run: () => setSelected(n.id) })) : []);
 
+  // ADR-15 D5a: a project runs many runs at once. With more than one live run here, the header's run id becomes a
+  // picker of them; choosing one opens that run's crew (the route is the one source of the run shown).
+  const siblings = hereCampaigns.filter((c) => liveCampaignSet.has(c.slug) && runIds[c.slug]);
+  const runPicker = target && siblings.length > 1 && siblings.some((c) => c.slug === target.slug) ? (
+    <select className="v-input v-crew__pick" aria-label={S.crew.runPick} value={target.slug}
+      onChange={(e) => { const id = runIds[e.target.value]; if (id) go("crew", { slug: e.target.value, id }); }}>
+      {siblings.map((c) => <option key={c.slug} value={c.slug}>{S.crew.runOption(runIds[c.slug])}</option>)}
+    </select>
+  ) : null;
   const head = (title?: string) => (
     <header className="v-crew__head" data-tauri-drag-region>
       <Text as="h1" variant="label" className={title ? "v-crew__title" : undefined}>{S.crew.title}</Text>
       {title && <span className="v-crew__run">{title}</span>}
-      {target && <span className="v-crew__id">{target.runId}</span>}
+      {runPicker ?? (target && <span className="v-crew__id">{target.runId}</span>)}
     </header>
   );
   // A run on another provider names it, and what it cannot do there (FG-09 G6); keyed so a new run never shows the old one's.

@@ -392,6 +392,10 @@ export const S = {
   column: {
     label: (name: string) => `${name} project`,
     leading: (runId: string) => `Leading run ${runId}`,
+    /** Several runs of the project are live (ADR-15 D5a). */
+    leadingMany: (n: number) => `Leading ${n} runs`,
+    /** The heading over one live run's workers when several are live. */
+    runGroup: (runId: string) => `Run ${runId}`,
     noRun: "No run active",
     waiting: "Waiting for a request",
     progress: (n: number, m: number) => `${n} of ${m}`,
@@ -531,6 +535,8 @@ export const S = {
   },
   inbox: {
     title: "Inbox",
+    /** Which run an item came from: a project runs many at once (ADR-15 D5a). The campaign stands in until its run id is known. */
+    fromRun: (id: string) => `Run ${id}`,
     rule: {
       title: "Ping rule",
       summary: (perHour: number, batch: number, on: PingGroupKey[]) => {
@@ -708,6 +714,9 @@ export const S = {
     evidenceFailed: (at: string | null) => (at ? `Checks could not be read. Done and criteria counts are from ${at}.` : "Checks could not be read. Done and criteria counts are unknown."),
     inboxFailed: (at: string | null) => (at ? `The inbox could not be read. Plans and questions are from ${at}.` : "The inbox could not be read. Plans and questions waiting on you are unknown."),
     readOnly: "Read-only: cards move when the work and its checks do",
+    /** A project runs many runs at once (ADR-15 D5a): which run's cards the board shows. */
+    runOption: (id: string, live: boolean) => (live ? `Run ${id}, running` : `Run ${id}`),
+    runPick: "Run shown on the board",
     of: (lane: string, n: number) => `${lane}, ${n === 1 ? "1 card" : `${n} cards`}`,
   },
   projects: {
@@ -853,9 +862,9 @@ export const S = {
     campaignsEmpty: "No runs yet. Start a run and it appears here.",
     liveRuns: "Running now",
     liveRun: (id: string) => `Run ${id}`,
-    liveRunNote: "Still running. A project runs one at a time, so stop it to start another.",
-    heldBy: (id: string) => `Run ${id} is still going in this project. Stop it to start a new one.`,
     stop: "Stop run",
+    /** The accessible name of one live run's Stop: the visible word first, then which run (several can be live). */
+    stopNamed: (id: string) => `Stop run ${id}`,
     stopping: "Stopping",
     stopFailed: "Could not stop the run.",
     campaignsFailed: "Could not read the runs.",
@@ -878,6 +887,9 @@ export const S = {
   },
   crew: {
     title: "Workers",
+    /** The picker of this project's live runs (ADR-15 D5a: many run at once). */
+    runPick: "Live run shown",
+    runOption: (id: string) => `Run ${id}`,
     treeLabel: "Workers",
     barLabel: "Actions for the selection",
     details: "Details",
@@ -1208,6 +1220,8 @@ export const S = {
     emptyHint: "Every run you start, here or from the terminal, is listed here with its report.",
     failed: "Could not read the runs.",
     colSlug: "Run", colGoal: "Goal", colStatus: "Status", colPassing: "Passing", colUpdated: "Updated",
+    /** The run id under a campaign whose name does not carry it (a resumed or named campaign; ADR-15 D5a). */
+    runId: (id: string) => `Run ${id}`,
     unreadable: "Unreadable",
     sortBy: "Sort by", sortNone: "Newest first as listed", sortAsc: "Ascending", sortDesc: "Descending",
     sortDir: (desc: boolean) => (desc ? "Sorted descending, switch to ascending" : "Sorted ascending, switch to descending"),
@@ -1259,7 +1273,7 @@ export const S = {
     workers: "Concurrent workers", rounds: "Fix rounds",
     autoClose: "Close finished workers automatically",
     autoCloseHint: "A finished worker is closed on its own only when its worktree is clean, everything is pushed and no terminal in its worktree is running anything. Idle terminals in it are closed with it. Workers with unsaved work or a busy terminal, and the Director-General, are never closed this way.",
-    caps: (runs: number, workers: number) => `Read-only guard caps: ${runs} active run, ${workers} workers per run. Preferences cannot raise these limits.`,
+    caps: (runs: number, workers: number) => `Read-only guard caps: ${runs} runs at once across the app by default (one project can use all of them), ${workers} workers per run. Preferences cannot raise these limits.`,
     defaultsHint: "Defaults apply to new tasks. System limits and native permissions still apply.",
     searchShortcut: "Search shortcut", settingsShortcut: "Settings shortcut",
     receipt: (state: string, id: string, reason?: string | null) => `Action ${state} · ${id}${reason ? ` · ${reason}` : ""}`,

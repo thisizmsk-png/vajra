@@ -253,8 +253,6 @@ describe("Home", () => {
     expect(f.calls.some((c) => c.cmd === "project_add")).toBe(false);
   });
 
-  // The owner's G2 block: a live run held the project, Runs said "No runs yet", there was no Stop, and Start showed "run_held:".
-  const held = { error: "run_held", reason: "project_busy", detail: "This project already has a run going. It can start when that run finishes or is stopped.", holder_run_id: "20261116-1840" };
   it("an app-wide hold offers no Stop, even with a live run from another project: it shows the core's own words", async () => {
     const other = [{ stream: "run-s", session_id: "s", run_id: "20261116-1700", campaign: "deliver-20261116-1700", project: "p_other" }];
     const full = { error: "run_held", reason: "app_runs_full", detail: "2 runs are going, the most the app runs at once (2). It can start when one finishes." };
@@ -270,33 +268,55 @@ describe("Home", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain(full.detail);
     expect(alert.textContent).not.toContain("20261116-1700");
-    expect(within(alert).queryByRole("button", { name: S.home.stop })).toBeNull();
+    expect(within(alert).queryByRole("button", { name: /^Stop run/ })).toBeNull();
     expect(f.calls.some((c) => c.cmd === "stop_run")).toBe(false);
   });
-  it("a held project shows its live run in Runs with a Stop, and Start says it in a sentence, never the raw code", async () => {
-    let live = [{ stream: "run-s", session_id: "s", run_id: "20261116-1840", campaign: "deliver-20261116-1840" }];
+
+  // ADR-15 D5a (owner, 1 Dec 2026): a project runs many runs at once. The owner's G2 block was a live run holding the
+  // project; now every live run is listed with its own Stop, and Start is never blocked by them.
+  it("lists every live run of the project with its own Stop, starts another beside them, and stopping one keeps the rest", async () => {
+    const ids = ["20261201-0900", "20261201-0901", "20261201-0902"];
+    let live = ids.map((id) => ({ stream: `run-${id}`, session_id: id, run_id: id, campaign: `deliver-${id}` }));
     const f = await open({
       preflight: rows(true), list_campaigns: { campaigns: [] },
       active_runs: () => ({ count: live.length, runs: live }),
-      act_start_run: () => { throw held; },
-      stop_run: () => { live = []; return { run_id: "20261116-1840", stopped: 1 }; },
+      act_start_run: started,
+      stop_run: (a?: Record<string, unknown>) => { live = live.filter((r) => r.run_id !== a?.runId); return { run_id: a?.runId, stopped: 1 }; },
     });
     await screen.findByText("registered");
-    // The run is listed (it has no campaign record yet, so the campaign list is empty) and can be stopped.
-    expect(await screen.findByText(S.home.liveRun("20261116-1840"))).toBeTruthy();
-    // The panel never says there are no runs while it shows the run that holds the project.
+    const list = await screen.findByRole("list", { name: S.home.liveRuns });
+    for (const id of ids) {
+      expect(within(list).getByText(S.home.liveRun(id))).toBeTruthy();
+      expect(within(list).getByText(`deliver-${id}`)).toBeTruthy();
+      // Each Stop's name starts with the visible word and names its run, so three Stops are told apart (WCAG 2.5.3).
+      expect(within(list).getByRole("button", { name: S.home.stopNamed(id) }).textContent).toBe(S.home.stop);
+    }
+    // The removed one-at-a-time note is gone.
+    expect(list.textContent).not.toMatch(/one at a time/);
     expect(screen.queryByText(S.home.campaignsEmpty)).toBeNull();
+    // Start is not blocked by the live runs.
     fill(S.home.repo, "/r");
     fill(S.home.ask, "do it right away");
-    fireEvent.click(screen.getByRole("button", { name: S.home.startButton }));
-    // The refusal names the holding run in plain words, with its own Stop in the alert; the raw code is never shown.
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain(S.home.heldBy("20261116-1840"));
-    expect(alert.textContent).not.toMatch(/run_held/);
-    fireEvent.click(within(alert).getByRole("button", { name: S.home.stop }));
-    await waitFor(() => expect(f.calls.some((c) => c.cmd === "stop_run" && c.args?.runId === "20261116-1840")).toBe(true));
-    await waitFor(() => expect(screen.queryByText(S.home.liveRun("20261116-1840"))).toBeNull());
-    expect(screen.queryByText(held.detail)).toBeNull();
+    const start = screen.getByRole("button", { name: S.home.startButton });
+    expect((start as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(start);
+    await waitFor(() => expect(f.calls.some((c) => c.cmd === "act_start_run")).toBe(true));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+  it("stopping one live run of the project stops exactly that run and keeps the others listed", async () => {
+    const ids = ["20261201-0900", "20261201-0901", "20261201-0902"];
+    let live = ids.map((id) => ({ stream: `run-${id}`, session_id: id, run_id: id, campaign: `deliver-${id}` }));
+    const f = await open({
+      preflight: rows(true), list_campaigns: { campaigns: [] },
+      active_runs: () => ({ count: live.length, runs: live }),
+      stop_run: (a?: Record<string, unknown>) => { live = live.filter((r) => r.run_id !== a?.runId); return { run_id: a?.runId, stopped: 1 }; },
+    });
+    await screen.findByText("registered");
+    fireEvent.click(await screen.findByRole("button", { name: S.home.stopNamed(ids[1]) }));
+    await waitFor(() => expect(screen.queryByText(S.home.liveRun(ids[1]))).toBeNull());
+    expect(f.calls.filter((c) => c.cmd === "stop_run").map((c) => c.args?.runId)).toEqual([ids[1]]);
+    expect(screen.getByText(S.home.liveRun(ids[0]))).toBeTruthy();
+    expect(screen.getByText(S.home.liveRun(ids[2]))).toBeTruthy();
   });
 
   it("a live run with an empty run id is not offered a Stop that could not name it", async () => {
@@ -305,7 +325,7 @@ describe("Home", () => {
       active_runs: { count: 1, runs: [{ stream: "run-s", session_id: "s", run_id: "", campaign: "c" }] },
     });
     await screen.findByText("registered");
-    expect(screen.queryByRole("button", { name: S.home.stop })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Stop run/ })).toBeNull();
   });
 
   it("a failed Stop says so and keeps the run listed", async () => {
@@ -315,7 +335,7 @@ describe("Home", () => {
       stop_run: () => { throw { error: "not_found", detail: "that run is not running in this app" }; },
     });
     await screen.findByText("registered");
-    fireEvent.click(await screen.findByRole("button", { name: S.home.stop }));
+    fireEvent.click(await screen.findByRole("button", { name: S.home.stopNamed("20261116-1840") }));
     expect(await screen.findByText(new RegExp(S.home.stopFailed))).toBeTruthy();
     expect(screen.getByText(S.home.liveRun("20261116-1840"))).toBeTruthy();
   });

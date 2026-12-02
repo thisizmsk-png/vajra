@@ -116,15 +116,14 @@ fn a_live_run_can_be_stopped_and_then_stops_holding_its_project() {
     let t = Tmp::new();
     let app = t.app();
     let stream = live_run(&t, &app, "0f8fad5b-d9cb-469f-a165-70867728950e", "20261116-1840", &["sleep", "30"]);
-    let cwd = t.0.join("repo").to_string_lossy().to_string();
-    let input = || RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
-    assert_eq!(app.start_run(input(), &cwd).unwrap_err()["reason"], "project_busy", "the run holds its project");
+    // ADR-15 D5a: the live run never holds its project; another start there passes the caps.
+    app.within_caps(1).expect("a live run does not hold its project");
     assert_eq!(app.active_runs().unwrap()["count"], 1);
     let r = app.stop_run("20261116-1840").unwrap();
     assert_eq!(r["stopped"], 1);
     app.sup.wait(&stream, Duration::from_secs(5)).unwrap();
     assert_eq!(app.active_runs().unwrap()["count"], 0, "a stopped run is no longer active");
-    assert!(app.within_caps(&t.0.join("repo").to_string_lossy(), 1).is_ok() || app.within_caps(&t.0.join("repo").to_string_lossy(), 1).unwrap_err()["reason"] != "project_busy", "and no longer holds the project");
+    app.within_caps(1).expect("and nothing is counted after it stopped");
 }
 
 #[test]
@@ -149,7 +148,7 @@ fn a_run_that_exited_holds_nothing_and_cannot_be_stopped() {
     assert_eq!(app.active_runs().unwrap()["count"], 0);
     let cwd = t.0.join("repo").to_string_lossy().to_string();
     let input = RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
-    assert_ne!(app.start_run(input, &cwd).err().and_then(|e| e["reason"].as_str().map(String::from)).as_deref(), Some("project_busy"), "a dead run does not hold the project");
+    assert_ne!(app.start_run(input, &cwd).err().map(|e| code(&e).to_string()).as_deref(), Some("run_held"), "a dead run is not counted");
     assert_eq!(app.stop_run("20261116-1818").unwrap_err()["error"], "not_found");
 }
 
@@ -167,36 +166,170 @@ fn stop_run_refuses_an_empty_malformed_or_unknown_run_id() {
     app.stop_run("20261116-1840").unwrap();
 }
 
+/// Three session ids and run ids for the runs of one project (ADR-15 D5a tests).
+const PSIDS: [&str; 3] = ["3d6f0a1e-5b7c-4e8d-9f01-2a3b4c5d6e7f", "4e7a1b2f-6c8d-4f9e-a012-3b4c5d6e7f80", "5f8b2c30-7d9e-4a0f-b123-4c5d6e7f8091"];
+const PRUNS: [&str; 3] = ["20261201-0900", "20261201-0901", "20261201-0902"];
+
+/// Launch run `i` of `PRUNS` in the test's own project folder, as `start_run` does after it picked the run id.
+fn launch_in_repo(t: &Tmp, app: &App, i: usize) -> Res {
+    let long = |_: &str| -> Result<Vec<String>, Value> { Ok(vec!["sleep".into(), "30".into()]) };
+    app.launch_kind(PSIDS[i], PRUNS[i], &format!("deliver-{}", PRUNS[i]), &t.0.join("repo"), long, false, true, Engine::Claude, 2)
+}
+
+fn running(app: &App, i: usize) -> bool {
+    app.sup.is_running(&format!("run-{}", PSIDS[i])).unwrap_or(false)
+}
+
+/// ADR-15 D5a (owner, 1 Dec 2026): two, then three runs start at once in ONE project; each has its own control
+/// session and nonce, all are pinned to the same project, and none is held by the others.
 #[test]
-fn one_active_run_per_project() {
-    // ADR-15 D5: a second run in the same project is held (two workflows would fight over its branches and
-    // worktrees), with a reason; it is never queued.
+fn two_and_three_runs_in_one_project_start_and_run_at_once() {
     let t = Tmp::new();
     let app = t.app();
-    let sid = "0f8fad5b-d9cb-469f-a165-70867728950e";
-    let stream = format!("run-{sid}");
-    app.sup
-        .spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: t.0.join("repo"), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() })
-        .unwrap();
-    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: t.0.join("repo"), nonces: Redactor::default() });
-    app.record_run("20261105-1230", &t.0.join("repo"), sid, "c", true, 1).unwrap(); // a launched run is always recorded with its project
-    let cwd = t.0.join("repo").to_string_lossy().to_string();
-    let input = RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
-    let held = app.start_run(input, &cwd).unwrap_err();
-    assert_eq!((code(&held), held["reason"].as_str()), ("run_held", Some("project_busy")), "{held}");
-    assert!(held["detail"].as_str().is_some_and(|d| !d.is_empty()));
-    // bhishma #216 Low 2: a second Codex Lead is held the same way, under the launching lock and before its proof runs,
-    // so a running Lead can't write the project's `.codex` between a second Lead's proof and its launch.
-    let codex = RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some("codex".into()) };
-    let held = app.start_run(codex, &cwd).unwrap_err();
-    assert_eq!((code(&held), held["reason"].as_str()), ("run_held", Some("project_busy")), "{held}");
-    let other = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
-    assert_eq!(app.resume_run(other, "c2", &cwd, None).unwrap_err()["reason"], "project_busy");
+    launch_in_repo(&t, &app, 0).unwrap();
+    launch_in_repo(&t, &app, 1).expect("a second run in the same project starts");
+    assert_eq!(app.active_run_count(), 2);
+    launch_in_repo(&t, &app, 2).expect("and a third");
+    assert_eq!(app.active_run_count(), 3);
+    assert!((0..3).all(|i| running(&app, i)), "all three run");
+    {
+        let svc = lock(&app.control);
+        let nonces: std::collections::HashSet<String> = PSIDS.iter().map(|s| svc.nonce(s).expect("its own session").to_string()).collect();
+        assert_eq!(nonces.len(), 3, "each run has its own steering nonce");
+    }
+    let projects: Vec<Option<String>> = PRUNS.iter().map(|r| app.pinned_project(r)).collect();
+    assert!(projects[0].is_some() && projects.iter().all(|p| *p == projects[0]), "all pinned to the one project: {projects:?}");
+    let listed = app.active_runs().unwrap();
+    let mut ids: Vec<&str> = listed["runs"].as_array().unwrap().iter().map(|r| r["run_id"].as_str().unwrap()).collect();
+    ids.sort();
+    assert_eq!(ids, PRUNS.to_vec(), "the Runs list shows every live run of the project: {listed}");
+    assert!(listed["runs"].as_array().unwrap().iter().all(|r| r["project"].as_str() == projects[0].as_deref()));
     // A past run's crew view never retargets the control service.
-    let before = lock(&app.control).nonce(sid).map(str::to_string);
+    let before = lock(&app.control).nonce(PSIDS[0]).map(str::to_string);
     let _ = app.crew("c-old", "20261101-0000");
-    assert_eq!(lock(&app.control).nonce(sid).map(str::to_string), before);
-    app.sup.kill(&stream).unwrap();
+    assert_eq!(lock(&app.control).nonce(PSIDS[0]).map(str::to_string), before);
+    for sid in PSIDS {
+        app.sup.kill(&format!("run-{sid}")).unwrap();
+    }
+}
+
+/// ADR-15 D5a: stopping one run of a project leaves its sibling runs running, with their control sessions intact.
+#[test]
+fn stopping_one_run_of_a_project_leaves_the_others_untouched() {
+    let t = Tmp::new();
+    let app = t.app();
+    for i in 0..3 {
+        launch_in_repo(&t, &app, i).unwrap();
+    }
+    let nonce = |i: usize| lock(&app.control).nonce(PSIDS[i]).map(str::to_string);
+    let (n0, n2) = (nonce(0), nonce(2));
+    assert_eq!(app.stop_run(PRUNS[1]).unwrap()["stopped"], 1, "exactly the one run's session");
+    assert!(!running(&app, 1));
+    assert!(running(&app, 0) && running(&app, 2), "its siblings run on");
+    app.reap_runs();
+    assert!(!lock(&app.control).has_session(PSIDS[1]), "the stopped run's control session ended");
+    assert_eq!((nonce(0), nonce(2)), (n0, n2), "the others keep their sessions and nonces");
+    assert_eq!(app.active_run_count(), 2);
+    // The stopped run can no longer be stopped; the others still can, one by one.
+    assert_eq!(app.stop_run(PRUNS[1]).unwrap_err()["error"], "not_found");
+    app.stop_run(PRUNS[0]).unwrap();
+    assert!(running(&app, 2), "the last one still runs");
+    app.stop_run(PRUNS[2]).unwrap();
+    assert_eq!(app.active_run_count(), 0);
+}
+
+/// ADR-15 D5a: no two runs of one project share a path. Run ids picked in the same minute are distinct, and every path
+/// a run writes is keyed by its run id: its branches (`vajra/<run>/`), campaign (`deliver-<run>`), guarded lead record,
+/// core run folder and Run lead folder, and hash-chained run log. None is inside another run's.
+#[test]
+fn runs_of_one_project_never_share_a_worktree_branch_log_or_lead_folder() {
+    let t = Tmp::new();
+    let app = t.app();
+    // Three starts in the same minute get three run ids (the id names every branch and the default campaign).
+    let now = 1_796_115_600; // 2026-12-01 09:00 UTC
+    let ids: Vec<String> = (0..3).map(|_| app.fresh_run_id(now).unwrap().1).collect();
+    let unique: std::collections::HashSet<&String> = ids.iter().collect();
+    assert_eq!(unique.len(), 3, "{ids:?}");
+    for i in 0..3 {
+        launch_in_repo(&t, &app, i).unwrap();
+    }
+    let data = t.0.join("data");
+    let mut paths: Vec<(String, PathBuf)> = Vec::new();
+    for r in PRUNS {
+        let lead = data.join("control/lead").join(r);
+        assert!(lead.is_dir(), "each run has its guarded record: {}", lead.display());
+        paths.push((format!("branches of {r}"), PathBuf::from(format!("vajra/{r}/"))));
+        paths.push((format!("campaign of {r}"), PathBuf::from(format!("deliver-{r}"))));
+        paths.push((format!("record of {r}"), lead));
+        paths.push((format!("run log of {r}"), app.run_log_dir(r).unwrap()));
+        paths.push((format!("core run of {r}"), data.join("runs").join(r)));
+        paths.push((format!("lead folder of {r}"), super::run_lead::lead_dir(&data, r)));
+    }
+    // Pairwise: no path of one run equals, or sits inside, a path of another run (same kind or not).
+    for (i, (a, pa)) in paths.iter().enumerate() {
+        for (b, pb) in &paths[i + 1..] {
+            let (ra, rb) = (&a[a.len() - 13..], &b[b.len() - 13..]);
+            if ra == rb {
+                continue;
+            }
+            assert!(!pa.starts_with(pb) && !pb.starts_with(pa), "{a} ({}) and {b} ({}) collide", pa.display(), pb.display());
+        }
+    }
+    // The run log is its own per run: opening one never touches another's folder.
+    for r in PRUNS {
+        let log = app.run_log(r).unwrap();
+        drop(log);
+    }
+    let logs: Vec<PathBuf> = fs::read_dir(data.join("runlog")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(logs.len(), 3, "one log folder per run: {logs:?}");
+    for sid in PSIDS {
+        app.sup.kill(&format!("run-{sid}")).unwrap();
+    }
+}
+
+/// ADR-15 D5a with PRs 300 and 308: the project's Director-General lists every live run of its project, can read each
+/// run's Run lead, and sees no run of another project. After one run stops, it lists the rest.
+#[test]
+fn the_director_general_lists_and_reads_every_live_run_of_its_project() {
+    use crate::control::service::ControlError;
+    let t = Tmp::new();
+    let app = t.app();
+    for i in 0..3 {
+        launch_in_repo(&t, &app, i).unwrap();
+    }
+    let other = repos(&t, &["elsewhere"]);
+    app.launch_kind(SIDS[0], RUNS[0], "c-else", &other[0], sleeper, false, true, Engine::Claude, 1).unwrap();
+    let p = app.pinned_project(PRUNS[0]).unwrap();
+    let q = app.pinned_project(RUNS[0]).unwrap();
+    assert_ne!(p, q);
+    let listed = |app: &App, proj: &str| -> Vec<String> {
+        let out = lock(&app.control).call_tool_for_project(proj, 1, "list_workers", &json!({})).unwrap();
+        out["runs"].as_array().unwrap().iter().map(|r| r["run_id"].as_str().unwrap().to_string()).collect()
+    };
+    {
+        let mut svc = lock(&app.control);
+        svc.set_generation(&p, 1).unwrap();
+        svc.set_generation(&q, 1).unwrap();
+    }
+    assert_eq!(listed(&app, &p), PRUNS.to_vec(), "every live run of the project, in order");
+    assert_eq!(listed(&app, &q), vec![RUNS[0].to_string()], "another project's Director-General sees only its own");
+    {
+        let mut svc = lock(&app.control);
+        for r in PRUNS {
+            let got = svc.call_tool_for_project(&p, 1, "inspect_run_lead", &json!({"run_id": r})).unwrap();
+            assert_eq!(got["run_id"], r, "it reads this run's Run lead: {got}");
+        }
+        assert!(matches!(svc.call_tool_for_project(&q, 1, "inspect_run_lead", &json!({"run_id": PRUNS[1]})), Err(ControlError::RunNotCurrent)));
+        // One run by id.
+        let one = svc.call_tool_for_project(&p, 1, "list_workers", &json!({"run_id": PRUNS[2]})).unwrap();
+        assert_eq!(one["runs"].as_array().unwrap().len(), 1, "{one}");
+    }
+    app.stop_run(PRUNS[1]).unwrap();
+    app.reap_runs();
+    assert_eq!(listed(&app, &p), vec![PRUNS[0].to_string(), PRUNS[2].to_string()], "the stopped run drops out, the rest stay");
+    for s in [PSIDS[0], PSIDS[2], SIDS[0]] {
+        app.sup.kill(&format!("run-{s}")).unwrap();
+    }
 }
 
 
@@ -3784,13 +3917,16 @@ fn sleeper(_: &str) -> Result<Vec<String>, Value> {
     Ok(vec!["sleep".into(), "5".into()])
 }
 
-/// ADR-15 D5: runs in two projects go at once (2 by default); a third is held until the setting allows it.
+/// ADR-15 D5 and D5a: the app-wide cap still holds, with a reason, whatever project the runs are in. Lowered to 2,
+/// two runs in two projects go at once and a third is held until the setting allows it.
 #[test]
 fn two_projects_run_at_once_and_the_app_cap_holds_a_third() {
     let t = Tmp::new();
     let app = t.app();
     let r = repos(&t, &["one", "two", "three"]);
-    // Two workers each, so the worker ceiling (8) is not what holds the third run.
+    assert_eq!(app.run_limits().unwrap()["max_runs"], caps::DEFAULT_MAX_RUNS, "6 by default");
+    app.set_run_limits(2).unwrap();
+    // Two workers each, so the worker ceiling is not what holds the third run.
     let go = |i: usize, repo: &Path| app.launch_kind(SIDS[i], RUNS[i], &format!("c{i}"), repo, sleeper, false, true, Engine::Claude, 2);
     go(0, &r[0]).unwrap();
     go(1, &r[1]).unwrap();
@@ -3803,9 +3939,11 @@ fn two_projects_run_at_once_and_the_app_cap_holds_a_third() {
     }
     let held = go(2, &r[2]).unwrap_err();
     assert_eq!((code(&held), held["reason"].as_str()), ("run_held", Some("app_runs_full")), "{held}");
+    assert!(held["detail"].as_str().is_some_and(|d| d.contains("the most the app runs at once (2)")), "{held}");
     assert!(!lock(&app.control).has_session(SIDS[2]), "a held start takes no control session");
     assert_eq!(app.active_run_count(), 2, "nothing running was stopped");
-    assert_eq!(code(&app.set_run_limits(5).unwrap_err()), "invalid_input");
+    assert_eq!(code(&app.set_run_limits(caps::MAX_MAX_RUNS + 1).unwrap_err()), "invalid_input");
+    assert_eq!(code(&app.set_run_limits(0).unwrap_err()), "invalid_input");
     assert_eq!(app.set_run_limits(3).unwrap()["max_runs"], 3);
     go(2, &r[2]).unwrap();
     assert_eq!(app.active_run_count(), 3);
@@ -3877,53 +4015,59 @@ fn a_core_run_whose_seats_name_no_evidence_trust_never_starts() {
     assert_eq!(app.active_run_count(), 0);
 }
 
-/// #175 review: a core run (a seated proposal's, under its lead) counts in the run caps beside classic runs. A second
-/// core run, or a classic run, in the same project is held, and so is a core start in a project a classic run holds.
-/// The app-wide cap counts both kinds. The hold is released when the core run ends.
+/// #175 review, revised by ADR-15 D5a: a core run (a seated proposal's, under its lead) counts in the app-wide run caps
+/// beside classic runs. Neither kind holds the other in the same project any more; the app-wide cap counts both
+/// kinds. A core run's count is released when it ends.
 #[test]
 fn core_and_classic_runs_share_the_run_caps() {
     let t = Tmp::new();
     let app = t.app();
     let r = repos(&t, &["one", "two", "three"]);
     let id = |repo: &Path| app.launch_project(repo).unwrap().1.id;
-    let (p0, p1) = (id(&r[0]), id(&r[1]));
+    let p0 = id(&r[0]);
     let input = || crate::sessions::argv::RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "main".into(), max_in_flight: 2, campaign: None, provider: None };
     let held = |e: Value| (code(&e).to_string(), e["reason"].as_str().unwrap_or_default().to_string());
-    let busy = ("run_held".to_string(), "project_busy".to_string());
+    app.set_run_limits(3).unwrap();
 
     // A live core run in project one.
     app.hold_core_run("20261112-0900", &p0, 2);
     assert_eq!(app.active_run_count(), 1);
-    // core/core: a second seated start in the same project is held before anything launches.
-    assert_eq!(held(app.start_lead_run(&p0, input(), r[0].to_str().unwrap(), "20261112-0901").unwrap_err()), busy);
-    // core/classic: a classic start in that project is held too.
+    // core/core: a second seated start in the same project passes the caps (it fails later here only because this test
+    // recorded no seats for it).
+    let e = app.start_lead_run(&p0, input(), r[0].to_str().unwrap(), "20261112-0901").unwrap_err();
+    assert_ne!(code(&e), "run_held", "another core run in the project never holds it: {e}");
+    // core/classic: a classic start in that project starts.
     let classic = |i: usize, repo: &Path| app.launch_kind(SIDS[i], RUNS[i], &format!("c{i}"), repo, sleeper, false, true, Engine::Claude, 2);
-    assert_eq!(held(classic(0, &r[0]).unwrap_err()), busy);
-    // classic/core: a classic run in project two holds a core start there.
+    classic(0, &r[0]).expect("a classic run beside a core run in one project");
     classic(1, &r[1]).unwrap();
-    assert_eq!(held(app.start_lead_run(&p1, input(), r[1].to_str().unwrap(), "20261112-0902").unwrap_err()), busy);
-    // The app cap (2 by default) counts both kinds: a third project's classic start is held.
-    let third = held(classic(2, &r[2]).unwrap_err());
-    assert_eq!(third, ("run_held".to_string(), "app_runs_full".to_string()));
-    // The core run ends: its hold is released, and project one can start again.
+    assert_eq!(app.active_run_count(), 3);
+    // The app cap (3 here) counts both kinds: a fourth start is held, in any project.
+    let fourth = held(classic(2, &r[0]).unwrap_err());
+    assert_eq!(fourth, ("run_held".to_string(), "app_runs_full".to_string()));
+    // The core run ends: its count is released, and the start goes.
     app.end_core_run("20261112-0900");
-    assert_eq!(app.active_run_count(), 1);
-    classic(0, &r[0]).unwrap();
-    for s in &SIDS[..2] {
+    assert_eq!(app.active_run_count(), 2);
+    classic(2, &r[2]).unwrap();
+    for s in &SIDS {
         app.sup.kill(&format!("run-{s}")).unwrap();
     }
 }
 
-/// ADR-15 D5: the worker ceiling (8) counts every concurrent run's maxInFlight; a lone run is never held by it.
+/// ADR-15 D5: the worker ceiling (24) counts every concurrent run's maxInFlight, in any project or the same one; a lone
+/// run is never held by it.
 #[test]
 fn the_worker_ceiling_holds_a_second_run_that_would_go_over() {
     let t = Tmp::new();
     let app = t.app();
     let r = repos(&t, &["one", "two"]);
-    app.launch_kind(SIDS[0], RUNS[0], "c0", &r[0], sleeper, false, true, Engine::Claude, 6).unwrap();
-    let held = app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 4).unwrap_err();
+    assert_eq!(caps::WORKER_CEILING, 24);
+    app.launch_kind(SIDS[0], RUNS[0], "c0", &r[0], sleeper, false, true, Engine::Claude, 16).unwrap();
+    let held = app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 12).unwrap_err();
     assert_eq!(held["reason"], "workers_full", "{held}");
-    app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 2).unwrap();
+    assert!(held["detail"].as_str().is_some_and(|d| d.contains("to 8 or less")), "{held}");
+    let same = app.launch_kind(SIDS[1], RUNS[1], "c1", &r[0], sleeper, false, true, Engine::Claude, 12).unwrap_err();
+    assert_eq!(same["reason"], "workers_full", "the ceiling holds in the same project too: {same}");
+    app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 8).unwrap();
     for s in &SIDS[..2] {
         app.sup.kill(&format!("run-{s}")).unwrap();
     }
@@ -4210,9 +4354,11 @@ fn a_rewritten_active_worktree_git_neither_frees_its_project_nor_holds_another()
     store_worktree(&b, &wt, "a-wt");
     assert_eq!(app.projects.find_by_path(&wt).unwrap().map(|p| p.id), Some(pb.clone()), "the rewrite took: the folder now looks like B's");
     assert_eq!(app.launch_project(&wt).unwrap().1.id, pa, "a resume in the worktree keeps A");
-    let busy = app.within_caps(&pa, 1).unwrap_err();
-    assert_eq!(busy["reason"], "project_busy", "A is still busy: {busy}");
-    app.within_caps(&pb, 1).expect("B is still eligible");
+    // ADR-15 D5a: no project is held, but the run still belongs to A (its Director-General and the Runs list), never B.
+    assert_eq!(app.pinned_project("20261105-1230").as_deref(), Some(pa.as_str()), "the pin stays A");
+    let live = app.active_runs().unwrap();
+    assert_eq!(live["runs"][0]["project"], pa, "listed under A: {live}");
+    app.within_caps(1).expect("nothing is held");
     app.sup.kill(&stream).unwrap();
 }
 
@@ -4234,7 +4380,7 @@ fn store_projects_sharing_one_git_location_launch_as_themselves() {
     // A run of A, launched and running.
     let (la, p) = app.launch_project(&a).unwrap();
     assert_eq!((la.clone(), p.id.clone()), (loc.clone(), pa.clone()));
-    app.within_caps(&p.id, 1).unwrap();
+    app.within_caps(1).unwrap();
     app.record_run_pinned("20261105-1230", &a, &la, Some(&p.id), sa, "c", true, 1).unwrap();
     let stream = format!("run-{sa}");
     app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: a.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
@@ -4242,8 +4388,8 @@ fn store_projects_sharing_one_git_location_launch_as_themselves() {
     // A launch in B is B's, and B is not busy with A's run.
     let (lb, p) = app.launch_project(&b).unwrap();
     assert_eq!((lb.clone(), p.id.clone()), (loc.clone(), pb.clone()), "B's launch is B's, not A's pin at the shared location");
-    app.within_caps(&p.id, 1).expect("A's run does not hold B");
-    assert_eq!(app.within_caps(&pa, 1).unwrap_err()["reason"], "project_busy", "A is busy");
+    app.within_caps(1).expect("A's run does not hold B (nor A, D5a)");
+    assert_eq!(app.pinned_project("20261105-1230").as_deref(), Some(pa.as_str()), "A's run is pinned to A");
     app.record_run_pinned("20261105-1231", &b, &lb, Some(&p.id), sb, "d", true, 1).unwrap();
     assert_eq!(app.pinned_project("20261105-1231").as_deref(), Some(pb.as_str()), "B's run is pinned to B");
     // Both have runs at the location: neither refuses as inconsistent, and each launches as itself.
@@ -4332,7 +4478,8 @@ fn an_active_run_with_no_recorded_project_holds_every_start() {
     let stream = format!("run-{sid}");
     app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: t.0.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
     lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: t.0.clone(), nonces: Redactor::default() });
-    let e = app.within_caps(&elsewhere, 1).unwrap_err();
+    let _ = elsewhere;
+    let e = app.within_caps(1).unwrap_err();
     assert_eq!(code(&e), "project_not_recorded", "{e}");
     app.sup.kill(&stream).unwrap();
 }
@@ -4396,8 +4543,7 @@ fn a_subfolder_of_a_pinned_folder_keeps_its_pinned_project_after_a_git_rewrite()
     assert_eq!(app.projects.find_by_path(&wt.join("src")).unwrap().map(|p| p.id), Some(pb.clone()), "the rewrite took, seen from the subfolder");
     let p = app.launch_project(&wt.join("src")).unwrap().1;
     assert_eq!(p.id, pa, "a start in a subfolder keeps A");
-    let busy = app.within_caps(&p.id, 1).unwrap_err();
-    assert_eq!(busy["reason"], "project_busy", "A is still busy: {busy}");
+    app.within_caps(1).expect("ADR-15 D5a: A's live run does not hold a second run of A");
     // The subfolder's run is recorded under A, so B's Director-General still has A's folders denied.
     app.record_run_as("20261105-1231", &wt.join("src"), Some(&p.id), "1b4e28ba-2fa1-41d2-883f-0016d3cca427", "e", true, 1).unwrap();
     let denied = app.other_project_roots(&asking(&app, &pb), &b).unwrap();
@@ -4595,8 +4741,7 @@ fn a_run_first_pinned_in_a_subfolder_keeps_the_whole_project_after_a_git_rewrite
     for (n, dir) in [wt.clone(), wt.join("tests")].into_iter().enumerate() {
         let p = app.launch_project(&dir).unwrap().1;
         assert_eq!(p.id, pa, "{}: a start here keeps A", dir.display());
-        let busy = app.within_caps(&p.id, 1).unwrap_err();
-        assert_eq!(busy["reason"], "project_busy", "{}: A is still busy: {busy}", dir.display());
+        app.within_caps(1).unwrap_or_else(|e| panic!("{}: ADR-15 D5a, A's run does not hold another A run: {e}", dir.display()));
         app.record_run_as(&format!("20261105-123{}", n + 1), &dir, Some(&p.id), "1b4e28ba-2fa1-41d2-883f-0016d3cca427", "e", true, 1).unwrap();
     }
     let denied = app.other_project_roots(&asking(&app, &pb), &b).unwrap();
@@ -4626,7 +4771,7 @@ fn nested_repos_with_their_own_git_stay_separate_projects() {
     let p = app.launch_project(&inner).unwrap().1;
     assert_eq!(p.id, pi, "the inner repo is its own project");
     assert_ne!(p.id, po);
-    app.within_caps(&p.id, 1).expect("the outer run does not hold the inner project");
+    app.within_caps(1).expect("the outer run does not hold the inner project");
     app.record_run_as("20261105-1231", &inner, Some(&p.id), "1b4e28ba-2fa1-41d2-883f-0016d3cca427", "d", true, 1).unwrap();
     assert_eq!(app.launch_project(&inner).unwrap().1.id, pi, "and it stays so on the next launch");
     assert_eq!(app.launch_project(&outer).unwrap().1.id, po);
@@ -4732,7 +4877,7 @@ fn a_first_launch_in_a_registered_subfolder_of_a_nested_checkout_is_the_subfolde
         let (loc, p) = app.launch_project(&team.join("src")).expect("the registered subfolder");
         assert_eq!((loc.clone(), p.id.clone()), (fs::canonicalize(&clone).unwrap(), pt.clone()), "clone registered: {clone_registered}");
         assert_ne!(p.id, pa);
-        app.within_caps(&p.id, 1).unwrap();
+        app.within_caps(1).unwrap();
         app.record_run_pinned("20261105-1240", &team.join("src"), &loc, Some(&p.id), "3c8fad5b-d9cb-469f-a165-70867728950e", "t", true, 1).unwrap();
         assert_eq!(app.launch_project(&team).unwrap().1.id, pt, "and again once it has a run");
         match pc {
@@ -5240,7 +5385,7 @@ fn oversized_or_non_regular_git_metadata_is_refused_not_read() {
 }
 
 /// #80 sweep: a first launch at a location outside any pinned tree reads its `.git` once; metadata that exists but cannot be
-/// read (oversized, a FIFO, a link) refuses, and is never read as "a separate project" that skips the one-run-per-project cap.
+/// read (oversized, a FIFO, a link) refuses, and is never read as "a separate project" (which would mis-key its runs, records and preferences).
 #[test]
 fn unreadable_git_metadata_at_a_first_launch_refuses_instead_of_keying_a_separate_project() {
     let big = " ".repeat(200 * 1024);
@@ -5913,12 +6058,13 @@ fn a_resumed_run_counts_its_original_max_in_flight() {
     let t = Tmp::new();
     let app = t.app();
     let r = repos(&t, &["one", "two"]);
-    app.launch_kind(SIDS[0], RUNS[0], "c0", &r[0], |_| Ok(vec!["true".into()]), false, true, Engine::Claude, 6).unwrap();
+    app.launch_kind(SIDS[0], RUNS[0], "c0", &r[0], |_| Ok(vec!["true".into()]), false, true, Engine::Claude, 16).unwrap();
     app.sup.wait(&format!("run-{}", SIDS[0]), Duration::from_secs(5)).unwrap();
     app.reap_runs();
-    assert_eq!(app.original_workers(SIDS[0], "c0"), 6);
-    app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 4).unwrap();
-    // 6 (the resumed run as started) + 4 is over the ceiling of 8; counted at the default 4 it would not be.
+    assert_eq!(app.original_workers(SIDS[0], "c0"), 16);
+    app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 12).unwrap();
+    // 16 (the resumed run as started) + 12 is over the ceiling of 24; counted at the default 4 (4 + 12) it would not be.
+    const { assert!(16 + 12 > caps::WORKER_CEILING && caps::DEFAULT_RUN_WORKERS + 12 <= caps::WORKER_CEILING) };
     let held = app.resume_run(SIDS[0], "c0", r[0].to_str().unwrap(), None).unwrap_err();
     assert_eq!((code(&held), held["reason"].as_str()), ("run_held", Some("workers_full")), "{held}");
     // A run recorded before this record existed, or one the guarded record does not vouch for, counts at the default.
@@ -6433,6 +6579,74 @@ fn lead_ended(app: &App, stream: &str) -> bool {
 }
 
 const LEAD_SANDBOX: &str = r#"{"type":"workspace-write","network_access":false,"exclude_tmpdir_env_var":true,"exclude_slash_tmp":true}"#;
+
+/// PR 326 review (ADR-15 D5a): two plain Codex Leads in one project, and the sibling B is stopped before A's first turn
+/// is read back. B's marked session file is still in A's window; it must stay excused, so A runs on.
+#[test]
+fn a_stopped_sibling_codex_lead_never_ends_a_pending_one() {
+    let t = Tmp::outside_temp();
+    let (app, a, ca) = codex_lead(&t);
+    let input = RunInput { ask: "a second test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some("codex".into()) };
+    let r = app.start_run(input, &t.0.join("repo").to_string_lossy()).unwrap();
+    let b = r["stream"].as_str().unwrap().to_string();
+    assert_ne!(a, b);
+    let cb = lock(&app.lead_checks).get(&b).cloned().expect("the sibling registers its own read-back");
+    assert_ne!(ca.marker, cb.marker, "each Lead has its own marker");
+    // B's first turn lands (marked by B's marker only), then B is stopped before A's turn shows.
+    lead_rollout(&t, &cb, "sibling", LEAD_SANDBOX, &lead_entries(&cb));
+    app.sup.kill(&b).unwrap();
+    assert!(lead_ended(&app, &b));
+    app.check_codex_leads();
+    assert!(app.sup.is_running(&a).unwrap(), "a stopped sibling's file never ends a healthy Lead");
+    assert!(lock(&app.lead_checks).contains_key(&a), "A still waits for its own first turn");
+    // A's own turn then shows its profile in force: A runs on through its re-checks.
+    lead_rollout(&t, &ca, "ours", LEAD_SANDBOX, &lead_entries(&ca));
+    for _ in 0..=crate::desktop::LEAD_RECHECKS {
+        app.check_codex_leads();
+        assert!(app.sup.is_running(&a).unwrap(), "A's profile is in force");
+    }
+    assert!(!lock(&app.lead_checks).contains_key(&a));
+    // No check is pending now, so the ended sibling's marker drops out and excuses nothing more.
+    app.check_codex_leads();
+    assert!(!lock(&app.lead_markers).contains_key(&cb.marker));
+    app.sup.kill(&a).unwrap();
+}
+
+/// PR 326 review (codex): a sibling Lead launched while A's read-back pass is between reading its pending checks and
+/// scanning the session files. B's marker is published before B is spawned and the siblings are read after the scan,
+/// so B's file (already written when A's scan runs) is excused and A runs on.
+#[test]
+fn a_codex_lead_launched_during_a_read_back_pass_never_ends_the_pending_one() {
+    let t = Tmp::outside_temp();
+    let (app, a, ca) = codex_lead(&t);
+    let b: Arc<Mutex<Option<(String, LeadCheck)>>> = Arc::new(Mutex::new(None));
+    let (b2, t2) = (b.clone(), t.0.clone());
+    let home = t.home();
+    *lock(&app.lead_scan_hook) = Some(Box::new(move |app: &App| {
+        // Mid-pass: the pending checks are read; B starts now, and its first turn lands before A's scan.
+        let input = RunInput { ask: "a second test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some("codex".into()) };
+        let r = app.start_run(input, &t2.join("repo").to_string_lossy()).unwrap();
+        let s = r["stream"].as_str().unwrap().to_string();
+        let cb = lock(&app.lead_checks).get(&s).cloned().unwrap();
+        let day = home.join(".codex/sessions/2026/11/13");
+        fs::create_dir_all(&day).unwrap();
+        let cwd = cb.want.cwd.display();
+        let text = format!(
+            "{{\"type\":\"session_meta\",\"payload\":{{\"cwd\":\"{cwd}\",\"originator\":\"codex-tui\"}}}}\n{{\"type\":\"turn_context\",\"payload\":{{\"cwd\":\"{cwd}\",\"approval_policy\":\"never\",\"sandbox_policy\":{LEAD_SANDBOX},\"file_system_sandbox_policy\":{}}}}}\n",
+            lead_entries(&cb)
+        );
+        fs::write(day.join("rollout-2026-11-13T16-38-01-mid.jsonl"), text).unwrap();
+        *lock(&b2) = Some((s, cb));
+    }));
+    app.check_codex_leads();
+    let (bs, cb) = lock(&b).take().expect("the sibling launched mid-pass");
+    assert_ne!(ca.marker, cb.marker);
+    assert!(app.sup.is_running(&a).unwrap(), "a sibling launched mid-pass never ends a healthy Lead");
+    assert!(lock(&app.lead_checks).contains_key(&a), "A still waits for its own first turn");
+    for s in [&a, &bs] {
+        app.sup.kill(s).unwrap();
+    }
+}
 
 /// #241 re-check L2: after Applied, an unmarked first turn in the project that shows up on a re-check pass ends the Lead
 /// (a forged marked file can't buy the real unmarked one time once it lands).

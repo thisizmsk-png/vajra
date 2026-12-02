@@ -63,30 +63,42 @@ describe("summarize: the tab state (FG-03 'urgent items stay visible')", () => {
   const web = idx.projects.find((p) => p.name === "web")!;
 
   it("counts needs-you items per project from the inbox, scoped by campaign", () => {
-    const s = summarize(idx, [camp("a1"), camp("b1", { status: "stopped" }), camp("b0")], [inbox("a1"), inbox("a1", "plan", "Deploy"), inbox("b1")], null);
+    const s = summarize(idx, [camp("a1"), camp("b1", { status: "stopped" }), camp("b0")], [inbox("a1"), inbox("a1", "plan", "Deploy"), inbox("b1")], []);
     expect(s.get(api.id)?.needsYou).toBe(2);
     expect(s.get(web.id)?.needsYou).toBe(1);
   });
 
   it("counts a run proposal for the project whose folder it names (proposals carry a folder, not a campaign)", () => {
     const prop = (folder: string): InboxItem => ({ id: "proposal:x", kind: "run_proposal", origin: "app", created: "", age_s: 1, title: "Start a run?", body: "", actions: ["start", "dismiss"], project: folder });
-    const s = summarize(idx, [camp("a1")], [prop("/src/web/"), prop("/elsewhere")], null);
+    const s = summarize(idx, [camp("a1")], [prop("/src/web/"), prop("/elsewhere")], []);
     expect(s.get(web.id)?.needsYou).toBe(1);
     expect(s.get(api.id)?.needsYou).toBe(0);
   });
 
   it("marks a project whose newest campaign stopped or failed; needs-you wins over it", () => {
     const camps = [camp("a1"), camp("b1", { status: "stopped", updated: "2026-11-07 10:00" }), camp("b0", { updated: "2026-11-01 10:00" })];
-    expect(summarize(idx, camps, [], null).get(web.id)?.state).toBe("stopped");
-    expect(summarize(idx, camps, [inbox("b1")], null).get(web.id)?.state).toBe("needs_you");
-    expect(summarize(idx, camps, [], null).get(api.id)?.state).toBeNull();
+    expect(summarize(idx, camps, [], []).get(web.id)?.state).toBe("stopped");
+    expect(summarize(idx, camps, [inbox("b1")], []).get(web.id)?.state).toBe("needs_you");
+    expect(summarize(idx, camps, [], []).get(api.id)?.state).toBeNull();
   });
 
   it("gives worker pips only to the project that owns the active run", () => {
     const crew = { campaign: "a1", runId: "r1", workers: [{ id: "backend", name: "Backend", status: "in_progress" as const, statusLabel: "In progress", task: "t2" }] };
-    const s = summarize(idx, [camp("a1"), camp("b1"), camp("b0")], [], crew);
+    const s = summarize(idx, [camp("a1"), camp("b1"), camp("b0")], [], [crew]);
     expect(s.get(api.id)?.pips).toEqual(["in_progress"]);
     expect(s.get(web.id)?.pips).toEqual([]);
+  });
+  // P-06 (ADR-15 D5a): two live runs of one project both add their workers; neither hides the other.
+  it("gives a project the pips of every live run it owns", () => {
+    const w = (id: string, status: "in_progress" | "question") => ({ id, name: id, status, statusLabel: status, task: "t" });
+    const two = groupProjects([camp("a1"), camp("a2"), camp("b1")], { a1: target("/src/api"), a2: target("/src/api"), b1: target("/src/web") });
+    const s = summarize(two, [camp("a1"), camp("a2"), camp("b1")], [], [
+      { campaign: "a1", runId: "r1", workers: [w("x", "in_progress")] },
+      { campaign: "a2", runId: "r2", workers: [w("y", "question")] },
+    ]);
+    expect(s.get(two.byCampaign.a1)?.pips).toEqual(["in_progress", "question"]);
+    expect(s.get(two.byCampaign.a1)?.live).toBe(true);
+    expect(s.get(two.byCampaign.b1)?.live).toBe(false);
   });
 });
 
@@ -187,7 +199,7 @@ describe("T1 project store ids (#77)", () => {
 
   it("counts a run proposal toward its registered project by id, else by full root", () => {
     const idx = groupProjects([camp("w1")], { w1: target("/src/web") }, reg);
-    const s = summarize(idx, [camp("w1")], [prop({ project_id: T_API, project: "/moved/api" }), prop({ id: "proposal:y", project: "/src/web/" })], null);
+    const s = summarize(idx, [camp("w1")], [prop({ project_id: T_API, project: "/moved/api" }), prop({ id: "proposal:y", project: "/src/web/" })], []);
     expect(s.get(T_API)?.needsYou).toBe(1);
     expect(s.get(projectId("/src/web"))?.needsYou).toBe(1);
   });
@@ -206,12 +218,12 @@ describe("summarize: the core's project_id on a campaign item", () => {
     const other = groupProjects([camp("a1"), camp("b1")], { a1: { session_id: "s", run_id: "r", cwd: "/src/api" } as never, b1: { session_id: "s", run_id: "r2", cwd: "/src/web" } as never }, [{ schema: "vajra.project/1", id: T, name: "api", root: "/src/api", root_key: {}, created: null, archived: null, rev: 1 } as never]);
     const web = other.projects.find((p) => p.root === "/src/web")!;
     const item = { ...inbox("b1"), project_id: T };
-    const s = summarize(other, [camp("a1"), camp("b1")], [item], null);
+    const s = summarize(other, [camp("a1"), camp("b1")], [item], []);
     expect(s.get(T)?.needsYou).toBe(1);
     expect(s.get(web.id)?.needsYou).toBe(0);
   });
   it("falls back to the campaign's own project when the core says p_unsorted or sends nothing", () => {
-    const s = summarize(idx, [camp("a1")], [{ ...inbox("a1"), project_id: "p_unsorted" }, inbox("a1")], null);
+    const s = summarize(idx, [camp("a1")], [{ ...inbox("a1"), project_id: "p_unsorted" }, inbox("a1")], []);
     expect(s.get(T)?.needsYou).toBe(2);
   });
 });

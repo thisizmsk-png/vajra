@@ -50,7 +50,7 @@ impl Read {
 }
 
 impl App {
-    fn run_log_dir(&self, run_id: &str) -> Result<PathBuf, String> {
+    pub(super) fn run_log_dir(&self, run_id: &str) -> Result<PathBuf, String> {
         if !crate::ids::valid_run_id(run_id) {
             return Err("not a run id".into());
         }

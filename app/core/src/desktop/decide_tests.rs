@@ -479,16 +479,18 @@ fn approve_ended_session_argv() {
 
 #[test]
 fn an_ended_session_that_cannot_be_resumed_fails_closed_and_the_plan_stays() {
-    // Another run is active in the same project, so the resume is held before any process starts (no real claude is run).
+    // Another run is active and the app runs at most one at once, so the resume is held before any process starts (no
+    // real claude is run). ADR-15 D5a: a run in the same project alone no longer holds it; the app cap does.
     let t = Tmp::new();
     let app = t.app();
+    app.set_run_limits(1).unwrap();
     let sha = ready(&t, &app);
     let other = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
     app.sup.spawn(&format!("run-{other}"), SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: t.cwd(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
     lock(&app.runs).insert(format!("run-{other}"), Run { session_id: other.into(), run_id: "20261106-1000".into(), campaign: "c".into(), cwd: t.cwd(), nonces: Redactor::default() });
     app.record_run("20261106-1000", &t.cwd(), other, "c", true, 1).unwrap(); // a launched run is always recorded with its project
     let held = app.approve_plan(PLAN, &sha).unwrap_err();
-    assert_eq!((code_of(&held).as_str(), held["reason"].as_str()), ("run_held", Some("project_busy")), "{held}");
+    assert_eq!((code_of(&held).as_str(), held["reason"].as_str()), ("run_held", Some("app_runs_full")), "{held}");
     assert_eq!(states(&t, "approve"), ["requested", "failed"], "requested first, then the failure");
     assert!(!t.audit().contains("approve id="), "a failed approve has no audit line");
     assert!(item_ids(&app).iter().any(|i| i == PLAN), "still in the inbox");

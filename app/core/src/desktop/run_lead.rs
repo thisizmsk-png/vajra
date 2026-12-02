@@ -94,7 +94,7 @@ struct State {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchFailed(pub String);
 
-fn lead_dir(data: &Path, run: &str) -> PathBuf {
+pub(super) fn lead_dir(data: &Path, run: &str) -> PathBuf {
     data.join("runs").join(run).join("lead")
 }
 

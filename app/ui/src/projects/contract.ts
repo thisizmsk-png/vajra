@@ -31,8 +31,9 @@ export type DayGroup = { key: string; label: string; summary: string; items: Ses
 
 /** A worker of the project's live run, from the crew tree. */
 export type WorkerRow = { id: string; name: string; status: StatusKey; statusLabel: string; task: string; provider?: WorkerProvider | null };
-/** The live run and its workers. Today at most one run is active in the whole app (`no_active_run`). */
-export type ActiveCrew = { campaign: string; runId: string; workers: WorkerRow[] };
+/** One live run and its workers, keyed by its project and run id. A project runs many at once (ADR-15 D5a), so the
+ * store keeps one of these per live run. `project` is undefined when no known project owns the campaign. */
+export type ActiveCrew = { project?: ProjectId; campaign: string; runId: string; workers: WorkerRow[] };
 
 /** What a project tab shows: the urgent state first (FG-03 "urgent items stay visible"). Never "paused": nothing reports it yet. */
 export type TabState = "needs_you" | "stopped" | "failed" | null;

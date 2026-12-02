@@ -124,6 +124,34 @@ describe("Board", () => {
     expect(screen.queryByText("Deploy to staging")).toBeNull();
   });
 
+  // ADR-15 D5a (owner, 1 Dec 2026): a project runs many runs at once, each its own campaign.
+  it("names the run whose cards it shows", async () => {
+    mount({ ...ok, resume_targets: { targets: { c1: { session_id: "s", cwd: "/src/api", run_id: "20261201-0900" } } } });
+    await screen.findByText("Token bucket");
+    await waitFor(() => expect(screen.getByText(S.board.runOption("20261201-0900", false))).toBeTruthy());
+    expect(screen.queryByRole("combobox", { name: S.board.runPick })).toBeNull();
+  });
+
+  it("with several runs in the project, a picker names each (live ones marked) and switches the board to it", async () => {
+    const second = { ...overview, slug: "c2", run_id: "20261201-0901", graph: { waves: 1, tasks: [task("t1", "in_progress", "Second run task")] } };
+    const replies = {
+      ...ok,
+      run_overview: (a?: Record<string, unknown>) => (a?.slug === "c2" ? second : overview),
+      evidence_list: (a?: Record<string, unknown>) => (a?.slug === "c2" ? { slug: "c2", stale: false, rows: [] } : ok.evidence_list),
+      resume_targets: { targets: { c1: { session_id: "s1", cwd: "/src/api", run_id: "20261201-0900" }, c2: { session_id: "s2", cwd: "/src/api", run_id: "20261201-0901" } } },
+      active_runs: { count: 2, runs: [{ run_id: "20261201-0900", campaign: "c1" }, { run_id: "20261201-0901", campaign: "c2" }] },
+    };
+    mount(replies, { ...current, campaigns: [{ slug: "c1" }, { slug: "c2" }] });
+    await screen.findByText("Token bucket");
+    const pick = (await screen.findByRole("combobox", { name: S.board.runPick })) as HTMLSelectElement;
+    await waitFor(() => expect(within(pick).getByRole("option", { name: S.board.runOption("20261201-0901", true) })).toBeTruthy());
+    expect(within(pick).getByRole("option", { name: S.board.runOption("20261201-0900", true) })).toBeTruthy();
+    expect(pick.value).toBe("c1");
+    fireEvent.change(pick, { target: { value: "c2" } });
+    expect(await screen.findByText("Second run task")).toBeTruthy();
+    expect(screen.queryByText("Token bucket")).toBeNull();
+  });
+
   it("Given two loads of the same campaign, When the older one answers last, Then the newer board stays", async () => {
     let calls = 0;
     let answerOld: (v: unknown) => void = () => {};

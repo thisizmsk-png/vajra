@@ -61,6 +61,18 @@ describe("Inbox lists what needs you, from every project", () => {
     expect(within(card("Which key")).getByText(S.inbox.kinds.question)).toBeTruthy();
   });
 
+  // ADR-15 D5a (owner, 1 Dec 2026): a project runs many runs at once, so each item names the run it came from.
+  it("names the run each item came from, and two runs of one project are told apart", async () => {
+    items = [plan(), question({ id: "q2", campaign: "api-2", project_id: API, title: "Which region?" })];
+    mount({
+      list_campaigns: { campaigns: [{ slug: "api-1", goal: "Rate limits", status: "active" }, { slug: "api-2", goal: "Caching", status: "active" }] },
+      resume_targets: { targets: { "api-1": { session_id: "s", run_id: "20261201-0900", cwd: "/src/api" }, "api-2": { session_id: "s3", run_id: "20261201-0901", cwd: "/src/api" } } },
+    });
+    await screen.findByText("Deploy to staging");
+    expect(within(card("Deploy to staging")).getByText(S.inbox.fromRun("20261201-0900"))).toBeTruthy();
+    expect(within(card("Which region")).getByText(S.inbox.fromRun("20261201-0901"))).toBeTruthy();
+  });
+
   it("never hides an item whose campaign the project list does not know (a run that just started)", async () => {
     items = [plan(), question({ id: "q9", campaign: "brand-new-run", project_id: UNSORTED_ID, title: "Fresh blocker" })];
     mount();
