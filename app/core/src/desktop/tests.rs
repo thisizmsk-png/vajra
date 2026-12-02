@@ -1147,6 +1147,69 @@ fn a_run_lead_keeps_its_pre_resume_nonce_redacted_after_a_restart() {
     app.sup.kill(&stream).unwrap();
 }
 
+/// bhishma on #300, L3: a Run lead's tool results can carry an environment dump. Credential fields and key-shaped
+/// strings are cut from its rl- lines and from the Director-General's view; a commit id and a session id stay.
+#[test]
+fn a_run_lead_line_has_its_keys_and_credential_fields_scrubbed() {
+    let t = Tmp::new();
+    let app = t.app();
+    let sid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let cwd = t.0.join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    let (_, first) = seed_worker(&t, &cwd, sid);
+    let lead = t.home().join(".claude/projects").join(project_slug(&cwd)).join(format!("{sid}.jsonl"));
+    fs::write(&lead, format!("{}\n", first.replace("Run these Bash commands", "LEAD-MARKER run these Bash commands"))).unwrap();
+    let stream = format!("run-{sid}");
+    app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: cwd.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: cwd.clone(), nonces: Redactor::default() });
+    lock(&app.control).start_session(sid, "20261105-1230").unwrap();
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    append_echo(&lead, &first, &format!("OPENAI_API_KEY=sk-FAKEkey0123456789 password: hunter2xyz commit {commit} session {sid}"));
+    app.refresh_workers();
+    let text = lock(&app.control).inspect_run_lead(Actor::Lead, "20261105-1230", 50).unwrap().to_string();
+    assert!(text.contains("LEAD-MARKER") && text.contains("<redacted>"), "{text}");
+    assert!(!text.contains("sk-FAKEkey0123456789") && !text.contains("hunter2xyz"), "{text}");
+    assert!(text.contains(commit) && text.contains(sid), "ids stay readable: {text}");
+    let rl = app.bus.tail(&format!("rl-{sid}"), 0, MAX_PAGE);
+    assert!(rl.lines.iter().any(|l| l.text.contains("<redacted>")), "{:?}", rl.lines);
+    assert!(rl.lines.iter().all(|l| !l.text.contains("sk-FAKEkey0123456789") && !l.text.contains("hunter2xyz")), "{:?}", rl.lines);
+    app.sup.kill(&stream).unwrap();
+}
+
+/// bhishma on #300, L6: a Run lead's tailer is dropped once its run ends, after a last read, and a later crew view of
+/// the ended run neither re-opens the file nor repeats its lines on the stream.
+#[test]
+fn an_ended_runs_run_lead_tailer_is_dropped_after_a_last_read() {
+    let t = Tmp::new();
+    let app = t.app();
+    let sid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let cwd = t.0.join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    let (_, first) = seed_worker(&t, &cwd, sid);
+    let lead = t.home().join(".claude/projects").join(project_slug(&cwd)).join(format!("{sid}.jsonl"));
+    fs::write(&lead, format!("{}\n", first.replace("Run these Bash commands", "LEAD-MARKER run these Bash commands"))).unwrap();
+    let stream = format!("run-{sid}");
+    app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: cwd.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: cwd.clone(), nonces: Redactor::default() });
+    lock(&app.control).start_session(sid, "20261105-1230").unwrap();
+    app.refresh_workers();
+    assert!(lock(&app.lead_transcripts).contains_key(sid));
+    // The lead writes one more line, then the run ends before any refresh reads it.
+    append_echo(&lead, &first, "LAST-WORDS");
+    app.sup.kill(&stream).unwrap();
+    app.sup.wait(&stream, Duration::from_secs(5)).unwrap();
+    app.reap_runs();
+    assert!(!lock(&app.lead_transcripts).contains_key(sid), "the ended run's tailer is dropped");
+    let rl = format!("rl-{sid}");
+    let count = |m: &str| app.bus.tail(&rl, 0, MAX_PAGE).lines.iter().filter(|l| l.text.contains(m)).count();
+    assert_eq!(count("LAST-WORDS"), 1, "the last read caught the final line");
+    let before = count("LEAD-MARKER");
+    assert!(before >= 1);
+    assert_eq!(app.crew("c", "20261105-1230").unwrap()["lead_stream"], rl);
+    assert!(!lock(&app.lead_transcripts).contains_key(sid), "a crew view does not re-open it");
+    assert_eq!(count("LEAD-MARKER"), before, "nothing is repeated");
+}
+
 /// bhishma on #300, L1: a Run lead transcript replaced by a symlink is never followed, even to a file the general
 /// allowlist permits (the app data folder holds every session's nonce file). Nothing from it reaches the rl- stream or
 /// the Director-General's view.

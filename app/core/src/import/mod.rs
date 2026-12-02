@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::projects::discover;
 use crate::projects::identity::{self, Guard};
+use crate::projects::pinned::Pinned;
 
 /// Repositories whose worktrees are listed (each costs a few git processes).
 pub const MAX_REPOS: usize = 40;
@@ -258,6 +259,24 @@ pub struct Head {
 pub fn read_head(path: &Path, session_id: &str) -> Option<Head> {
     use std::os::unix::fs::OpenOptionsExt;
     let f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
+    head_of(f, session_id)
+}
+
+/// `read_head` on a transcript opened inside a held slug folder (bhishma-319 L3).
+fn read_head_in(dir: &Pinned, session_id: &str) -> Option<Head> {
+    head_of(dir.open_file(&format!("{session_id}.jsonl")).ok()?, session_id)
+}
+
+/// A slug folder under the canonical transcripts folder, opened once and never through a link (bhishma-319 L3): it is
+/// then listed and read only through that descriptor, so swapping it for a link after the check redirects nothing.
+fn open_slug(base: &Path, slug: &str) -> Option<Pinned> {
+    let d = Pinned::open(base, false).ok()?.child(slug, false).ok()?;
+    #[cfg(test)]
+    tests::after_slug_open(&base.join(slug));
+    Some(d)
+}
+
+fn head_of(f: fs::File, session_id: &str) -> Option<Head> {
     let meta = f.metadata().ok()?;
     if !meta.is_file() {
         return None;
@@ -323,24 +342,25 @@ impl Transcripts {
         slugs.dedup();
         let mut out: Vec<Session> = Vec::new();
         for s in slugs {
-            let d = base.join(&s);
-            if !fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) {
-                continue;
+            let Some(d) = open_slug(&base, &s) else { continue };
+            let Ok((names, more)) = d.raw_names_up_to(MAX_LISTED) else { continue };
+            if more {
+                *truncated = true;
             }
-            let Ok(rd) = fs::read_dir(&d) else { continue };
-            for (n, e) in rd.flatten().enumerate() {
-                if n >= MAX_LISTED || self.total >= MAX_SESSIONS {
+            for name in names {
+                if self.total >= MAX_SESSIONS {
                     *truncated = true;
                     break;
                 }
-                let name = e.file_name();
-                let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")) else { continue };
-                // `file_type` does not follow a link: a linked transcript is skipped, not read.
-                if !crate::ids::valid_session_id(id) || !e.file_type().is_ok_and(|t| t.is_file()) || out.iter().any(|x| x.session_id == id) {
+                let Some(id) = std::str::from_utf8(&name).ok().and_then(|n| n.strip_suffix(".jsonl")) else { continue };
+                if !crate::ids::valid_session_id(id) || out.iter().any(|x| x.session_id == id) {
                     continue;
                 }
+                // Opened inside the held folder, no-follow: a linked transcript fails the open and is skipped, not read;
+                // a FIFO or other non-file is refused by the open too.
+                let Ok(f) = d.open_file(&format!("{id}.jsonl")) else { continue };
                 self.examined += 1;
-                let Some(h) = read_head(&e.path(), id) else { continue };
+                let Some(h) = head_of(f, id) else { continue };
                 self.recognised += 1;
                 if fs::canonicalize(&h.cwd).ok().as_deref() != Some(canon.as_path()) {
                     continue;
@@ -380,11 +400,8 @@ pub fn verify_session(claude: &Path, guard: &Guard, session_id: &str, cwd: &Path
     let mut slugs = vec![slug(cwd), slug(&canon)];
     slugs.dedup();
     for s in slugs {
-        let d = base.join(s);
-        if !fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) {
-            continue;
-        }
-        if let Some(h) = read_head(&d.join(format!("{session_id}.jsonl")), session_id) {
+        let Some(d) = open_slug(&base, &s) else { continue };
+        if let Some(h) = read_head_in(&d, session_id) {
             if fs::canonicalize(&h.cwd).ok().as_deref() == Some(canon.as_path()) {
                 return Ok(canon);
             }

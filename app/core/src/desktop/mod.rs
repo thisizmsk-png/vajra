@@ -1127,6 +1127,23 @@ impl App {
         // bounded by the runs still going. The run itself stays in `runs` for its crew view.
         let runs = lock(&self.runs);
         lock(&self.run_workers).retain(|s, _| runs.contains_key(s) && self.sup.is_running(s).unwrap_or(false));
+        // bhishma on #300, L6: a Run lead's tailer (an open file) lives only as long as its run. An ended run's is
+        // pumped once more, so its stream holds the whole thread, then dropped; `pump_run_lead` never re-opens it.
+        let done: Vec<Run> = runs
+            .iter()
+            .filter(|(s, r)| !self.sup.is_running(s).unwrap_or(false) && lock(&self.lead_transcripts).contains_key(&r.session_id))
+            .map(|(_, r)| r.clone())
+            .collect();
+        drop(runs);
+        for r in done {
+            let _ = self.pump_run_lead(&r);
+            lock(&self.lead_transcripts).remove(&r.session_id);
+        }
+    }
+
+    /// Whether this run's PTY is still going.
+    fn run_is_live(&self, run: &Run) -> bool {
+        lock(&self.runs).iter().any(|(s, r)| r.session_id == run.session_id && self.sup.is_running(s).unwrap_or(false))
     }
 
     /// Take the control session, build the argv with its nonce, spawn. A
@@ -1947,8 +1964,16 @@ impl App {
         // Every live control nonce and the retired ones (bhishma on #300, L2): a nonce a resume rotated out after an
         // app restart is known to nothing else, and the Run lead's transcript still holds it.
         red.absorb(&lock(&self.control).redactor());
+        // An ended run whose tailer was dropped (L6) already has its whole thread on the stream: reading the file again
+        // from byte 0 would only repeat it. After an app restart the stream is empty, and the file is read once more.
+        let live = self.run_is_live(run);
         let mut map = lock(&self.lead_transcripts);
-        let tr = map.entry(run.session_id.clone()).or_insert_with(|| Transcript::new(Tailer::new(allow, path), Redactor::default()));
+        if !live && !map.contains_key(&run.session_id) && self.bus.tail(&stream, 0, 1).head_seq > 0 {
+            return Ok(());
+        }
+        let tr = map
+            .entry(run.session_id.clone())
+            .or_insert_with(|| Transcript::new(Tailer::new(allow, path), Redactor::default()).scrubbing_secrets());
         tr.absorb(&red);
         if let Err(e) = tr.pump(&self.bus, &stream) {
             self.note("transcript_read_failed", &[("kind", e.kind() as u64)]);

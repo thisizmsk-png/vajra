@@ -89,6 +89,12 @@ impl DirHandle {
 
     /// Every entry name as bytes (no `.` or `..`), UTF-8 or not: for a check that must see everything there.
     pub fn raw_names(&self) -> io::Result<Vec<Vec<u8>>> {
+        self.raw_names_up_to(usize::MAX).map(|(names, _)| names)
+    }
+
+    /// At most `max` entry names (no `.` or `..`), and whether there were more: reading stops there, so a huge folder
+    /// is never listed in full.
+    pub fn raw_names_up_to(&self, max: usize) -> io::Result<(Vec<Vec<u8>>, bool)> {
         use std::os::fd::AsRawFd;
         // SAFETY: the copy gives fdopendir its own descriptor to own; the DIR is closed before returning. Close-on-exec
         // atomically (F_DUPFD_CLOEXEC, not dup): no child another thread starts can inherit the copy.
@@ -109,15 +115,18 @@ impl DirHandle {
             let ent = unsafe { libc::readdir(dir) };
             if ent.is_null() {
                 let code = unsafe { *errno_location() };
-                break if code == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(code)) };
+                break if code == 0 { Ok(false) } else { Err(io::Error::from_raw_os_error(code)) };
             }
             let name = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
             if name != b"." && name != b".." {
+                if out.len() >= max {
+                    break Ok(true);
+                }
                 out.push(name.to_vec());
             }
         };
         unsafe { libc::closedir(dir) };
-        result.map(|()| out)
+        result.map(|more| (out, more))
     }
 
     /// Remove a non-directory entry by name, relative to the held descriptor.

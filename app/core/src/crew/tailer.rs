@@ -116,11 +116,20 @@ pub struct Transcript {
     cwd: Option<String>,
     /// The model of the first assistant record: what the Claude worker reports it ran on.
     model: Option<String>,
+    /// Also cut credential fields and key-shaped strings from every line (`redact::scrub_secrets`).
+    scrub: bool,
 }
 
 impl Transcript {
     pub fn new(tailer: Tailer, redactor: Redactor) -> Self {
-        Self { tailer, redactor, unrecognized: false, prompt_first_line: None, git_branch: None, cwd: None, model: None }
+        Self { tailer, redactor, unrecognized: false, prompt_first_line: None, git_branch: None, cwd: None, model: None, scrub: false }
+    }
+
+    /// Scrub credentials and key-shaped strings too, after the nonces (bhishma on #300, L3: a Run lead's tool results
+    /// can carry an environment dump or file contents, and its lines reach the Director-General).
+    pub fn scrubbing_secrets(mut self) -> Self {
+        self.scrub = true;
+        self
     }
 
     /// The steer nonce rotates on resume: later lines redact the new one too.
@@ -209,15 +218,20 @@ impl Transcript {
         if self.prompt_first_line.is_none()
             && let Some(p) = record::user_prompt(v)
         {
-            self.prompt_first_line = p.lines().next().map(|l| self.redactor.clean(l));
+            self.prompt_first_line = p.lines().next().map(|l| self.clean_text(l));
         }
+    }
+
+    fn clean_text(&self, t: &str) -> String {
+        let s = self.redactor.clean(t);
+        if self.scrub { super::redact::scrub_secrets(&s) } else { s }
     }
 
     /// Multi-line text becomes one StreamLine per line, each cleaned.
     fn clean(&self, l: StreamLine) -> Vec<StreamLine> {
         l.text
             .split('\n')
-            .map(|t| StreamLine { kind: l.kind, text: self.redactor.clean(t) })
+            .map(|t| StreamLine { kind: l.kind, text: self.clean_text(t) })
             .filter(|s| !s.text.is_empty())
             .collect()
     }
