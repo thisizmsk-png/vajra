@@ -134,10 +134,12 @@ fn check_node(w: &[String]) -> Result<(), Refused> {
     }
 }
 
-/// `npm <subcommand> ...`: a subcommand that starts a package's program, with codex mentioned after it, is a start.
+/// `npm [options] <subcommand> ...`: a running subcommand anywhere after the program, with codex mentioned, is a start.
+/// npm, pnpm and yarn take valued options before the subcommand (`--prefix <folder>`, `-C <folder>`, `--cwd <folder>`),
+/// whose grammar isn't modelled, so any word is taken as the subcommand (fail closed).
 fn check_npm(w: &[String]) -> Result<(), Refused> {
-    let sub = w.iter().skip(1).find(|x| !x.starts_with('-')).map(|x| x.to_ascii_lowercase());
-    if sub.is_some_and(|s| NPM_RUNS.contains(&s.as_str())) && w[1..].iter().any(|a| mentions_codex(a)) {
+    let runs = w[1..].iter().any(|x| NPM_RUNS.contains(&x.to_ascii_lowercase().as_str()));
+    if runs && w[1..].iter().any(|a| mentions_codex(a)) {
         return Err(Refused("an npm run of Codex".into()));
     }
     Ok(())

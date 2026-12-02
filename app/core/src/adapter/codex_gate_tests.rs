@@ -343,6 +343,13 @@ fn every_codex_launcher_and_spelling_is_refused() {
         s(&["node", "-e", "require('child_process').spawnSync('codex')"]),
         s(&["/opt/bin/node", "/opt/node/npm-cli.js", "exec", "@openai/codex"]),
         s(&["npm", "exec", "--", "@openai/codex", "--", "x"]),
+        // A valued option before the subcommand (review on #342).
+        s(&["npm", "--prefix", "/w/p", "exec", "@openai/codex"]),
+        s(&["npm", "-w", "ws", "exec", "@openai/codex"]),
+        s(&["pnpm", "--dir", "/w/p", "dlx", "@openai/codex"]),
+        s(&["pnpm", "-C", "/w/p", "dlx", "@openai/codex"]),
+        s(&["yarn", "--cwd", "/w/p", "dlx", "@openai/codex"]),
+        s(&["/opt/bin/node", "/opt/node/npm-cli.js", "--prefix", "/w/p", "exec", "@openai/codex"]),
         s(&["/x/codex-aarch64-apple-darwin", "--", "x"]),
         // R2: launchers missing before.
         s(&["bun", "x", "@openai/codex"]),
