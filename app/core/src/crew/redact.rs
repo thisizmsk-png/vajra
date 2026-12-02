@@ -175,30 +175,45 @@ fn key_like(tok: &str) -> bool {
 /// length of hex is still cut.
 pub fn scrub_secrets(text: &str) -> String {
     let fields = FIELDS.iter().fold(text.to_string(), |s, f| redact_field(&s, f));
-    redact_tokens(&fields, |c| is_token_char(c) && c != '/', |t| key_like(t) && !is_object_id(t))
+    redact_tokens(&fields, |c| is_token_char(c) && c != '/', |t, before| key_like(t) && !is_uuid(t) && !is_marked_object_id(t, before))
 }
 
-/// A git object id (40 or 64 hex) or a UUID (8-4-4-4-12 hex).
-fn is_object_id(t: &str) -> bool {
-    let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
-    if hex(t) {
-        return t.len() == 40 || t.len() == 64;
+/// Words that, right before a 40 or 64 hex token, say it is a git object id (bhishma on #340, L1).
+const ID_MARKS: [&str; 10] = ["commit", "sha", "sha1", "sha256", "object", "oid", "tree", "parent", "blob", "rev"];
+
+/// A 40 or 64 hex token is an object id, and kept, only when its line marks it as one: the word right before it is an
+/// id word (`commit`, `sha`, `object`, ...; a trailing `:` or `=` is allowed), or the line is a git command (its first
+/// word is `git`). Anything else of that shape is cut: a 32-byte key in hex has the same shape (bhishma on #340, L1).
+fn is_marked_object_id(t: &str, before: &str) -> bool {
+    if !((t.len() == 40 || t.len() == 64) && t.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return false;
     }
+    let line = before.rsplit('\n').next().unwrap_or(before);
+    let prev = line.split_whitespace().next_back().map(|w| w.trim_end_matches([':', '=']).to_ascii_lowercase());
+    let first = line.split_whitespace().find(|w| *w != "$");
+    prev.is_some_and(|p| ID_MARKS.contains(&p.as_str())) || first == Some("git")
+}
+
+/// A UUID (8-4-4-4-12 hex): the session and run ids a Run lead's thread is full of.
+fn is_uuid(t: &str) -> bool {
+    let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
     let parts: Vec<&str> = t.split('-').collect();
     parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12]) && parts.iter().all(|p| hex(p))
 }
 
 fn redact_key_like(s: &str) -> String {
-    redact_tokens(s, is_token_char, key_like)
+    redact_tokens(s, is_token_char, |t, _| key_like(t))
 }
 
-/// Every maximal run of `is_tok` characters that `secret` says is a secret becomes `<redacted>`.
-fn redact_tokens(s: &str, is_tok: impl Fn(char) -> bool, secret: impl Fn(&str) -> bool) -> String {
+/// Every maximal run of `is_tok` characters that `secret` says is a secret becomes `<redacted>`. `secret` also gets
+/// the text already written before the token.
+fn redact_tokens(s: &str, is_tok: impl Fn(char) -> bool, secret: impl Fn(&str, &str) -> bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut tok = String::new();
     let flush = |tok: &mut String, out: &mut String| {
         if !tok.is_empty() {
-            out.push_str(if secret(tok) { SECRET } else { tok });
+            let cut = secret(tok, out);
+            out.push_str(if cut { SECRET } else { tok });
             tok.clear();
         }
     };
@@ -345,6 +360,22 @@ mod tests {
 
     fn red() -> Redactor {
         Redactor::new(Some(N))
+    }
+
+    /// bhishma on #340, L1: a 40 or 64 hex token is kept only where the line marks it as an object id.
+    #[test]
+    fn transcript_scrub_keeps_hex_only_when_marked_as_an_id() {
+        let k64 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        let out = scrub_secrets(&format!("KEY {k64}"));
+        assert!(!out.contains(k64), "a bare 64-hex key is cut: {out}");
+        assert!(!scrub_secrets(k64).contains(k64));
+        let c40 = "0123456789abcdef0123456789abcdef01234567";
+        assert!(!scrub_secrets(&format!("token {c40} ok")).contains(c40), "a bare 40-hex token is cut");
+        for kept in [format!("commit {c40}"), format!("sha256: {k64}"), format!("$ git checkout {c40}"), format!("Object: {c40}")] {
+            assert!(scrub_secrets(&kept).contains(if kept.contains(k64) { k64 } else { c40 }), "a marked id is kept: {kept}");
+        }
+        // The mark is per line: an id word on the line above does not mark this one.
+        assert!(!scrub_secrets(&format!("commit\n{c40}")).contains(c40));
     }
 
     #[test]

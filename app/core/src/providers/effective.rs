@@ -337,7 +337,9 @@ pub fn open_rollout(codex_home: &Path, at: &RolloutRef) -> std::io::Result<File>
     use std::os::unix::fs::MetadataExt;
     let refused = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "not a plain Codex session file");
     let plain = |n: &str| !n.is_empty() && n != "." && n != ".." && !n.contains('/');
-    if !at.day.iter().all(|d| plain(d)) || !plain(&at.name) || !(at.name.starts_with("rollout-") && at.name.ends_with(".jsonl")) {
+    // bhishma on #346, L2: the date folders are `YYYY`, `MM` and `DD`, all digits.
+    let dated = at.day.iter().zip([4, 2, 2]).all(|(d, n)| d.len() == n && d.bytes().all(|b| b.is_ascii_digit()));
+    if !dated || !plain(&at.name) || !(at.name.starts_with("rollout-") && at.name.ends_with(".jsonl")) {
         return Err(refused());
     }
     let home = fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(codex_home)?;

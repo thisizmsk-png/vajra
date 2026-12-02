@@ -6732,6 +6732,11 @@ fn a_codex_run_lead_file_swapped_for_a_link_is_refused() {
     fs::hard_link(&secret, day.join("rollout-c.jsonl")).unwrap();
     assert!(open_rollout(&home, &at("rollout-c.jsonl")).is_err(), "a hard link is refused");
     assert!(open_rollout(&home, &RolloutRef { day: ["2026".into(), "..".into(), "13".into()], name: "rollout-a.jsonl".into() }).is_err());
+    // bhishma on #346, L2: a real folder whose name is not a date is refused too.
+    fs::create_dir_all(home.join("sessions/2026/ab/13")).unwrap();
+    fs::write(home.join("sessions/2026/ab/13/rollout-a.jsonl"), "{}\n").unwrap();
+    assert!(open_rollout(&home, &RolloutRef { day: ["2026".into(), "ab".into(), "13".into()], name: "rollout-a.jsonl".into() }).is_err());
+    assert!(open_rollout(&home, &RolloutRef { day: ["2026".into(), "11".into(), "3".into()], name: "rollout-a.jsonl".into() }).is_err());
     assert!(open_rollout(&home, &at("secret.txt")).is_err());
     // A linked date folder is refused too.
     fs::remove_dir_all(home.join("sessions/2026/11")).unwrap();
