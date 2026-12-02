@@ -361,7 +361,8 @@ impl Drop for Held {
 /// opened counts as an install running (fail closed).
 /// `.claude` and the work folder are opened by descriptor, never following a link, and the lock is opened in the work
 /// folder's descriptor as `lock` does (bhishma L3 on #311): a link in place of the work folder no longer points the
-/// probe at a lock no install holds.
+/// probe at a lock no install holds. A `.claude` that is a link (or not a folder) reads as no install: the install
+/// refuses to run under one, so none can be running there.
 pub fn installing(home: &Path) -> bool {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
@@ -373,7 +374,12 @@ pub fn installing(home: &Path) -> bool {
             let fd = unsafe { libc::openat(dir, n.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
             if fd < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { OwnedFd::from_raw_fd(fd) }) }
         };
-        let claude = at(home.as_raw_fd(), ".claude", libc::O_RDONLY | libc::O_DIRECTORY)?;
+        // A linked `.claude` (a dotfiles setup) is not installing: `Place::open` refuses one, so no app install can hold
+        // a lock under it. Read as missing, so it never blocks launches. A link at the work folder still fails closed.
+        let claude = at(home.as_raw_fd(), ".claude", libc::O_RDONLY | libc::O_DIRECTORY).map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP | libc::ENOTDIR) => std::io::Error::from(std::io::ErrorKind::NotFound),
+            _ => e,
+        })?;
         let work = at(claude.as_raw_fd(), place::WORK, libc::O_RDONLY | libc::O_DIRECTORY)?;
         // O_NONBLOCK: a FIFO planted as the lock can't hang the probe.
         Ok(std::fs::File::from(at(work.as_raw_fd(), "lock", libc::O_RDONLY | libc::O_NONBLOCK)?))

@@ -821,3 +821,17 @@ fn a_link_in_place_of_the_install_folder_reads_as_installing() {
     drop(held);
     assert!(!installing(&w.home));
 }
+
+#[test]
+fn a_linked_claude_folder_is_not_an_install_running() {
+    // Review P1 on #348: a dotfiles-style `.claude` link must not read as installing forever (it would block every Start).
+    // The install refuses to run under a linked `.claude`, so no install can hold a lock there.
+    let w = World::new("claude-link", GOOD, "0.6.2");
+    let real = w.home.join("dotfiles-claude");
+    std::fs::create_dir_all(real.join(place::WORK)).unwrap();
+    std::fs::write(real.join(place::WORK).join("lock"), "").unwrap();
+    let _ = std::fs::remove_dir_all(w.home.join(".claude"));
+    std::os::unix::fs::symlink(&real, w.home.join(".claude")).unwrap();
+    assert!(!installing(&w.home), "a linked .claude is not an install running");
+    assert!(Place::open(&w.home, &w.data, place::uid()).is_err(), "and no install runs under one");
+}
