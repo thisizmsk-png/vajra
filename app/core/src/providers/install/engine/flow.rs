@@ -301,6 +301,8 @@ fn extra(d: &Dir, prefix: &str, engine: &Engine) -> bool {
 
 /// Hold the install lock (C8): an exclusive `flock` on `~/.claude/.vajra-install/lock`, so two app instances never
 /// install at once. Returns the held lock; dropping it releases.
+/// Not closed here (bhishma L1 on #311): a same-user process can take this lock itself and so hold installs (and, by
+/// check 6, launches) off until it lets go. It fails closed, never open; only the agent sandbox keeps agents from it.
 fn lock(place: &Place) -> Result<Held, &'static str> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let name = std::ffi::CString::new("lock").expect("no NUL");
@@ -314,11 +316,30 @@ fn lock(place: &Place) -> Result<Held, &'static str> {
     if !f.metadata().is_ok_and(|m| m.file_type().is_file()) {
         return Err("io");
     }
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_FLOCK.with(|h| h.borrow_mut().take()) {
+        hook();
+    }
     // SAFETY: a valid fd.
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err("setup_running");
     }
-    Ok(Held(f))
+    let held = Held(f);
+    // bhishma L2 on #311: the name may have been swapped for another file between the open and the lock, and another
+    // instance would then lock that one. The lock counts only if the name is still the inode we locked.
+    use std::os::unix::fs::MetadataExt;
+    let ours = held.0.metadata().map(|m| (m.dev(), m.ino())).ok();
+    let named = place.work.stat_at("lock").ok().flatten().filter(|s| s.kind == Kind::File).map(|s| (s.dev, s.ino));
+    if ours.is_none() || ours != named {
+        return Err("setup_running");
+    }
+    Ok(held)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Model another process swapping the lock name between `lock`'s open and its `flock`.
+    pub(crate) static BEFORE_FLOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The held install lock. A child another thread forks meanwhile shares the lock's open file description until it
@@ -338,12 +359,28 @@ impl Drop for Held {
 /// created and a run is never delayed. The open is non-blocking too, so a FIFO planted there can't hang Set up or
 /// check 6 (Codex P2 on #213). Only a missing lock means no install; a link, a special file or one that can't be
 /// opened counts as an install running (fail closed).
+/// `.claude` and the work folder are opened by descriptor, never following a link, and the lock is opened in the work
+/// folder's descriptor as `lock` does (bhishma L3 on #311): a link in place of the work folder no longer points the
+/// probe at a lock no install holds.
 pub fn installing(home: &Path) -> bool {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK).open(home.join(".claude").join(place::WORK).join("lock")) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let open = || -> std::io::Result<std::fs::File> {
+        let home = std::fs::File::open(home)?;
+        let at = |dir: libc::c_int, name: &str, flags: libc::c_int| -> std::io::Result<OwnedFd> {
+            let n = std::ffi::CString::new(name).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+            // SAFETY: a valid dir fd and a NUL-terminated name; the fd is owned below.
+            let fd = unsafe { libc::openat(dir, n.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+            if fd < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { OwnedFd::from_raw_fd(fd) }) }
+        };
+        let claude = at(home.as_raw_fd(), ".claude", libc::O_RDONLY | libc::O_DIRECTORY)?;
+        let work = at(claude.as_raw_fd(), place::WORK, libc::O_RDONLY | libc::O_DIRECTORY)?;
+        // O_NONBLOCK: a FIFO planted as the lock can't hang the probe.
+        Ok(std::fs::File::from(at(work.as_raw_fd(), "lock", libc::O_RDONLY | libc::O_NONBLOCK)?))
+    };
+    let f = match open() {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(e) if missing(&e) => return false,
         Err(_) => return true,
     };
     if !f.metadata().is_ok_and(|m| m.file_type().is_file()) {

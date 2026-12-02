@@ -158,6 +158,10 @@ fn pack_engine() {
     for name in listed.keys() {
         println!("cargo:rerun-if-changed={}", repo.join(name).display());
     }
+    println!("cargo:rerun-if-changed={}", dir.join(engine_pack::CATALOG).display());
+    for name in engine_pack::REVIEWED {
+        println!("cargo:rerun-if-changed={}", repo.join(name).display());
+    }
     let release = std::env::var("VAJRA_RELEASE").is_ok_and(|v| v == "1");
     if release {
         assert!(p.tree_ok, "engine pack: a release needs every engine file to match manifest.json; these differ: {:?}", p.mismatched);
@@ -168,6 +172,11 @@ fn pack_engine() {
         #[allow(clippy::disallowed_methods)]
         let clean = std::process::Command::new("git").arg("-C").arg(&repo).args(["diff", "--quiet", "HEAD", "--"]).args(listed.keys()).arg(engine_pack::MANIFEST).status();
         assert!(clean.is_ok_and(|s| s.success()), "engine pack: a release needs the packed engine files committed (git diff shows changes)");
+        // bhishma L1 on #314: the installer and the session-start hook must be the bytes the security review signed,
+        // here too and not only in a unit test, so a release built with tests skipped can't ship a changed installer.
+        let catalog = std::fs::read(dir.join(engine_pack::CATALOG)).expect("the harness catalog");
+        let changed = engine_pack::reviewed_mismatches(&repo, &catalog);
+        assert!(changed.is_empty(), "engine pack: a release needs the reviewed installer and check hook; a security re-review is needed (bhishma), then update verification_ref in the harness catalog: {changed:?}");
     } else if !p.tree_ok {
         println!("cargo:warning=engine pack: {} file(s) differ from manifest.json, so one-click engine install is off in this build (engine_not_pinned)", p.mismatched.len());
     }

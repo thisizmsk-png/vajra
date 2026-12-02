@@ -183,25 +183,17 @@ fn the_engine_ships_verified_by_the_security_review() {
     assert_eq!(es.source_verified_on.as_deref(), Some("2026-12-01"));
 }
 
-/// The hash after `<file> sha256 ` in the review's line.
-fn reviewed_hash(r: &str, file: &str) -> String {
-    let after = r.split_once(&format!("{file} sha256 ")).unwrap_or_else(|| panic!("verification_ref names no sha256 for {file}")).1;
-    after.chars().take(64).collect()
-}
-
 /// bhishma L2: the installer and the check hook the app bundles must be byte for byte what the security review signed.
+/// The same check the release build makes (`reviewed_mismatches`, bhishma L1 on #314).
 #[test]
 fn the_engine_installer_and_check_hook_match_the_reviewed_hashes() {
-    use sha2::{Digest, Sha256};
-    let r = bundled().engine_scripts.verification_ref.clone().expect("the engine is verified");
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for file in ["scripts/install.sh", "hooks/session-start.sh"] {
-        let bytes = std::fs::read(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
-        let got: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(
-            got,
-            reviewed_hash(&r, file),
-            "{file} changed since the security review: a security re-review is needed (bhishma), then update verification_ref in the harness catalog"
-        );
-    }
+    use crate::providers::install::engine::pack;
+    let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let catalog = std::fs::read(crate_dir.join(pack::CATALOG)).unwrap();
+    assert!(bundled().engine_scripts.verification_ref.is_some(), "the engine is verified");
+    assert_eq!(
+        pack::reviewed_mismatches(&crate_dir.join("../.."), &catalog),
+        Vec::<String>::new(),
+        "changed since the security review: a security re-review is needed (bhishma), then update verification_ref in the harness catalog"
+    );
 }
