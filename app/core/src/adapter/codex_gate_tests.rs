@@ -329,6 +329,128 @@ fn only_the_word_in_program_position_is_the_program() {
     }
 }
 
+/// bhishma #303 L1, L2, N2, N3 and R2: the Codex name in any case or install form, the launchers that start it, env's
+/// split string in every spelling, and the script steps a wrapper scan could be walked past. Each is refused; the
+/// non-Codex twins pass, and so does the one-click install's npm run through node.
+#[test]
+fn every_codex_launcher_and_spelling_is_refused() {
+    let refused = [
+        // L1: the name in any case, the npm shim through node, the npm package, a release binary.
+        s(&["/opt/bin/Codex", "--", "x"]),
+        s(&["CODEX", "exec", "--", "x"]),
+        s(&["/usr/local/bin/node", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js", "--", "x"]),
+        s(&["node", "--no-warnings", "/opt/homebrew/bin/codex", "--", "x"]),
+        s(&["node", "-e", "require('child_process').spawnSync('codex')"]),
+        s(&["/opt/bin/node", "/opt/node/npm-cli.js", "exec", "@openai/codex"]),
+        s(&["npm", "exec", "--", "@openai/codex", "--", "x"]),
+        s(&["/x/codex-aarch64-apple-darwin", "--", "x"]),
+        // R2: launchers missing before.
+        s(&["bun", "x", "@openai/codex"]),
+        s(&["deno", "run", "-A", "npm:@openai/codex"]),
+        s(&["/usr/bin/osascript", "-e", "do shell script \"codex -- x\""]),
+        s(&["/usr/bin/python3", "-c", "import os; os.execvp('Codex', ['codex'])"]),
+        s(&["perl", "-e", "exec 'codex'"]),
+        s(&["/opt/homebrew/bin/fish", "-c", "codex -- x"]),
+        s(&["/opt/homebrew/bin/fish", "-c", "exec $argv", "codex", "--", "x"]),
+        // L2: env's split string, attached or long, and options run together.
+        s(&["/usr/bin/env", "-S", "nice codex -- x"]),
+        s(&["/usr/bin/env", "-Scodex -- x"]),
+        s(&["/usr/bin/env", "--split-string=A=1 codex -- x"]),
+        s(&["/usr/bin/env", "-iu", "HOME", "codex", "--", "x"]),
+        s(&["/usr/bin/env", "-S", "-u X  /bin/sh -c 'exec codex'"]),
+        // A wrapper, then a shell whose script starts Codex.
+        s(&["/usr/bin/nice", "/bin/bash", "-c", "exec codex -- x"]),
+        // L2 and N2 inside a shell script: then, do, nice, timeout, valued options, redirection with no space.
+        s(&["/bin/sh", "-c", "if true; then nice -n 5 codex -- x; fi"]),
+        s(&["/bin/sh", "-c", "for i in 1; do timeout -s KILL 5 codex -- x; done"]),
+        s(&["/bin/sh", "-c", "sudo -u me codex -- x"]),
+        s(&["/bin/sh", "-c", ">/dev/null codex -- x"]),
+        s(&["/bin/sh", "-c", "codex>/dev/null -- x"]),
+        s(&["/bin/sh", "-c", "env -S 'codex -- x'"]),
+        s(&["/bin/sh", "-c", "python3 -c \"import os;os.system('CODEX -- x')\""]),
+        // N2 through a positional: the option value is not the program.
+        s(&["/bin/sh", "-c", r#"timeout -s KILL 5 "$@""#, "sh", "codex", "--", "x"]),
+        // N3: a positional joined to text can spell codex.
+        s(&["/bin/sh", "-c", r#"exec "$1"x -- y"#, "sh", "code"]),
+        s(&["/bin/sh", "-c", r#"exec co"${1}" -- y"#, "sh", "dex"]),
+    ];
+    for argv in refused {
+        let e = check(&argv).expect_err(&format!("{argv:?}"));
+        assert!(e.to_string().starts_with("codex_not_confined: "), "{argv:?}: {e}");
+    }
+    let accepted = [
+        s(&["/usr/bin/env", "-S", "A=1 /bin/ls -l", "codex"]),
+        s(&["/usr/bin/env", "-iu", "HOME", "/bin/ls", "codex"]),
+        s(&["/bin/sh", "-c", "if true; then nice -n 5 ls; fi"]),
+        s(&["/bin/sh", "-c", r#"timeout -s KILL 5 "$@""#, "sh", "/bin/ls", "codex"]),
+        s(&["/usr/bin/python3", "-c", "print(1)"]),
+        // The one-click install and removal (run.rs): node, npm's own script, install of a Codex tarball.
+        s(&["/opt/bin/node", "/opt/node/npm-cli.js", "install", "-g", "--ignore-scripts", "--registry=x", "/t/openai-codex-0.167.1.tgz"]),
+        s(&["/opt/bin/node", "/opt/node/npm-cli.js", "uninstall", "-g", "--ignore-scripts", "--registry=x", "@openai/codex"]),
+    ];
+    for argv in accepted {
+        assert_eq!(check(&argv), Ok(()), "{argv:?}");
+    }
+}
+
+/// L1: a link to Codex under another name is still Codex (its real file is checked).
+#[test]
+fn a_renamed_link_to_codex_is_codex() {
+    let d = std::env::temp_dir().join(format!("vajra-gate-rename-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("codex"), b"#!/bin/sh\n").unwrap();
+    let link = d.join("helper");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(d.join("codex"), &link).unwrap();
+    let l = link.to_str().unwrap();
+    assert!(check(&s(&[l, "--", "x"])).is_err(), "a link named helper to codex");
+    assert!(check(&s(&["/usr/bin/nohup", l, "--", "x"])).is_err(), "and under a wrapper");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// bhishma #303 N1: a grant through a link into the state folder whose leaf doesn't exist yet is refused (the longest
+/// existing part is resolved). Re-check: inside the app data folder only a run's lead folder may be read; nothing else
+/// there may be granted.
+#[test]
+fn a_grant_through_a_link_to_a_new_leaf_and_other_data_grants_are_refused() {
+    let d = std::env::temp_dir().join(format!("vajra-gate-n1-{}", std::process::id()));
+    let (home, data) = (d.join("home"), d.join("data"));
+    std::fs::create_dir_all(home.join(".claude/vajra")).unwrap();
+    std::fs::create_dir_all(data.join("runs/r/lead")).unwrap();
+    std::fs::create_dir_all(d.join("elsewhere")).unwrap();
+    let link = d.join("elsewhere/into-state");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(home.join(".claude/vajra"), &link).unwrap();
+    let req = [Required::of(&home, &data)];
+    let base: Vec<String> = req[0].all().map(|p| format!(r#""{}"="none""#, p.display())).collect();
+    let table = |extra: &str| format!(r#"{{"/"="read",{},{extra}}}"#, base.join(","));
+    for (what, extra) in [
+        ("a write through a link to a new file in the state folder", format!(r#""{}"="write""#, link.join("new-dir/new-file").display())),
+        ("a write on the run's lead folder", format!(r#""{}"="write""#, data.join("runs/r/lead").display())),
+        ("a read on the runs folder", format!(r#""{}"="read""#, data.join("runs").display())),
+        ("a read on another data folder", format!(r#""{}"="read""#, data.join("control").display())),
+        ("a read inside the lead folder's run", format!(r#""{}"="read""#, data.join("runs/r/token").display())),
+    ] {
+        let r = table_protects_in(&table(&extra), &req);
+        assert!(r.is_err(), "{what}: {r:?}");
+    }
+    let lead = format!(r#""{}"="read""#, data.join("runs/r/lead").display());
+    assert_eq!(table_protects_in(&table(&lead), &req), Ok(()), "the run's lead folder, read");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Re-check: a project folder that holds or sits inside a Vajra folder is caught before a Codex Run lead starts.
+#[test]
+fn a_project_holding_a_vajra_folder_is_named() {
+    let (home, data) = (Path::new("/h"), Path::new("/h/data"));
+    for p in ["/h", "/", "/h/.claude", "/h/data", "/h/data/x", "/h/.claude/vajra/c"] {
+        assert!(project_holds_vajra(Path::new(p), home, data), "{p}");
+    }
+    for p in ["/h/src/app", "/h/.claude-other", "/w"] {
+        assert!(!project_holds_vajra(Path::new(p), home, data), "{p}");
+    }
+}
+
 /// The spawn lock checks before it starts anything: an unprofiled Codex is refused as PermissionDenied, while a profiled
 /// one passes the gate and only then fails on the missing file (NotFound).
 #[test]
