@@ -445,6 +445,15 @@ describe("Shell B frame (FG-03)", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(S.home.repo)));
   });
 
+  // The launcher is a lazy chunk: from setup, Add project mounts it after the shell's focus request. The request waits
+  // for the field to mount instead of giving up on the first look.
+  it("from setup, Add project still focuses the Repository folder field once the launcher has loaded", async () => {
+    boot("", { ...EMPTY, project_discover: { found: [], truncated: false }, "plugin:dialog|open": () => { throw { error: "unavailable" }; } });
+    await screen.findByRole("heading", { name: S.welcome.title });
+    fireEvent.click(screen.getByRole("button", { name: S.frame.addProject }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(S.home.repo)));
+  });
+
   it("picking the same folder again after the field was edited applies it again, and keeps the other fields", async () => {
     boot("#/orch?new=1", { ...EMPTY, "plugin:dialog|open": "/Users/me/code/a" });
     await screen.findByRole("heading", { name: S.home.start });
