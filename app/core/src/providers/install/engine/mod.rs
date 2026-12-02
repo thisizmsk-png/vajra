@@ -9,6 +9,7 @@ pub mod bundle;
 pub mod fsat;
 pub mod place;
 pub mod workflows;
+pub mod extras;
 pub mod flow;
 pub mod manual;
 

@@ -5,7 +5,7 @@ import { Home } from "../src/screens/home/Home";
 import { CurrentProject } from "../src/projects/current";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { MIN_ASK, validate } from "../src/screens/home/validate";
+import { isShortAsk, MIN_ASK, validate } from "../src/screens/home/validate";
 import { ProjectsProvider } from "../src/projects/store";
 import { PreferencesProvider } from "../src/preferences";
 import { UNSORTED_ID } from "../src/projects/adapter";
@@ -42,10 +42,17 @@ const fill = (label: string, v: string) => fireEvent.change(screen.getByLabelTex
 
 describe("validate", () => {
   const ok = { repo: "/r", ask: "do the thing now", base: "main", rounds: "2", maxInFlight: "4" };
-  it("refuses an ask under the workflow's minimum, with the minimum in the words, and takes exactly the minimum", () => {
-    for (const short of ["Yes", "do it", "  fix a bug  ", "123456789"]) expect(validate({ ...ok, ask: short }).ask).toBe(S.home.errAskShort(MIN_ASK));
-    expect(S.home.errAskShort(MIN_ASK)).toContain("10");
-    expect(validate({ ...ok, ask: "1234567890" }).ask).toBeUndefined();
+  // The person is never told to type more. An ask under the engine's minimum is not an error: it is marked short, and
+  // the Start screen hands it to the Director-General instead of the engine (the tests below pin that it never starts).
+  it("marks an ask under the workflow's minimum as short, never as an error, and takes exactly the minimum as a run", () => {
+    for (const short of ["Yes", "do it", "  fix a bug  ", "123456789"]) {
+      expect(isShortAsk(short)).toBe(true);
+      expect(validate({ ...ok, ask: short }).ask).toBeUndefined();
+    }
+    expect(isShortAsk("1234567890")).toBe(false);
+    expect(isShortAsk("   ")).toBe(false);
+    expect(validate({ ...ok, ask: "   " }).ask).toBe(S.home.errAsk);
+    expect(JSON.stringify(S.home)).not.toMatch(/at least \d+ characters|say a little more/i);
   });
   it("the minimum is the number the deliver workflow enforces", () => {
     const js = readFileSync(resolve(__dirname, "../../../workflows/vajra-deliver.js"), "utf8");
@@ -65,7 +72,7 @@ describe("Home launcher: a folder that is not a git repository", () => {
     const f = await go({ folder_is_git: { git: false } });
     await screen.findByText("registered");
     fill(S.home.repo, "/Users/me/empty");
-    fill(S.home.ask, "ship it");
+    fill(S.home.ask, "ship it today");
     expect(await screen.findByText(S.folder.notGit, { selector: "p, span, div" }, { timeout: 2000 })).toBeTruthy();
     expect(f.calls.find((c) => c.cmd === "folder_is_git")?.args).toEqual({ path: "/Users/me/empty" });
     const start = screen.getByRole("button", { name: S.home.startButton });
@@ -77,7 +84,7 @@ describe("Home launcher: a folder that is not a git repository", () => {
     const f = await go({ folder_is_git: { git: false } });
     await screen.findByText("registered");
     fill(S.home.repo, "/Users/me/empty");
-    fill(S.home.ask, "ship it");
+    fill(S.home.ask, "ship it today");
     // No wait: the 300 ms debounce has not fired, so the field has not said anything yet.
     expect(screen.queryByText(S.folder.notGit)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: S.home.startButton }));
@@ -155,6 +162,58 @@ describe("Home start envelope: the core's identity", () => {
   });
 });
 
+describe("Home short asks follow the selected folder", () => {
+  const A = "p_01JC3H0000000000000000000A";
+  const B = "p_01JC3H0000000000000000000B";
+  const stored = { schema: "vajra.project/1" as const, id: A, name: "A", root: "/src/a", created: null, archived: null, rev: 1, registered: true as const };
+
+  it.each([
+    ["typed", true], ["typed", false], ["picked", true], ["picked", false],
+  ] as const)("routes a %s folder to its own project (registered: %s)", async (source, registered) => {
+    const f = fakeIpc({ preflight: rows(true), list_campaigns: { campaigns: [] }, resume_targets: { targets: {} },
+      active_runs: { count: 0, runs: [] }, inbox: { count: 0, items: [] },
+      project_list: { projects: [stored], skipped: 0, truncated: false }, folder_is_git: { git: true },
+      project_for_folder: { project_id: registered ? B : UNSORTED_ID },
+      project_add: { outcome: "created", project: { ...stored, id: B, root: "/src/b" } },
+      ask_lead: { ask_id: "ask-b", stream: "lead-b", generation: 1 } });
+    setTransport(f.transport);
+    render(<ProjectsProvider><CurrentProject.Provider value={{ project: stored, campaigns: [], focus: null, runId: null }}><Home /></CurrentProject.Provider></ProjectsProvider>);
+    await screen.findByText(S.home.ready);
+    await waitFor(() => expect(f.calls.some((c) => c.cmd === "project_list")).toBe(true));
+    const readsBefore = f.calls.filter((c) => c.cmd === "project_list").length;
+    if (source === "typed") fill(S.home.repo, "/src/b");
+    else {
+      await act(async () => {
+        window.location.hash = `#/p/${A}/launch?repo=%2Fsrc%2Fb&pick=1`;
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      await waitFor(() => expect((screen.getByLabelText(S.home.repo) as HTMLInputElement).value).toBe("/src/b"));
+    }
+    fill(S.home.ask, "fix login");
+    fireEvent.click(screen.getByRole("button", { name: S.home.askDirector }));
+    await waitFor(() => expect(window.location.hash).toBe(`#/p/${B}/orch`));
+    expect(f.calls.find((c) => c.cmd === "project_for_folder")?.args).toEqual({ path: "/src/b" });
+    expect(f.calls.find((c) => c.cmd === "ask_lead")?.args).toEqual({ projectId: B, text: "fix login" });
+    expect(f.calls.filter((c) => c.cmd === "project_add").map((c) => c.args)).toEqual(registered ? [] : [{ path: "/src/b", confirmNested: false }]);
+    expect(f.calls.filter((c) => c.cmd === "project_list").length).toBe(readsBefore + (registered ? 0 : 1));
+    expect(f.calls.some((c) => c.cmd === "act_start_run")).toBe(false);
+  });
+
+  it("reuses the current registered root with whitespace and a trailing slash", async () => {
+    const f = fakeIpc({ preflight: rows(true), list_campaigns: { campaigns: [] }, resume_targets: { targets: {} },
+      folder_is_git: { git: true }, ask_lead: { ask_id: "ask-a", stream: "lead-a", generation: 1 } });
+    setTransport(f.transport);
+    render(<CurrentProject.Provider value={{ project: stored, campaigns: [], focus: null, runId: null }}><Home /></CurrentProject.Provider>);
+    await screen.findByText(S.home.ready);
+    fill(S.home.repo, " /src/a/ ");
+    fill(S.home.ask, "fix login");
+    fireEvent.click(screen.getByRole("button", { name: S.home.askDirector }));
+    await waitFor(() => expect(window.location.hash).toBe(`#/p/${A}/orch`));
+    expect(f.calls.find((c) => c.cmd === "ask_lead")?.args).toEqual({ projectId: A, text: "fix login" });
+    expect(f.calls.some((c) => c.cmd === "project_add" || c.cmd === "project_for_folder")).toBe(false);
+  });
+});
+
 describe("Home", () => {
   it("names the checks in plain words, and shows a check it has no name for as the core sent it", async () => {
     const pre = { rows: [
@@ -189,29 +248,58 @@ describe("Home", () => {
     expect(screen.getByRole("button", { name: S.home.startButton }).getAttribute("aria-disabled")).not.toBe("true");
   });
 
-  it("shows every check, and a failing one with its fix command; Start is disabled (AC-1.3.2)", async () => {
+  it("keeps every check, and a failing one with its fix command, behind Details; Start is disabled (AC-1.3.2)", async () => {
     await open({ preflight: rows(false), list_campaigns: { campaigns: [] } });
-    expect(await screen.findByText("bash install.sh")).toBeTruthy();
+    const fix = await screen.findByText("bash install.sh");
+    const details = fix.closest("details")!;
+    expect(details.open).toBe(false);
+    expect(within(details).getByText(S.home.details)).toBeTruthy();
     expect(screen.getByRole("button", { name: S.home.startButton }).getAttribute("aria-disabled")).toBe("true");
   });
 
-  it("says next to the disabled Start button that the failing check blocks it, and the button points at that reason", async () => {
+  // The owner's "who wants all this text": the main path is one line. Ready, or the one thing in the way with the
+  // button that fixes it; no count of checks, no list, no command.
+  it("shows ONE blocker in words with the button that fixes it, outside Details, and no wall of checks", async () => {
+    const wall = { rows: [
+      { name: "claude", ok: true, detail: "2.1.296 (Claude Code)", fix: "" },
+      { name: "vajra doctor", ok: false, detail: "FAIL: agents missing from ~/.claude/agents: abhimanyu arjuna", fix: "/vajra doctor" },
+      { name: "hooks registered", ok: false, detail: "The Vajra safety hooks are not registered with Claude Code.", fix: "bash ~/.claude/skills/vajra/scripts/install.sh" },
+      { name: "sandbox", ok: false, advisory: true, checked: false, detail: "Not checked", fix: "/sandbox" },
+      { name: "git", ok: true, detail: "/usr/bin/git", fix: "" },
+    ], start_enabled: false };
+    await open({ preflight: wall, list_campaigns: { campaigns: [] } });
+    const state = (await screen.findByText(S.home.blocker["vajra doctor"])).closest(".v-home__state") as HTMLElement;
+    // One blocker: the first failing check, in plain words. The second failing check is not a second message.
+    expect(screen.queryByText(S.home.blocker["hooks registered"])).toBeNull();
+    expect(within(state).getByRole("button", { name: S.home.fixInSetup })).toBeTruthy();
+    // Nothing a person would have to read or type sits outside Details.
+    for (const raw of ["2.1.296 (Claude Code)", "/usr/bin/git", "bash ~/.claude/skills/vajra/scripts/install.sh", "/vajra doctor"]) {
+      expect(screen.getByText(raw, { exact: false }).closest("details")).not.toBeNull();
+    }
+    expect(document.querySelector(".v-home__checks")!.textContent).not.toMatch(/\d+ of \d+ checks/);
+    // The button opens setup, where that step's own button is.
+    fireEvent.click(within(state).getByRole("button", { name: S.home.fixInSetup }));
+    expect(window.location.hash).toContain("launch?setup=1");
+  });
+
+  it("says next to the disabled Start button that setup blocks it, and the button points at that reason", async () => {
     await open({ preflight: rows(false), list_campaigns: { campaigns: [] } });
-    const why = await screen.findByText(S.home.startNeedsChecks(1));
+    const why = await screen.findByText(S.home.startNeedsSetup);
     const start = screen.getByRole("button", { name: S.home.startButton });
     expect(start.getAttribute("aria-describedby")).toBe(why.id);
     expect(why.closest("form")).toBe(start.closest("form"));
   });
 
-  it("gives no such reason when the checks pass, or when a failing check does not block a start", async () => {
+  it("says Ready and gives no such reason when the checks pass, or when a failing check does not block a start", async () => {
     await open({ preflight: rows(true), list_campaigns: { campaigns: [] } });
-    await screen.findByText(S.home.checksSummary(2, 2));
-    expect(screen.queryByText(S.home.startNeedsChecks(1))).toBeNull();
+    await screen.findByText(S.home.ready);
+    expect(screen.queryByRole("button", { name: S.home.fixInSetup })).toBeNull();
+    expect(screen.queryByText(S.home.startNeedsSetup)).toBeNull();
     expect(screen.getByRole("button", { name: S.home.startButton }).getAttribute("aria-describedby")).toBeNull();
     cleanup();
     await open({ preflight: { ...rows(false), start_enabled: true }, list_campaigns: { campaigns: [] } });
-    await screen.findByText("bash install.sh");
-    expect(screen.queryByText(S.home.startNeedsChecks(1))).toBeNull();
+    await screen.findByText(S.home.ready);
+    expect(screen.queryByText(S.home.startNeedsSetup)).toBeNull();
   });
 
   it("a folder that is not a project: Start says so and one click adds it, then a start works", async () => {
@@ -351,14 +439,36 @@ describe("Home", () => {
     expect(f.calls.some((c) => c.cmd === "act_start_run")).toBe(false);
   });
 
-  it("a 3-character ask is refused beside Start with the minimum shown, and nothing is called", async () => {
-    const f = await open({ preflight: rows(true), list_campaigns: { campaigns: [] } });
-    await screen.findByText("registered");
+  // PR 286 ("Yes" started a run that failed at once) stays true, without asking for more words: a 3-character ask
+  // never reaches the engine. It goes to the Director-General, who drafts the run for the person to start.
+  it("a 3-character ask is never started as a run: it goes to the Director-General, with no minimum shown", async () => {
+    const f = await open({ preflight: rows(true), list_campaigns: { campaigns: [] }, folder_is_git: { git: true },
+      project_add: { outcome: "created", project: { schema: "vajra.project/1", id: "p_01JC5X8Z3A9K2M4N6P7Q8R9S0T", name: "r", root: "/r", created: null, archived: null, rev: 1 } },
+      ask_lead: { ask_id: "ask-1", stream: "orchestrator-p-g1", generation: 1 } });
+    await screen.findByText(S.home.ready);
     fill(S.home.repo, "/r");
     fill(S.home.ask, "Yes");
-    fireEvent.click(screen.getByRole("button", { name: S.home.startButton }));
-    expect((await screen.findAllByText(S.home.errAskShort(10))).length).toBe(2);
+    expect(screen.getByText(S.home.shortAskHint)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: S.home.startButton })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: S.home.askDirector }));
+    await waitFor(() => expect(f.calls.some((c) => c.cmd === "ask_lead")).toBe(true));
+    expect(f.calls.find((c) => c.cmd === "ask_lead")?.args).toEqual({ projectId: "p_01JC5X8Z3A9K2M4N6P7Q8R9S0T", text: "Yes" });
     expect(f.calls.some((c) => c.cmd === "act_start_run")).toBe(false);
+    await waitFor(() => expect(window.location.hash).toContain("/orch"));
+    expect(document.body.textContent).not.toMatch(/at least 10|characters/);
+  });
+
+  it("a short ask works while a Start check fails, and is refused for a folder that is not a git repository", async () => {
+    const f = await open({ preflight: rows(false), list_campaigns: { campaigns: [] }, folder_is_git: { git: false } });
+    await screen.findByText(S.home.startNeedsSetup);
+    fill(S.home.repo, "/Users/me/empty");
+    fill(S.home.ask, "fix it");
+    // Asking needs no Start check: the button is on even though a run could not start.
+    const ask = screen.getByRole("button", { name: S.home.askDirector });
+    expect(ask.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(ask);
+    expect((await screen.findAllByRole("alert")).some((a) => a.textContent === S.folder.notGit)).toBe(true);
+    expect(f.calls.some((c) => c.cmd === "project_add" || c.cmd === "ask_lead" || c.cmd === "act_start_run")).toBe(false);
   });
 
   it("a run whose workflow ended in error is listed in Runs with the workflow's message", async () => {

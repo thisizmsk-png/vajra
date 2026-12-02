@@ -298,12 +298,12 @@ fn a_proposal_must_be_plain_text_and_a_run_the_form_would_take() {
         json!({"ask": "hidden\u{200B}text"}),
         json!({"ask": "bidi \u{202E}txet"}),
         json!({"ask": long}),
-        json!({"ask": "ok", "rounds": 0}),
-        json!({"ask": "ok", "rounds": 4}),
-        json!({"ask": "ok", "rounds": "2"}),
-        json!({"ask": "ok", "base": "-x"}),
-        json!({"ask": "ok", "base": "a..b"}),
-        json!({"ask": "ok", "extra": 1}),
+        json!({"ask": "a valid ask", "rounds": 0}),
+        json!({"ask": "a valid ask", "rounds": 4}),
+        json!({"ask": "a valid ask", "rounds": "2"}),
+        json!({"ask": "a valid ask", "base": "-x"}),
+        json!({"ask": "a valid ask", "base": "a..b"}),
+        json!({"ask": "a valid ask", "extra": 1}),
     ] {
         assert!(matches!(s.call_tool_for_project(PA, 1, "propose_run", &args), Err(ControlError::InvalidArgs(_))), "{args}");
     }
@@ -322,9 +322,10 @@ fn open_proposals_are_capped_per_project() {
     let (mut s, dir) = two();
     bound(&mut s);
     for i in 0..MAX_OPEN_PROPOSALS {
-        s.call_tool_for_project(PA, 1, "propose_run", &json!({"ask": format!("ask {i}")})).unwrap();
+        s.call_tool_for_project(PA, 1, "propose_run", &json!({"ask": format!("ask number {i}")})).unwrap();
     }
-    assert!(matches!(s.call_tool_for_project(PA, 1, "propose_run", &json!({"ask": "one more"})), Err(ControlError::InvalidArgs(_))));
+    // Long enough to start a run, so the only reason left to refuse it is the cap.
+    assert!(matches!(s.call_tool_for_project(PA, 1, "propose_run", &json!({"ask": "one more ask"})), Err(ControlError::InvalidArgs(m)) if m.contains("already waiting")));
     assert_eq!(s.open_proposals(Some(PA)).unwrap().len(), MAX_OPEN_PROPOSALS);
     let _ = fs::remove_dir_all(&dir);
 }
@@ -333,7 +334,7 @@ fn open_proposals_are_capped_per_project() {
 fn a_decision_closes_a_proposal_unless_it_failed() {
     let (mut s, dir) = two();
     bound(&mut s);
-    for ask in ["first", "second"] {
+    for ask in ["the first ask", "the second ask"] {
         s.call_tool_for_project(PA, 1, "propose_run", &json!({"ask": ask})).unwrap();
     }
     let open = s.open_proposals(None).unwrap();

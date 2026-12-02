@@ -1272,6 +1272,7 @@ impl App {
         use crate::providers::install::engine::manual::Source;
         let line = self.engine_line();
         l.engine.command = line.command;
+        l.engine.agents_missing = crate::providers::install::engine::extras::agents_missing(&self.home);
         (l.engine.line, l.engine.reason) = match line.source {
             Source::Bundled | Source::SkillsCopy => (Some(line.source.wire()), None),
             Source::Leftover | Source::Unavailable => (None, (!l.engine.installed).then_some(line.source.wire())),
@@ -1383,7 +1384,7 @@ impl App {
             })
             .and_then(|r| r)
             .map_err(|c| fail(c, "setup refused"))?;
-        Ok(serde_json::json!({ "stream": run::stream(flow::ID), "report": done.report, "case": done.case, "backup": done.backup }))
+        Ok(serde_json::json!({ "stream": run::stream(flow::ID), "report": done.report, "case": done.case, "backup": done.backup, "kept_skills": done.kept_skills }))
     }
 
     /// `setup_plan` (`vajra.setup_plan/1`): the one-click plan for catalog harness `id` (ADR-17 rule 3: the exact

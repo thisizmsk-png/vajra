@@ -37,6 +37,10 @@ pub enum Pin {
         /// For an update or Repair of the app's copy: how many of the bundle's files the installed copy lacks or has
         /// different bytes for, read in memory (no script runs at plan time). `None` for a fresh install.
         differs: Option<u32>,
+        /// The bundled agent files and skill folders this install adds: the ones with nothing of that name in
+        /// `~/.claude/agents` and `~/.claude/skills` now. Nothing already there is replaced.
+        agents: Vec<String>,
+        skills: Vec<String>,
     },
 }
 

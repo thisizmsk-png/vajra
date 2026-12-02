@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::bundle::{self, Engine};
+use super::extras;
 use super::fsat::{Dir, Kind};
 use super::place::{self, Found, Place, SKILL};
 use super::workflows;
@@ -87,6 +88,9 @@ pub struct Prepared {
     pub engine: Engine,
     pub found: Found,
     pub want: BTreeMap<String, Vec<u8>>,
+    /// The agents and skills in the bundle, and the ones this plan adds (those with nothing of that name there).
+    pub shipped: extras::Shipped,
+    pub adds: extras::Missing,
 }
 
 /// Plan the install. Read-only: it reads the bundle, the target and the workflows, and writes nothing.
@@ -119,7 +123,14 @@ pub fn plan(m: &Machine) -> Offer {
         Ok(s) => s,
         Err(r) => return Offer::Manual(r),
     };
+    let shipped = extras::shipped(&engine);
+    let recovering = place.journal().filter(|j| j.phase != place::Phase::Committed);
+    let owned = recovering.as_ref().and_then(|j| j.before.as_ref()).map(|b| &b.added);
+    let Ok(adds) = extras::missing_after_recovery(place.claude.as_ref(), place.skills.as_ref(), m.uid, &shipped, owned) else { return Offer::Manual("not_writable") };
     let mut notes = vec!["no_hooks", "copies_workflows"];
+    if !adds.agents.is_empty() || !adds.skills.is_empty() {
+        notes.push("adds_agents_skills");
+    }
     if !key_exists(m.home) {
         notes.push("creates_key");
     }
@@ -147,11 +158,13 @@ pub fn plan(m: &Machine) -> Offer {
         workflows: workflows::changes(&snap, &want),
         home: m.home.display().to_string(),
         differs: matches!(found, Found::Ours { .. }).then(|| place.skills.as_ref().and_then(|s| s.open_dir(SKILL).ok()).map_or(engine.files.len(), |root| differing(&root, &engine)) as u32),
+        agents: adds.agents.clone(),
+        skills: adds.skills.clone(),
     };
     let source = if m.pin.release { "Bundled with Vajra Desktop".to_string() } else { "Bundled with this development build of Vajra Desktop".to_string() };
     let mut plan = Plan::new(ID, "engine_bundle", command, Vec::new(), source, engine.version.clone(), skill.display().to_string(), pin);
     plan.notes = notes;
-    Offer::Plan(Box::new(Prepared { plan: plan.rehash(), engine, found, want }))
+    Offer::Plan(Box::new(Prepared { plan: plan.rehash(), engine, found, want, shipped, adds }))
 }
 
 /// Whether version `a` is newer than `b` (major.minor.patch, numerically).
@@ -365,6 +378,8 @@ pub struct Done {
     pub report: Report,
     /// A previous copy kept because it had been changed (C5).
     pub backup: Option<String>,
+    /// Changed or replaced skills left in place as user-owned folders during recovery or rollback.
+    pub kept_skills: Vec<String>,
     pub case: &'static str,
 }
 
@@ -375,9 +390,14 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         Pin::Engine { case, .. } => *case,
         _ => "fresh",
     };
+    // Every exit reports folders retained by recovery, even when a later installer attempt fails.
+    let kept_skills = std::cell::RefCell::new(Vec::<String>::new());
     let done = |report: Report, backup: Option<String>| {
         audit(ctx, prep, case, &report);
-        Done { report, backup, case }
+        let mut kept_skills = kept_skills.borrow().clone();
+        kept_skills.sort();
+        kept_skills.dedup();
+        Done { report, backup, case, kept_skills }
     };
     let fail = |reason: &'static str| done(Report::new(Outcome::Failed, Some(reason), None), None);
     let Ok(place) = Place::open(m.home, m.data, m.uid) else { return fail("not_writable") };
@@ -397,7 +417,9 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
     if let Some(b) = pending.as_ref().and_then(|j| j.before.as_ref()) {
         let back = place.workflows_dir(m.uid).is_ok_and(|wf| workflows::restore(&wf, &workflows::Snapshot(b.workflows.clone())).is_ok());
         let sig_back = restore_sig(m.home, &SigState { sig: b.sig.clone(), flag: b.flag });
-        if !(back && sig_back) {
+        // The agents and skills that install was adding go too (only ones that are still what it wrote).
+        let extras_back = extras::remove(&place.claude, &place.skills, &place.work, m.uid, &b.added, &mut kept_skills.borrow_mut());
+        if !(back && sig_back && extras_back) {
             let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, "rollback_failed");
             return done(Report::new(Outcome::Broken, Some("rollback_failed"), None), None);
         }
@@ -440,11 +462,29 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
             return fail(e.code());
         }
     };
-    // Before the workflows or the signature change, save how they were into the journal (a crash from here on is
-    // recovered in full by the next consented run).
-    let journal = match place.save_before(&journal, place::Before { workflows: snap.0.clone(), sig: sig.sig.clone(), flag: sig.flag }) {
+    // The agents and skills to add: the consented ones that are still absent (something that appeared since the plan is
+    // left alone, and nothing the consent did not name is ever added). The skills are written into the work area only.
+    let now_missing = extras::missing(Some(&place.claude), Some(&place.skills), m.uid, &prep.shipped).unwrap_or_default();
+    let adds = extras::Missing {
+        agents: prep.adds.agents.iter().filter(|n| now_missing.agents.contains(n)).cloned().collect(),
+        skills: prep.adds.skills.iter().filter(|n| now_missing.skills.contains(n)).cloned().collect(),
+    };
+    let added = match extras::stage(&place.work, &prep.shipped, &adds) {
+        Ok(a) => a,
+        Err(_) => {
+            if place.roll_back(&journal).is_err() {
+                let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, "rollback_failed");
+                return done(Report::new(Outcome::Broken, Some("rollback_failed"), None), None);
+            }
+            return fail("io");
+        }
+    };
+    // Before the workflows or the signature change, or an agent or skill is placed, save how things were (and what is
+    // being added) into the journal: a crash from here on is recovered in full by the next consented run.
+    let journal = match place.save_before(&journal, place::Before { workflows: snap.0.clone(), sig: sig.sig.clone(), flag: sig.flag, added: added.clone() }) {
         Ok(j) => j,
         Err(_) => {
+            let _ = extras::remove(&place.claude, &place.skills, &place.work, m.uid, &added, &mut kept_skills.borrow_mut());
             if place.roll_back(&journal).is_err() {
                 let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, "rollback_failed");
                 return done(Report::new(Outcome::Broken, Some("rollback_failed"), None), None);
@@ -470,7 +510,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         // Everything outside the folder goes back first; the journal is cleared only by the folder rollback, after it,
         // and only once the workflows and signature were confirmed (Codex P1 on #213). Otherwise the journal stays,
         // runs stay off and the next consented run restores them again from it.
-        let outside = workflows::restore(&wf, &snap).is_ok() & restore_sig(m.home, &sig);
+        let outside = workflows::restore(&wf, &snap).is_ok() & restore_sig(m.home, &sig) & extras::remove(&place.claude, &place.skills, &place.work, m.uid, &added, &mut kept_skills.borrow_mut());
         let ok = outside && place.roll_back(&journal).is_ok();
         if let Some(k) = key {
             let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, k);
@@ -489,6 +529,10 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         }
     };
     if workflows::write(&wf, &prep.want, &snap).is_err() {
+        return undo("io", None);
+    }
+    // Before the engine's installer runs, so its own check finds the agents its workflows call.
+    if extras::place(&place.claude, &place.skills, &place.work, m.uid, &added).is_err() {
         return undo("io", None);
     }
     let Ok(root) = place.skills.open_dir(SKILL) else { return undo("io", None) };

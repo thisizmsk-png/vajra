@@ -5,8 +5,8 @@ import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
-import { parseSetupList, SETUP_SCHEMA } from "../src/setupContract";
-import { SetupPanel } from "../src/screens/settings/SetupPanel";
+import { parseSetupList, parseSetupRun, SETUP_SCHEMA } from "../src/setupContract";
+import { OneClick, SetupPanel } from "../src/screens/settings/SetupPanel";
 
 const SIGN_IN_EVENT = "vajra:setup-sign-in";
 import { S } from "../strings";
@@ -276,6 +276,29 @@ const ENGINE_PLAN = {
 };
 const engineOn = { ...LIST, engine: { installed: true, command: LIST.engine.command, state: "installed", one_click: true } };
 
+describe("preserved skills after engine recovery", () => {
+  const report = { outcome: "installed", reason: null, exit: 0, version: "0.6.3" };
+  it("reads kept skill names, defaults an older core to none, and refuses malformed names", () => {
+    expect(parseSetupRun({ report, kept_skills: ["spec"] })).toMatchObject({ kept_skills: ["spec"] });
+    expect(parseSetupRun({ report })).toMatchObject({ kept_skills: [] });
+    for (const names of [["spec/nested"], [".hidden"], ["bad\nname"], "spec", Array(257).fill("spec")]) {
+      expect(parseSetupRun({ report, kept_skills: names })).toBeNull();
+    }
+  });
+  it.each([
+    [true, "installed"], [false, "installed"], [true, "rolled_back"], [false, "rolled_back"],
+  ] as const)("names the kept folder (guided: %s, outcome: %s)", async (guided, outcome) => {
+    const ipc = fakeIpc({ setup_plan: ENGINE_PLAN, setup_consent: { token: TOKEN },
+      setup_run: { report: { ...report, outcome }, kept_skills: ["spec"] }, tail: { lines: [] } });
+    setTransport(ipc.transport);
+    render(<OneClick row={{ id: "engine", name: C.engine, state: "broken", engine: true }} reload={async () => {}} opened={() => {}} guided={guided} />);
+    if (!guided) fireEvent.click(await screen.findByRole("button", { name: C.enginePlan }));
+    fireEvent.click(await screen.findByRole("button", { name: C.engineVerb.update }));
+    expect((await screen.findByText(/Kept your changed skill folder as yours/)).textContent).toContain("~/.claude/skills/spec");
+    expect(screen.getByText(C.outcome[outcome])).toBeTruthy();
+  });
+});
+
 describe("engine row", () => {
   it("shows a Broken engine plainly, with the terminal command, and reads an unknown state as missing", async () => {
     panel({ ...LIST, engine: { ...LIST.engine, state: "broken", one_click: false } });
@@ -284,7 +307,7 @@ describe("engine row", () => {
     expect(r.getByText(C.engineBroken)).toBeTruthy();
     expect(r.getByText(LIST.engine.command)).toBeTruthy();
     const odd = parseSetupList({ ...LIST, engine: { installed: true, command: "x", state: "magic", one_click: true, line: "skills_copy" } });
-    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy" });
+    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null });
   });
 
   it("says to remove a leftover folder with no line, keeps only the known reason, and fits the bundled line", async () => {

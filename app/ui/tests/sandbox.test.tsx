@@ -8,7 +8,7 @@ import { setTransport } from "../src/ipc";
 import { diffLines, parseSandboxPlan, parseSandboxResult } from "../src/sandboxContract";
 import { SandboxPanel, SandboxSheet, sandboxState } from "../src/screens/settings/SandboxSheet";
 import { failure } from "../src/screens/orch/dgApi";
-import { sandboxRow } from "../src/welcome/model";
+import { derive } from "../src/welcome/model";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
 
@@ -81,13 +81,18 @@ describe("state of the sandbox", () => {
     expect(sandboxState(off.ok ? off.value : null)).toBe("off");
     expect(sandboxState({ kind: "manual", code: "engine_missing" })).toBe("needsEngine");
     expect(sandboxState(null)).toBe("unknown");
-    // Welcome: recommended, never a failing check, so Start run is never blocked by it.
-    expect(sandboxRow("off").kind).toBe("warn");
-    expect(sandboxRow("on").kind).toBe("pass");
+    // Setup's safety step: off needs you (the Director-General cannot be asked without it), on is ready, and before
+    // the engine is in it waits for the engine rather than being a blocker of its own.
+    const engine = { installed: true, command: "", state: "installed" as const, one_click: true, reason: null, line: null, agents_missing: 0 };
+    const claude = { row: { id: "claude", name: "Claude Code", state: "installed" as const, version: "2.1", path: null, reason_code: null, commands: [], docs_url: "https://x.y", can_sign_in: true, one_click: false }, login: "signed_in" as const, startable: true };
+    const at = (sandbox: "on" | "off" | "needsEngine", recovered?: "broken" | "rolled_back" | "applied") => derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [claude], engine, sandbox, recovered }).steps.safety;
+    expect([at("off").kind, at("off").ready]).toEqual(["warn", false]);
+    expect([at("on").kind, at("on").ready]).toEqual(["pass", true]);
+    expect([at("needsEngine").kind, at("needsEngine").ready]).toEqual(["todo", false]);
     // An interrupted change the core couldn't keep never reads as On.
-    expect(sandboxRow("on", "broken")).toMatchObject({ kind: "fail", on: false });
-    expect(sandboxRow("on", "rolled_back")).toMatchObject({ kind: "warn", on: false });
-    expect(sandboxRow("on", "applied")).toMatchObject({ kind: "pass", on: true });
+    expect(at("on", "broken")).toMatchObject({ kind: "fail", ready: false });
+    expect(at("on", "rolled_back")).toMatchObject({ kind: "warn", ready: false });
+    expect(at("on", "applied")).toMatchObject({ kind: "pass", ready: true });
   });
 });
 
@@ -128,8 +133,9 @@ describe("the sandbox sheet", () => {
   });
 
   it("never sends the user to another app or says cloud", () => {
-    const all = JSON.stringify(S.sandbox) + JSON.stringify(S.welcome.sandbox);
-    expect(all).not.toMatch(/\/sandbox|cloud sandbox|Claude Code|enable-sandbox/i);
+    const all = JSON.stringify(S.sandbox) + JSON.stringify({ ...S.welcome.safety, guardDetails: "" });
+    // The owner's "what is a cloud sandbox": the word does not appear at all, not even to deny it.
+    expect(all).not.toMatch(/\/sandbox|cloud|Claude Code|enable-sandbox/i);
   });
 
   it("says the old file was put back when the doctor check fails", async () => {
@@ -142,6 +148,19 @@ describe("the sandbox sheet", () => {
     fireEvent.click(await screen.findByRole("button", { name: C.apply }));
     expect(await screen.findByText(C.outcome.rolled_back)).toBeTruthy();
     expect(screen.queryByText(C.restart)).toBeNull();
+  });
+
+  it.each([null, "/backup.json"])("reports a newer settings save without asking to overwrite it (backup: %s)", async (backup) => {
+    const ipc = sheet({ sandbox_plan: PLAN, sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: { outcome: "broken", reason: "settings_changed", backup, doctor: { active: false, lines: ["WARN sandbox inactive"] } } });
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    fireEvent.click(await screen.findByRole("button", { name: C.apply }));
+    expect(await screen.findByText(/Your newer changes were left alone/)).toBeTruthy();
+    expect(screen.queryByText(C.outcome.broken)).toBeNull();
+    if (backup) expect(screen.getByText(C.backup(backup))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    await screen.findByRole("button", { name: C.apply });
+    expect(ipc.calls.filter((c) => c.cmd === "sandbox_plan").length).toBe(2);
   });
 
   it("asks again when the consent is refused, and offers no Apply while something is live", async () => {
@@ -283,7 +302,7 @@ describe("Settings > Providers > OS sandbox", () => {
     fireEvent.click(screen.getByRole("button", { name: C.review }));
     fireEvent.click(await screen.findByRole("button", { name: C.apply }));
     expect(await screen.findByText(C.settingsChanged)).toBeTruthy();
-    expect(screen.getByText(C.outcome.broken)).toBeTruthy();
+    expect(screen.queryByText(C.outcome.broken)).toBeNull();
   });
 
   it("keeps the apply's result readable after the refreshed state reads On", async () => {

@@ -57,6 +57,12 @@ impl World {
             ("scripts/vajra_kb.py", b"# kb".to_vec(), 0o644),
             ("hooks/session-start.sh", check.as_bytes().to_vec(), 0o755),
             ("workflows/vajra-deliver.js", format!("// deliver {version}").into_bytes(), 0o644),
+            // The agents and skills the workflows call, as the real engine bundles them.
+            ("bundled-agents/arjuna.md", b"# arjuna".to_vec(), 0o644),
+            ("bundled-agents/bhima.md", b"# bhima".to_vec(), 0o644),
+            ("bundled-skills/spec/SKILL.md", b"# spec".to_vec(), 0o644),
+            ("bundled-skills/spec/scripts/run.sh", b"#!/bin/bash\necho spec\n".to_vec(), 0o755),
+            ("bundled-skills/testing/SKILL.md", b"# testing".to_vec(), 0o644),
         ];
         let manifest: serde_json::Map<String, serde_json::Value> = files.iter().map(|(n, b, _)| (n.to_string(), sha256_hex(b).into())).collect();
         let mut all: Vec<(String, Vec<u8>, u32)> = files.into_iter().map(|(n, b, m)| (n.to_string(), b, m)).collect();
@@ -537,7 +543,7 @@ fn a_crash_after_signing_then_a_failed_retry_leaves_the_old_engine_whole() {
     let place = Place::open(&w.home, &w.data, place::uid()).unwrap();
     let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
     let j = place.swap_in(&staged, &p.found).unwrap();
-    let before = place::Before { workflows: [("vajra-deliver.js".to_string(), Some(std::fs::read(&wf).unwrap()))].into(), sig: Some(sig.clone()), flag: false };
+    let before = place::Before { workflows: [("vajra-deliver.js".to_string(), Some(std::fs::read(&wf).unwrap()))].into(), sig: Some(sig.clone()), flag: false, added: Default::default() };
     place.save_before(&j, before).unwrap();
     std::fs::write(&wf, "// deliver 0.6.3").unwrap();
     std::fs::write(w.vajra().join("manifest.sig"), "signed-by-the-interrupted-install").unwrap();

@@ -1,7 +1,11 @@
-// What the welcome shows, worked out from what the app knows. Pure: no calls, so each state in the design is one test.
+// What setup shows, worked out from what the app knows. Pure: no calls, so each state is one test.
+//
+// Five steps in a fixed order: the project folder, Claude Code (installed and signed in), the engine, the safety
+// sandbox, the agents. Exactly one of them is "the blocker" at a time: the first that is not ready. A read that has not
+// answered is never a blocker and never a pass.
 import type { CheckKind } from "./CheckRow";
 import type { LoginState } from "../providerContract";
-import type { SetupRow } from "../setupContract";
+import type { EngineRow, SetupRow } from "../setupContract";
 import { S } from "../../strings";
 import { isIpcError } from "../ipc";
 
@@ -18,22 +22,26 @@ export type Picked = { id: string; name: string; root: string } | null;
 export type Tools = "ok" | "missing" | "unknown";
 /** A read that has not answered yet, or failed, is its own state: it is never shown as "none installed". */
 export type Read<T> = T | "loading" | "failed";
+/** The safety sandbox as its plan says: on, off, waiting for the engine (its rules come with it), or not read. */
+export type Sandbox = "on" | "off" | "needsEngine" | "unknown";
 
 /** The agents the core can start a run with (its fixed adapter list). The provider list covers only these; the setup catalog has more. */
 export const STARTABLE: readonly string[] = ["claude", "codex"];
+/** The agent the engine's workflows run on. Setup asks for this one; the others are in Settings. */
+export const CLAUDE = "claude";
 /** `startable`: the core can start a run with this agent. Without it an unknown sign-in is not a green light. */
 export interface AgentInfo { row: SetupRow; login: LoginState; startable: boolean }
-export interface Check { kind: CheckKind; word: string; summary: string }
+
+export type StepId = "folder" | "claude" | "engine" | "safety" | "agents";
+export const STEPS: readonly StepId[] = ["folder", "claude", "engine", "safety", "agents"];
+export interface Step { id: StepId; kind: CheckKind; word: string; summary: string; ready: boolean }
 export interface Model {
-  folder: Check;
-  agent: Check;
-  engine: Check;
+  steps: Record<StepId, Step>;
+  /** The one step that needs you now: the first that is not ready. Null when all five are. */
+  first: StepId | null;
   ready: number;
-  /** The row that needs you first (1 folder, 2 agent, 3 engine); 4 when every check is ready and the ask is next. */
-  first: 1 | 2 | 3 | 4;
-  agentOk: boolean;
-  toolsOk: boolean;
-  engineOk: boolean;
+  /** Something has not answered yet, so `first` may still change. */
+  loading: boolean;
 }
 
 /** The core's own words for what went wrong, never its error code (the design: no raw "claude_dir_missing"). Empty when it gave none. */
@@ -63,50 +71,60 @@ export const agentReady = (a: AgentInfo): boolean => agentSignedIn(a) || agentUn
 /** Installed but signed out is the one state a click fixes. */
 export const agentSignedOut = (a: AgentInfo): boolean => a.row.state === "installed" && a.login === "signed_out";
 
-/** The sandbox row (AC-3.4.10). Recommended, never counted toward "ready": a run starts without it. */
-export function sandboxRow(state: "on" | "off" | "unknown" | "needsEngine", recovered?: string | null): Check & { on: boolean } {
-  // An interrupted change the core couldn't keep: the collapsed row says so, never On (the file may still hold it).
-  if (recovered === "broken") return { kind: "fail", word: C.word.fail, summary: C.sandbox.recoveredBroken, on: false };
-  if (recovered && recovered !== "applied") return { kind: "warn", word: C.word.warn, summary: C.sandbox.recoveredUndone, on: false };
-  if (state === "on") return { kind: "pass", word: C.word.pass, summary: C.sandbox.onSummary, on: true };
-  if (state === "off") return { kind: "warn", word: C.sandbox.word, summary: C.sandbox.offSummary, on: false };
-  if (state === "needsEngine") return { kind: "todo", word: C.word.todo, summary: C.sandbox.needsEngineSummary, on: false };
-  return { kind: "todo", word: C.word.todo, summary: C.checking, on: false };
+export interface Inputs {
+  picked: Picked;
+  /** The folder just offered is not a git repository: nothing was added, and the step says what to do. */
+  notGit?: boolean;
+  tools: Tools;
+  agents: Read<AgentInfo[]>;
+  engine: Read<EngineRow>;
+  sandbox: Read<Sandbox>;
+  recovered?: "applied" | "rolled_back" | "broken" | "not_active" | null;
 }
 
-/** `notGit`: the folder just offered is not a git repository, so nothing was added and the row says what to do. */
-export function derive(i: { repos: Repos; picked: Picked; tools: Tools; agents: Read<AgentInfo[]>; engine: Read<boolean>; engineLine?: boolean; notGit?: boolean }): Model {
-  const list = Array.isArray(i.agents) ? i.agents : null;
-  const toolsOk = i.tools !== "missing";
-  const ready = list?.find(agentSignedIn) ?? list?.find(agentUnsure);
-  const out = list?.find(agentSignedOut);
-  const agentOk = !!ready;
-  const engineOk = i.engine === true;
-  const proj = !!i.picked;
-  const first: Model["first"] = !proj ? 1 : !agentOk || !toolsOk ? 2 : !engineOk ? 3 : 4;
-  const todo = (summary: string): Check => ({ kind: "todo", word: C.word.todo, summary });
-  const need = (summary: string): Check => ({ kind: "warn", word: C.word.warn, summary });
+export function derive(i: Inputs): Model {
+  const step = (id: StepId, kind: CheckKind, word: string, summary: string, ready: boolean): Step => ({ id, kind, word, summary, ready });
+  const pass = (id: StepId, summary: string) => step(id, "pass", C.word.pass, summary, true);
+  const todo = (id: StepId, summary: string) => step(id, "todo", C.word.todo, summary, false);
+  const need = (id: StepId, summary: string) => step(id, "warn", C.word.warn, summary, false);
+  const wait = (id: StepId, r: "loading" | "failed") => todo(id, r === "loading" ? C.checking : C.unread);
 
-  const folder: Check = proj
-    ? { kind: "pass", word: C.word.pass, summary: C.folder.pickedSummary(i.picked!.name, i.picked!.root) }
-    : i.notGit ? need(S.folder.notGit)
-    : need(i.repos.at === "found" ? C.folder.found(i.repos.list.length) : i.repos.at === "none" ? C.folder.none : i.repos.at === "failed" ? C.folder.failed : C.folder.looking);
+  const folder = i.picked ? pass("folder", i.picked.name) : need("folder", i.notGit ? C.folder.notGitSummary : C.folder.needSummary);
 
-  const agent: Check = toolsOk && agentOk
-    ? (agentSignedIn(ready!)
-      ? { kind: "pass", word: C.word.pass, summary: C.agent.readySummary(ready!.row.name, ready!.row.version) }
-      : { kind: "warn", word: C.agent.state.cannot_tell, summary: C.agent.unsureSummary(ready!.row.name, ready!.row.version) })
-    : !toolsOk ? todo(C.agent.toolsSummary)
-    : i.agents === "loading" ? todo(C.checking)
-    : i.agents === "failed" ? todo(C.agent.failedSummary)
-    : out ? need(C.agent.signedOutSummary(out.row.name))
-    : todo(C.agent.noneSummary);
+  const me = Array.isArray(i.agents) ? i.agents.find((a) => a.row.id === CLAUDE) : undefined;
+  const claude = i.tools === "missing" ? need("claude", C.claude.toolsSummary)
+    : typeof i.agents === "string" ? wait("claude", i.agents)
+    : !me || me.row.state !== "installed" ? need("claude", me?.row.state === "broken" ? C.claude.brokenSummary : C.claude.missingSummary)
+    : agentSignedIn(me) ? pass("claude", C.claude.readySummary)
+    // Installed, and its own login check could not tell: the core does not hold a start for that, so neither does setup.
+    : agentUnsure(me) ? step("claude", "warn", C.claude.unsureWord, C.claude.unsureSummary, true)
+    : need("claude", C.claude.signedOutSummary);
 
-  const engine: Check = engineOk ? { kind: "pass", word: C.word.pass, summary: C.engine.readySummary }
-    : i.engine === "loading" ? todo(C.checking)
-    : i.engine === "failed" ? todo(C.agent.failedSummary)
-    : (first === 3 ? need : todo)(i.engineLine === false ? C.engine.noLineSummary : C.engine.missingSummary);
+  const eng = typeof i.engine === "string" ? null : i.engine;
+  const engine = !eng ? wait("engine", i.engine as "loading" | "failed")
+    : eng.installed ? pass("engine", C.engine.readySummary)
+    : eng.state === "installing" ? todo("engine", C.engine.installingSummary)
+    : need("engine", eng.state === "broken" ? C.engine.brokenSummary : C.engine.missingSummary);
 
-  const count = [proj, toolsOk && agentOk, engineOk].filter(Boolean).length;
-  return { folder, agent, engine, ready: count, first, agentOk, toolsOk, engineOk };
+  // The sandbox's rules and the agents both come with the engine, so before it they wait for it; they are not blockers of their own.
+  const safety = eng && !eng.installed ? todo("safety", C.afterEngine)
+    : i.recovered === "broken" ? step("safety", "fail", C.word.fail, C.safety.recoveredBroken, false)
+    : i.recovered && i.recovered !== "applied" ? need("safety", C.safety.recoveredUndone)
+    : i.sandbox === "loading" || i.sandbox === "failed" ? wait("safety", i.sandbox)
+    : i.sandbox === "on" ? pass("safety", C.safety.onSummary)
+    : i.sandbox === "needsEngine" ? todo("safety", C.afterEngine)
+    : i.sandbox === "unknown" ? todo("safety", C.unread)
+    : need("safety", C.safety.offSummary);
+
+  const agents = !eng ? wait("agents", i.engine as "loading" | "failed")
+    : !eng.installed ? todo("agents", C.afterEngine)
+    : (eng.agents_missing ?? 0) > 0 ? need("agents", C.agents.missingSummary(eng.agents_missing!))
+    : pass("agents", C.agents.readySummary);
+
+  const all = { folder, claude, engine, safety, agents };
+  const first = STEPS.find((s) => !all[s].ready) ?? null;
+  // One blocker at a time: only the first step that needs you says so. A later one keeps its summary and reads "Not yet".
+  const steps = Object.fromEntries(STEPS.map((s) => [s, s !== first && all[s].kind === "warn" && !all[s].ready ? { ...all[s], kind: "todo" as const, word: C.word.todo } : all[s]])) as Record<StepId, Step>;
+  const loading = i.agents === "loading" || i.engine === "loading" || i.sandbox === "loading";
+  return { steps, first, ready: STEPS.filter((s) => steps[s].ready).length, loading };
 }

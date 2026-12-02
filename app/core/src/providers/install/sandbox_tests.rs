@@ -568,6 +568,130 @@ fn a_recovery_keeps_an_edit_made_while_its_doctor_ran() {
 }
 
 #[test]
+fn recovery_keeps_an_identical_replacement_created_while_its_doctor_ran() {
+    let h = Home::new();
+    crashed(&h, Some(&json!({"model": "before"})));
+    let after = std::fs::read(h.settings()).unwrap();
+    let r = recover(&h.home(), &h.data(), &|| {
+        fsx::write_atomic(&h.home().join(".claude"), "settings.json", &after).unwrap();
+        neither()
+    }).unwrap();
+    assert_eq!((r.outcome, r.reason), ("broken", Some("settings_changed")));
+    assert_eq!(std::fs::read(h.settings()).unwrap(), after);
+    assert!(!h.journal().exists());
+}
+
+#[test]
+fn a_save_during_the_doctor_is_preserved_with_a_conflict_and_the_backup_retained() {
+    for existed in [false, true] {
+        for save in ["in_place", "atomic", "identical_replacement", "deleted", "link"] {
+            let h = Home::new();
+            let before = existed.then(|| h.write_settings(&json!({"model": "before"})));
+            let p = h.prepared();
+            let newer = if save == "identical_replacement" { p.after.clone() } else { b"{\"model\":\"newer save\"}\n".to_vec() };
+            let external = h.root.join("external-settings.json");
+            std::fs::write(&external, &newer).unwrap();
+            let doctor = || {
+                match save {
+                    "in_place" => std::fs::write(h.settings(), &newer).unwrap(),
+                    "atomic" | "identical_replacement" => { fsx::write_atomic(&h.home().join(".claude"), "settings.json", &newer).unwrap(); }
+                    "deleted" => std::fs::remove_file(h.settings()).unwrap(),
+                    "link" => {
+                        std::fs::remove_file(h.settings()).unwrap();
+                        std::os::unix::fs::symlink(&external, h.settings()).unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+                neither()
+            };
+            let r = apply(&h.home(), &h.data(), &p, 77, &doctor);
+            if save == "deleted" {
+                assert!(!h.settings().exists(), "the external deletion stays");
+            } else {
+                assert_eq!(std::fs::read(h.settings()).unwrap(), newer, "{existed} {save}: preserve the external save");
+                assert_eq!(h.settings().is_symlink(), save == "link");
+            }
+            let expected = if !existed && save == "deleted" { ("rolled_back", Some("doctor_failed")) } else { ("broken", Some("settings_changed")) };
+            assert_eq!((r.outcome, r.reason), expected, "{existed} {save}");
+            assert!(!h.journal().exists(), "every completed apply clears the journal");
+            match before {
+                Some(bytes) => assert_eq!(std::fs::read(r.backup.unwrap()).unwrap(), bytes, "keep the original backup"),
+                None => assert!(r.backup.is_none()),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_change_after_backup_refuses_the_stale_consented_settings() {
+    for existed in [false, true] {
+        for change in ["saved", "malformed", "deleted"] {
+            if !existed && change == "deleted" { continue; }
+            let h = Home::new();
+            let before = existed.then(|| h.write_settings(&json!({"model": "before"})));
+            let p = h.prepared();
+            let newer = if change == "malformed" { b"partial external save".to_vec() } else { b"{\"model\":\"newer\"}".to_vec() };
+            let path = h.settings();
+            let saved = newer.clone();
+            AFTER_BACKUP.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+                if change == "deleted" { std::fs::remove_file(path).unwrap(); }
+                else { std::fs::write(path, saved).unwrap(); }
+            })));
+            let ran = std::cell::Cell::new(false);
+            let r = apply(&h.home(), &h.data(), &p, 88, &|| { ran.set(true); both() });
+            if change == "deleted" { assert!(!h.settings().exists()); }
+            else { assert_eq!(std::fs::read(h.settings()).unwrap(), newer, "{existed} {change}: keep the newer save"); }
+            assert_eq!(r.reason, Some("settings_changed"));
+            assert!(!ran.get(), "a stale consent never writes or starts the doctor");
+            match before {
+                Some(bytes) => assert_eq!(std::fs::read(r.backup.unwrap()).unwrap(), bytes),
+                None => assert!(r.backup.is_none()),
+            }
+        }
+    }
+}
+
+#[test]
+fn an_existing_settings_publish_rechecks_after_staging() {
+    for change in ["saved", "malformed", "deleted"] {
+        let h = Home::new();
+        let before = h.write_settings(&json!({"model": "before"}));
+        let p = h.prepared();
+        let path = h.settings();
+        let newer = if change == "malformed" { b"partial external save".to_vec() } else { b"{\"model\":\"newer\"}".to_vec() };
+        let saved = newer.clone();
+        fsx::BEFORE_ATOMIC_PUBLISH.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            if change == "deleted" { std::fs::remove_file(path).unwrap(); }
+            else { std::fs::write(path, saved).unwrap(); }
+        })));
+        let ran = std::cell::Cell::new(false);
+        let r = apply(&h.home(), &h.data(), &p, 90, &|| { ran.set(true); both() });
+        if change == "deleted" { assert!(!h.settings().exists()); }
+        else { assert_eq!(std::fs::read(h.settings()).unwrap(), newer); }
+        assert_eq!(r.reason, Some("settings_changed"));
+        assert!(!ran.get());
+        assert_eq!(std::fs::read(r.backup.unwrap()).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_fresh_settings_publish_cannot_replace_a_file_created_after_the_recheck() {
+    let h = Home::new();
+    let p = h.prepared();
+    assert!(p.before.is_none());
+    let path = h.settings();
+    fsx::BEFORE_ATOMIC_PUBLISH.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        std::fs::write(path, b"{\"model\":\"newer\"}").unwrap();
+    })));
+    let ran = std::cell::Cell::new(false);
+    let r = apply(&h.home(), &h.data(), &p, 89, &|| { ran.set(true); both() });
+    assert_eq!(std::fs::read(h.settings()).unwrap(), b"{\"model\":\"newer\"}");
+    assert_eq!(r.reason, Some("settings_changed"));
+    assert!(!ran.get());
+    assert!(r.backup.is_none());
+}
+
+#[test]
 fn a_failing_write_rolls_back_and_never_runs_the_doctor() {
     let h = Home::new();
     let old = h.write_settings(&json!({"model": "a"}));

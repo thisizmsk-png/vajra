@@ -17,9 +17,11 @@ export type Current = {
   dgRun?: string | null;
   /** Run proposals for this project (inbox `run_proposal` items whose folder is this project's). */
   proposals?: InboxItem[];
-  /** First-run setup is not finished (no run started yet on a first launch): the Director-General shows the setup step
-   *  beside its chat, never in place of it. */
+  /** Setup is not finished: the Director-General shows one line naming the step that needs you, beside its chat and
+   *  never in place of it. */
   setup?: boolean;
+  /** That step (`folder`, `claude`, `engine`, `safety`, `agents`), or `other` for a failing check outside the five. */
+  setupNext?: string | null;
 };
 
 export const CurrentProject = createContext<Current>({ project: null, campaigns: [], focus: null, runId: null });

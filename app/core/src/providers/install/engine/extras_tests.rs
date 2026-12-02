@@ -1,0 +1,499 @@
+//! The bundled agents and skills as part of the consented engine install. Same fake-engine world as the flow tests
+//! (no agent session ever runs the real installer): the fake bundle carries two agents and two skills.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::super::flow::{plan, run, session_check, Done, Machine, Offer, Prepared, Tools};
+use super::super::pack::{raw_tgz, sha256_hex};
+use super::super::place::{self, Place};
+use super::super::{bundle, Pin as BuildPin};
+use super::*;
+use crate::bus::{Bus, Config};
+use crate::providers::install::env::engine_env;
+use crate::providers::install::marks::Marks;
+use crate::providers::install::plan::Pin;
+use crate::providers::install::run::{Ctx, Outcome};
+use crate::sessions::Supervisor;
+
+/// A fake installer that signs, and records which agents were there when it ran.
+const GOOD: &str = "#!/bin/bash\nset -e\nV=\"$HOME/.claude/vajra\"\nmkdir -p \"$V\"\nchmod 700 \"$V\"\n[ -f \"$V/.hmac-key\" ] || { printf '%064d\\n' 0 > \"$V/.hmac-key\"; chmod 600 \"$V/.hmac-key\"; }\necho signed > \"$V/manifest.sig\"\nls \"$HOME/.claude/agents\" > \"$HOME/agents-seen\" 2>/dev/null || true\n";
+const FAILS: &str = "#!/bin/bash\nexit 3\n";
+
+struct World {
+    root: PathBuf,
+    home: PathBuf,
+    data: PathBuf,
+    res: PathBuf,
+    sup: Supervisor,
+    pin: BuildPin,
+}
+
+impl World {
+    fn new(tag: &str, installer: &str) -> World {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("vajra-extras-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, data, res) = (root.join("home"), root.join("data"), root.join("res"));
+        for d in [&root, &home, &data, &res] {
+            std::fs::create_dir_all(d).unwrap();
+            private(d, 0o700);
+        }
+        let bus = Arc::new(Bus::open(&data.join("spill"), Config::default()).unwrap());
+        let mut w = World { root, home, data, res, sup: Supervisor::new(bus, None), pin: BuildPin { sha256: String::new(), version: String::new(), tree_ok: true, unpacked: 0, files: 0, release: false } };
+        w.bundle(installer);
+        w
+    }
+
+    fn bundle(&mut self, installer: &str) {
+        let check = "#!/bin/bash\n[ \"$(cat \"$HOME/.claude/vajra/manifest.sig\" 2>/dev/null)\" = signed ]\n";
+        let files: Vec<(&str, Vec<u8>, u32)> = vec![
+            ("package.json", br#"{"version":"0.6.2"}"#.to_vec(), 0o644),
+            ("scripts/install.sh", installer.as_bytes().to_vec(), 0o755),
+            ("scripts/vajra-campaign.sh", b"echo campaign".to_vec(), 0o755),
+            ("scripts/vajra-verify-work.sh", b"echo verify".to_vec(), 0o755),
+            ("scripts/vajra_tasks.py", b"# tasks".to_vec(), 0o644),
+            ("scripts/vajra_kb.py", b"# kb".to_vec(), 0o644),
+            ("hooks/session-start.sh", check.as_bytes().to_vec(), 0o755),
+            ("workflows/vajra-deliver.js", b"// deliver".to_vec(), 0o644),
+            ("bundled-agents/arjuna.md", b"# arjuna".to_vec(), 0o644),
+            ("bundled-agents/bhima.md", b"# bhima".to_vec(), 0o644),
+            ("bundled-skills/spec/SKILL.md", b"# spec".to_vec(), 0o644),
+            ("bundled-skills/spec/scripts/run.sh", b"#!/bin/bash\necho spec\n".to_vec(), 0o755),
+            ("bundled-skills/testing/SKILL.md", b"# testing".to_vec(), 0o644),
+        ];
+        let manifest: serde_json::Map<String, serde_json::Value> = files.iter().map(|(n, b, _)| (n.to_string(), sha256_hex(b).into())).collect();
+        let mut all: Vec<(String, Vec<u8>, u32)> = files.into_iter().map(|(n, b, m)| (n.to_string(), b, m)).collect();
+        all.push(("manifest.json".into(), serde_json::to_vec(&serde_json::json!({ "files": manifest })).unwrap(), 0o644));
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        let unpacked = all.iter().map(|e| e.1.len() as u64).sum();
+        let tgz = raw_tgz(&all, b'0');
+        std::fs::create_dir_all(self.res.join("engine")).unwrap();
+        std::fs::write(self.res.join(bundle::RESOURCE), &tgz).unwrap();
+        self.pin = BuildPin { sha256: sha256_hex(&tgz), version: "0.6.2".into(), tree_ok: true, unpacked, files: all.len(), release: false };
+    }
+
+    fn tools(&self) -> Tools {
+        Tools { bash: "/bin/bash".into(), jq: "/bin/bash".into(), openssl: "/bin/bash".into(), clt: true }
+    }
+
+    fn plan(&self) -> Prepared {
+        let tools = self.tools();
+        let b = || false;
+        match plan(&Machine { home: &self.home, data: &self.data, resources: &self.res, pin: &self.pin, tools: &tools, uid: place::uid(), busy: &b }) {
+            Offer::Plan(p) => *p,
+            Offer::Manual(r) => panic!("manual: {r}"),
+        }
+    }
+
+    fn run(&self, p: &Prepared) -> Done {
+        let tools = self.tools();
+        let b = || false;
+        let m = Machine { home: &self.home, data: &self.data, resources: &self.res, pin: &self.pin, tools: &tools, uid: place::uid(), busy: &b };
+        let env = engine_env(&self.home, |k| std::env::var_os(k).filter(|_| ["USER", "LANG"].contains(&k)));
+        let current = || None;
+        let marks = Marks::at(&self.data);
+        let ctx = Ctx { sup: &self.sup, env: &env, marks: &marks, audit: &self.data.join("audit.log"), timeout: Duration::from_secs(20), current: &current };
+        let check = session_check(&env);
+        run(&m, &ctx, p, &check)
+    }
+
+    fn agents(&self) -> PathBuf {
+        self.home.join(".claude/agents")
+    }
+    fn skills(&self) -> PathBuf {
+        self.home.join(".claude/skills")
+    }
+    fn place(&self) -> Place {
+        Place::open(&self.home, &self.data, place::uid()).unwrap()
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn private(p: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn adds(p: &Prepared) -> (Vec<String>, Vec<String>) {
+    match &p.plan.pin {
+        Pin::Engine { agents, skills, .. } => (agents.clone(), skills.clone()),
+        other => panic!("not an engine pin: {other:?}"),
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// The point of the change: one consented install leaves the agents and skills the workflows call in place, before the
+/// engine's own installer runs (so its check finds them), and the consent named exactly what was added.
+#[test]
+fn a_fresh_install_adds_the_bundled_agents_and_skills_and_the_plan_names_them() {
+    let w = World::new("fresh", GOOD);
+    let p = w.plan();
+    assert_eq!(adds(&p), (vec!["arjuna.md".to_string(), "bhima.md".to_string()], vec!["spec".to_string(), "testing".to_string()]));
+    assert!(p.plan.notes.contains(&"adds_agents_skills"), "{:?}", p.plan.notes);
+    let d = w.run(&p);
+    assert_eq!((d.report.outcome, d.report.reason), (Outcome::Installed, None), "{:?}", d.report);
+    assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna");
+    assert_eq!(std::fs::read(w.agents().join("bhima.md")).unwrap(), b"# bhima");
+    assert_eq!(std::fs::read(w.skills().join("spec/SKILL.md")).unwrap(), b"# spec");
+    assert_eq!(std::fs::read(w.skills().join("testing/SKILL.md")).unwrap(), b"# testing");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(w.skills().join("spec/scripts/run.sh")).unwrap().permissions().mode() & 0o777, 0o755, "a script keeps its mode");
+    assert_eq!(std::fs::metadata(w.skills().join("spec")).unwrap().permissions().mode() & 0o777, 0o755);
+    assert_eq!(std::fs::read_to_string(w.home.join("agents-seen")).unwrap(), "arjuna.md\nbhima.md\n", "the agents were there when the installer ran");
+    assert!(w.place().strays().is_empty(), "nothing left in the work area: {:?}", w.place().strays());
+    // Installed again: nothing is missing, so the plan adds nothing and says so in its hash.
+    let again = w.plan();
+    assert_eq!(adds(&again), (Vec::new(), Vec::new()));
+    assert!(!again.plan.notes.contains(&"adds_agents_skills"));
+    assert_ne!(again.plan.hash, p.plan.hash);
+}
+
+/// Add what is absent, replace nothing: the user's own agent and skill of the same names are byte for byte untouched,
+/// and are not in what the consent names.
+#[test]
+fn an_agent_or_skill_the_user_already_has_is_never_replaced() {
+    let w = World::new("keep", GOOD);
+    std::fs::create_dir_all(w.agents()).unwrap();
+    std::fs::write(w.agents().join("arjuna.md"), "my own arjuna").unwrap();
+    std::fs::create_dir_all(w.skills().join("spec")).unwrap();
+    std::fs::write(w.skills().join("spec/SKILL.md"), "my own spec").unwrap();
+    let p = w.plan();
+    assert_eq!(adds(&p), (vec!["bhima.md".to_string()], vec!["testing".to_string()]));
+    assert_eq!(w.run(&p).report.outcome, Outcome::Installed);
+    assert_eq!(std::fs::read_to_string(w.agents().join("arjuna.md")).unwrap(), "my own arjuna");
+    assert_eq!(std::fs::read_to_string(w.skills().join("spec/SKILL.md")).unwrap(), "my own spec");
+    assert_eq!(names(&w.skills().join("spec")), ["SKILL.md"], "nothing was merged into the user's skill");
+    assert_eq!(std::fs::read(w.agents().join("bhima.md")).unwrap(), b"# bhima");
+    assert!(w.skills().join("testing/SKILL.md").is_file());
+}
+
+/// A failed install is rolled back exactly: what it added is gone, what the user had stays.
+#[test]
+fn a_failed_install_takes_away_exactly_what_it_added() {
+    let w = World::new("undo", FAILS);
+    std::fs::create_dir_all(w.agents()).unwrap();
+    std::fs::write(w.agents().join("arjuna.md"), "my own arjuna").unwrap();
+    std::fs::write(w.agents().join("notes.md"), "mine").unwrap();
+    std::fs::create_dir_all(w.skills().join("mine")).unwrap();
+    let d = w.run(&w.plan());
+    assert_eq!((d.report.outcome, d.report.reason), (Outcome::RolledBack, Some("install_failed")), "{:?}", d.report);
+    assert_eq!(names(&w.agents()), ["arjuna.md", "notes.md"]);
+    assert_eq!(std::fs::read_to_string(w.agents().join("arjuna.md")).unwrap(), "my own arjuna");
+    assert_eq!(names(&w.skills()), ["mine"], "the engine and both added skills are gone");
+    assert!(w.place().strays().is_empty(), "{:?}", w.place().strays());
+}
+
+/// A failure right after everything was placed is undone the same way.
+#[test]
+fn a_failure_after_placing_is_undone() {
+    let w = World::new("fault", GOOD);
+    FAULT_AFTER_PLACE.with(|f| f.set(true));
+    let d = w.run(&w.plan());
+    assert_eq!(d.report.outcome, Outcome::RolledBack, "{:?}", d.report);
+    assert!(names(&w.agents()).is_empty(), "{:?}", names(&w.agents()));
+    assert!(names(&w.skills()).is_empty(), "{:?}", names(&w.skills()));
+    assert!(w.place().strays().is_empty(), "{:?}", w.place().strays());
+}
+
+/// A crash after the agents and skills were placed (the journal names them): the next consented run takes them away
+/// before it does anything else, so a retry that then fails leaves nothing behind.
+#[test]
+fn a_crash_after_placing_is_recovered_by_the_next_consented_run() {
+    let mut w = World::new("crash", GOOD);
+    let p = w.plan();
+    {
+        let place = w.place();
+        let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+        let j = place.swap_in(&staged, &p.found).unwrap();
+        let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+        place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added: added.clone() }).unwrap();
+        super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+        assert!(w.agents().join("arjuna.md").is_file() && w.skills().join("spec/SKILL.md").is_file());
+    }
+    w.bundle(FAILS);
+    let d = w.run(&w.plan());
+    assert_eq!((d.report.outcome, d.report.reason), (Outcome::RolledBack, Some("install_failed")), "{:?}", d.report);
+    assert!(names(&w.agents()).is_empty(), "{:?}", names(&w.agents()));
+    assert!(names(&w.skills()).is_empty(), "{:?}", names(&w.skills()));
+    assert!(w.place().strays().is_empty(), "{:?}", w.place().strays());
+}
+
+/// The retry consent describes the state recovery leaves, rather than the interrupted placement.
+#[test]
+fn a_successful_crash_retry_restores_all_consented_extras() {
+    let w = World::new("crash-success", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+    let j = place.swap_in(&staged, &p.found).unwrap();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added: added.clone() }).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    let retry = w.plan();
+    assert_eq!(adds(&retry), adds(&p), "recovery-owned additions must be included in consent");
+    assert_eq!(w.run(&retry).report.outcome, Outcome::Installed);
+    assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna");
+    assert_eq!(std::fs::read(w.agents().join("bhima.md")).unwrap(), b"# bhima");
+    assert_eq!(std::fs::read(w.skills().join("spec/SKILL.md")).unwrap(), b"# spec");
+    assert_eq!(std::fs::read(w.skills().join("testing/SKILL.md")).unwrap(), b"# testing");
+    assert!(place.journal().is_none());
+}
+
+#[test]
+fn crash_recovery_preserves_changed_skill_trees_and_finishes() {
+    for (installer, outcome) in [(GOOD, Outcome::Installed), (FAILS, Outcome::RolledBack)] {
+        for change in ["edit", "add", "remove", "link", "empty-dir", "pycache"] {
+            let w = World::new(&format!("crash-changed-{change}-{outcome:?}"), installer);
+            let p = w.plan();
+            let place = w.place();
+            let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+            let j = place.swap_in(&staged, &p.found).unwrap();
+            let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+            place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added: added.clone() }).unwrap();
+            super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+            let root = w.skills().join("spec");
+            match change {
+                "edit" => std::fs::write(root.join("SKILL.md"), "my edits").unwrap(),
+                "add" => std::fs::write(root.join("notes.md"), "my notes").unwrap(),
+                "remove" => std::fs::remove_file(root.join("SKILL.md")).unwrap(),
+                "link" => {
+                    std::fs::remove_file(root.join("SKILL.md")).unwrap();
+                    std::fs::write(w.root.join("outside"), "outside").unwrap();
+                    std::os::unix::fs::symlink(w.root.join("outside"), root.join("SKILL.md")).unwrap();
+                }
+                "empty-dir" => std::fs::create_dir(root.join("notes")).unwrap(),
+                "pycache" => {
+                    std::fs::create_dir(root.join("__pycache__")).unwrap();
+                    std::fs::write(root.join("__pycache__/cached.pyc"), b"user cache").unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let retry = w.plan();
+            assert!(!adds(&retry).1.contains(&"spec".to_string()), "a changed skill is not a recovery-owned addition");
+            let d = w.run(&retry);
+            assert_eq!(d.report.outcome, outcome, "{change}: {:?}", d.report);
+            assert!(place.journal().is_none(), "completed recovery clears the journal");
+            assert_eq!(d.kept_skills, ["spec"], "the result names the user-owned folder");
+            assert_eq!(w.run(&w.plan()).report.outcome, outcome, "a later install is not blocked");
+            assert!(root.is_dir(), "{change}: preserve the changed directory");
+            match change {
+                "edit" => assert_eq!(std::fs::read(root.join("SKILL.md")).unwrap(), b"my edits"),
+                "add" => assert_eq!(std::fs::read(root.join("notes.md")).unwrap(), b"my notes"),
+                "remove" => assert!(!root.join("SKILL.md").exists()),
+                "link" => assert!(root.join("SKILL.md").is_symlink()),
+                "empty-dir" => assert!(root.join("notes").is_dir()),
+                "pycache" => assert_eq!(std::fs::read(root.join("__pycache__/cached.pyc")).unwrap(), b"user cache"),
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_legacy_journal_cannot_authorise_removing_a_placed_skill_without_content_evidence() {
+    let w = World::new("legacy-journal", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    let mut json = serde_json::to_value(&added).unwrap();
+    for skill in json["skills"].as_array_mut().unwrap() {
+        skill.as_object_mut().unwrap().remove("contents");
+    }
+    let legacy: Added = serde_json::from_value(json).unwrap();
+    let mut kept = Vec::new();
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy, &mut kept));
+    assert_eq!(kept, ["spec", "testing"]);
+    assert_eq!(std::fs::read(w.skills().join("spec/SKILL.md")).unwrap(), b"# spec");
+    assert_eq!(std::fs::read(w.skills().join("testing/SKILL.md")).unwrap(), b"# testing");
+}
+
+#[test]
+fn a_user_agent_installed_after_a_crash_survives_a_failed_retry_even_with_identical_bytes() {
+    let mut w = World::new("crash-user-agent", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+    let j = place.swap_in(&staged, &p.found).unwrap();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added }).unwrap();
+    assert!(place.strays().is_empty(), "journal-owned staging is not a stray");
+    std::fs::create_dir_all(w.agents()).unwrap();
+    std::fs::write(w.agents().join("arjuna.md"), b"# arjuna").unwrap();
+    w.bundle(FAILS);
+    let retry = w.plan();
+    let d = w.run(&retry);
+    assert_eq!(d.report.outcome, Outcome::RolledBack, "{:?}", d.report);
+    assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna", "the user owns this identical file");
+    assert!(!adds(&retry).0.contains(&"arjuna.md".to_string()), "the consent must not claim a user-owned file");
+    assert!(w.place().strays().is_empty(), "unused staged agents are discarded");
+}
+
+#[test]
+fn an_identical_agent_appearing_after_staging_is_never_owned_by_rollback() {
+    let w = World::new("agent-placement-race", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    std::fs::create_dir_all(w.agents()).unwrap();
+    std::fs::write(w.agents().join("arjuna.md"), b"# arjuna").unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut Vec::new()));
+    assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna");
+    assert!(place.strays().is_empty(), "unused staged agents are discarded");
+}
+
+#[test]
+fn a_hash_only_legacy_agent_journal_cannot_authorise_unlinking_an_identical_file() {
+    let w = World::new("legacy-agent", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    let mut json = serde_json::to_value(&added).unwrap();
+    for (name, bytes) in &p.shipped.agents {
+        json["agents"][name] = sha256_hex(bytes).into();
+    }
+    let legacy: Added = serde_json::from_value(json).unwrap();
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy, &mut Vec::new()));
+    assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna");
+    assert_eq!(std::fs::read(w.agents().join("bhima.md")).unwrap(), b"# bhima");
+}
+
+#[test]
+fn an_unchanged_skill_that_cannot_be_removed_still_reports_failed_rollback() {
+    let w = World::new("unchanged-removal-failed", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    private(&w.skills(), 0o555);
+    let mut kept = Vec::new();
+    let complete = remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut kept);
+    private(&w.skills(), 0o755);
+    assert!(!complete, "an unchanged tree's failed removal is a rollback failure");
+    assert!(kept.is_empty(), "not a changed user-owned folder");
+    assert!(w.skills().join("spec/SKILL.md").is_file());
+}
+
+/// A crash between staging and placing leaves the staged skills in the work area: recovery removes them too.
+#[test]
+fn a_crash_before_placing_leaves_no_staged_skill_behind() {
+    let w = World::new("staged", GOOD);
+    let p = w.plan();
+    {
+        let place = w.place();
+        let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+        let j = place.swap_in(&staged, &p.found).unwrap();
+        let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+        place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added }).unwrap();
+        assert!(place.strays().is_empty(), "a staged skill the journal names is not a leftover: {:?}", place.strays());
+    }
+    let d = w.run(&w.plan());
+    assert_eq!(d.report.outcome, Outcome::Installed, "{:?}", d.report);
+    assert!(w.skills().join("spec/SKILL.md").is_file());
+    assert!(w.place().strays().is_empty(), "{:?}", w.place().strays());
+}
+
+/// Rollback removes only what is still what the install wrote: an agent edited since, or a skill folder replaced
+/// since, is someone else's now and stays.
+#[test]
+fn removal_leaves_anything_that_changed_since_it_was_placed() {
+    let w = World::new("changed", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    std::fs::write(w.agents().join("arjuna.md"), "edited since").unwrap();
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    std::fs::create_dir_all(w.skills().join("spec")).unwrap();
+    std::fs::write(w.skills().join("spec/SKILL.md"), "replaced since").unwrap();
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut Vec::new()));
+    assert_eq!(names(&w.agents()), ["arjuna.md"]);
+    assert_eq!(std::fs::read_to_string(w.agents().join("arjuna.md")).unwrap(), "edited since");
+    assert_eq!(names(&w.skills()), ["spec"]);
+    assert_eq!(std::fs::read_to_string(w.skills().join("spec/SKILL.md")).unwrap(), "replaced since");
+}
+
+/// An agents folder that is a link is the user's to manage: the install writes nothing through it, adds no agents,
+/// and still installs the engine. An agent name that is a link is never written through either.
+#[test]
+fn nothing_is_written_through_a_link() {
+    let w = World::new("link", GOOD);
+    let elsewhere = w.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir_all(w.home.join(".claude")).unwrap();
+    private(&w.home.join(".claude"), 0o700);
+    std::os::unix::fs::symlink(&elsewhere, w.agents()).unwrap();
+    let p = w.plan();
+    assert_eq!(adds(&p).0, Vec::<String>::new(), "no agents are added to a folder the user manages");
+    assert_eq!(w.run(&p).report.outcome, Outcome::Installed);
+    assert!(names(&elsewhere).is_empty(), "{:?}", names(&elsewhere));
+
+    let w = World::new("link-name", GOOD);
+    let target = w.root.join("target.md");
+    std::fs::write(&target, "outside").unwrap();
+    std::fs::create_dir_all(w.agents()).unwrap();
+    std::os::unix::fs::symlink(&target, w.agents().join("arjuna.md")).unwrap();
+    let p = w.plan();
+    assert_eq!(adds(&p).0, ["bhima.md"], "a name that is taken, even by a link, is not added");
+    assert_eq!(w.run(&p).report.outcome, Outcome::Installed);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "outside");
+}
+
+/// Only plain agent files and skill folders are picked from the bundle: nothing nested under the agents folder,
+/// nothing hidden, and never a skill named like the engine's own folder.
+#[test]
+fn only_plain_agents_and_skills_are_shipped() {
+    let file = |name: &str| bundle::File { name: name.to_string(), mode: 0o644, bytes: b"x".to_vec() };
+    let engine = Engine {
+        files: ["bundled-agents/arjuna.md", "bundled-agents/sub/x.md", "bundled-agents/.hidden.md", "bundled-agents/notes.txt", "bundled-skills/spec/SKILL.md", "bundled-skills/vajra/SKILL.md", "bundled-skills/.x/SKILL.md", "bundled-skills/loose.md", "scripts/install.sh"].into_iter().map(file).collect(),
+        manifest: Default::default(),
+        version: "0.6.2".into(),
+    };
+    let s = shipped(&engine);
+    assert_eq!(s.agents.keys().collect::<Vec<_>>(), ["arjuna.md"]);
+    assert_eq!(s.skills.keys().collect::<Vec<_>>(), ["spec"]);
+}
+
+/// The Set up list's count follows links, so a user who keeps the agents folder elsewhere is not told they are missing.
+#[test]
+fn the_absent_count_follows_links() {
+    let w = World::new("count", GOOD);
+    let all = || ["arjuna.md".to_string(), "bhima.md".to_string()];
+    assert_eq!(agents_absent(&w.home, all()), 2);
+    let elsewhere = w.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("arjuna.md"), "x").unwrap();
+    std::fs::create_dir_all(w.home.join(".claude")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, w.agents()).unwrap();
+    assert_eq!(agents_absent(&w.home, all()), 1);
+}
+
+/// What the Set up list reports: unknown with no engine, the count the installed engine's own agents are short by
+/// after the app's install it is zero.
+#[test]
+fn the_setup_list_count_is_unknown_without_an_engine_and_zero_after_an_install() {
+    let w = World::new("setup-count", GOOD);
+    assert_eq!(agents_missing(&w.home), None);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    assert_eq!(agents_missing(&w.home), Some(0));
+    std::fs::remove_file(w.agents().join("bhima.md")).unwrap();
+    assert_eq!(agents_missing(&w.home), Some(1));
+    // The same one-click install puts it back (a Repair), and the consent names it.
+    let repair = w.plan();
+    assert_eq!(adds(&repair).0, ["bhima.md"]);
+    assert_eq!(w.run(&repair).report.outcome, Outcome::Installed);
+    assert_eq!(agents_missing(&w.home), Some(0));
+}

@@ -20,11 +20,8 @@
 .v-dgv__scroll { flex: 1; min-height: 0; overflow-y: auto; }
 .v-dgv__col { max-width: 760px; margin: 0 auto; padding: var(--space-xl) var(--space-lg) var(--space-lg); display: flex; flex-direction: column; gap: var(--space-xl); }
 .v-dgv__log { display: flex; flex-direction: column; gap: 18px; }
-/* Setup beside the chat (before the first run): a quiet card, the chat stays the screen. */
-.v-dgv__setup section { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
-.v-dgv__setup h2 { margin: 0; }
-.v-dgv__setup p { margin: 0; max-width: 60ch; }
-.v-dgv__setup-go { margin: 2px 0 0 -6px; }
+/* Setup beside the chat: one line naming the step that needs you, and the way to it. The chat stays the screen. */
+.v-dgv__setup { margin: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-xs) var(--space-sm); padding: var(--space-sm) var(--space-md); border-left: 2px solid var(--c-warning); background: var(--c-surface); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; color: var(--c-text); font: 400 var(--text-md)/20px var(--font-ui); }
 .v-dgv__empty { padding: var(--space-xl) 0; color: var(--c-text-secondary); font: 400 var(--text-md)/20px var(--font-ui); max-width: 60ch; }
 .v-dgv__empty p { margin: 0; }
 .v-dgv__empty-t { color: var(--c-text); font: 600 15px/20px var(--font-ui) !important; margin-bottom: 6px !important; }
@@ -65,6 +62,7 @@
 .v-prop__kv dd { margin: 0; color: var(--c-text-secondary); font-variant-numeric: tabular-nums; }
 .v-prop__foot { display: flex; align-items: center; gap: var(--space-sm); padding-top: 4px; }
 .v-prop__out { flex: 1; margin: 0; min-width: 0; color: var(--c-text-secondary); font: 400 var(--text-sm)/16px var(--font-ui); }
+.v-prop__hold { color: var(--c-text-secondary); font: 400 var(--text-sm)/16px var(--font-ui); }
 .v-prop__out--done { color: var(--c-success); }
 .v-prop__out--refused { color: var(--c-danger); }
 .v-prop__out--unknown { color: var(--c-warning); }

@@ -1,7 +1,8 @@
 // The message box docked under a conversation: the Director-General's, the Lead's and each worker's. It owns its draft
 // and takes only stable props, so a streaming transcript re-rendering its parent never re-renders it, and a keystroke
 // re-renders nothing else.
-import { memo, useState } from "react";
+import { memo } from "react";
+import { useDraft } from "../../drafts";
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import { Button, Kbd, ariaShortcut } from "../../../components/ui/base";
 import { S } from "../../../strings";
@@ -28,10 +29,13 @@ export type ComposerProps = {
   /** A second way to send the same draft (a worker's change of direction). */
   alt?: { label: string; onSend: (text: string) => Promise<boolean> };
   footer?: ReactNode;
+  /** Names the conversation this box writes to, so an unsent draft is kept while you look at another screen. */
+  draftKey?: string;
 };
 
-export const Composer = memo(function Composer({ id, label, placeholder, field, available, canAsk, cancellable, sending, askErr, offReason, sendLabel, onSend, onCancel, alt }: ComposerProps) {
-  const [draft, setDraft] = useState("");
+export const Composer = memo(function Composer({ id, label, placeholder, field, available, canAsk, cancellable, sending, askErr, offReason, sendLabel, onSend, onCancel, alt, draftKey }: ComposerProps) {
+  // With a `draftKey`, what is typed outlives the screen: another tab and back does not empty the box.
+  const [draft, setDraft] = useDraft(draftKey ?? null);
   const submit = async (how: (text: string) => Promise<boolean> = onSend) => {
     const text = draft;
     if (!text.trim() || !canAsk) return;

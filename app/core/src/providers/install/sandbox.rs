@@ -548,6 +548,17 @@ fn backup(data: &Path, bytes: &[u8], now_ms: u64) -> std::io::Result<PathBuf> {
     fsx::write_atomic(&dir, &format!("settings-{now_ms}.json"), bytes)
 }
 
+/// The target must still have the identity and bytes of our atomic write. Keeping the original descriptor prevents
+/// inode reuse from making a replacement look like ours; the no-follow read refuses links and special files.
+fn still_our_write(path: &Path, written: &std::fs::File, expected: &[u8]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(ours) = written.metadata() else { return false };
+    let same = |m: std::fs::Metadata| m.is_file() && m.nlink() == 1 && (m.dev(), m.ino()) == (ours.dev(), ours.ino());
+    std::fs::symlink_metadata(path).is_ok_and(same)
+        && fsx::read_nofollow_capped(path, expected.len() as u64).is_ok_and(|bytes| bytes == expected)
+        && std::fs::symlink_metadata(path).is_ok_and(same)
+}
+
 /// An apply in flight: what it wrote, what was there, the backup's file name and the blocks the doctor must confirm.
 #[derive(Debug, Serialize, Deserialize)]
 struct Journal {
@@ -570,7 +581,7 @@ fn clear_journal(data: &Path) {
 /// Put the old state back: the old bytes, or no file when there was none. With no earlier file, only a file holding
 /// exactly what this apply wrote is removed (bhishma L3): one the owner's own tools wrote since is left alone, as is
 /// a link. True when the old state is confirmed or what is there isn't this apply's.
-fn restore(home: &Path, before: Option<&[u8]>, written: &[u8]) -> Restored {
+fn restore(home: &Path, before: Option<&[u8]>, written: &[u8], owner: &std::fs::File) -> Restored {
     let dir = home.join(".claude");
     let path = home.join(SETTINGS);
     // Read right before putting anything back: only a regular file still holding exactly what this apply wrote is
@@ -584,7 +595,7 @@ fn restore(home: &Path, before: Option<&[u8]>, written: &[u8]) -> Restored {
     if now.as_deref() == before {
         return Restored::Back;
     }
-    if now.as_deref() != Some(written) {
+    if now.as_deref() != Some(written) || !still_our_write(&path, owner, written) {
         return Restored::Kept;
     }
     let ok = match before {
@@ -615,6 +626,12 @@ fn rolled(r: Restored, reason: &'static str) -> (&'static str, &'static str) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Model an external save while the pre-apply backup is being synced.
+    pub static AFTER_BACKUP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Apply `prep`, already re-planned by the caller with the consented hash. `doctor` re-runs vajra-doctor.sh after the
 /// write; anything but a verdict confirming every block the plan changed rolls the file back.
 pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor) -> Applied {
@@ -632,12 +649,16 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
         },
         None => None,
     };
+    #[cfg(test)]
+    if let Some(hook) = AFTER_BACKUP.with(|h| h.borrow_mut().take()) {
+        hook();
+    }
     let dir = home.join(".claude");
     // The plan refused a link; refuse one that appeared since, as the rename would replace it.
     if std::fs::symlink_metadata(home.join(SETTINGS)).is_ok_and(|m| !m.file_type().is_file()) {
         return done("rolled_back", Some("settings_link"), &saved, None);
     }
-    // The journal: a crash from here on is finished by `recover`, never left unconfirmed.
+    // The journal is saved before publication, so crash recovery can finish this one approved change.
     let journal = Journal {
         after: sha(&prep.after),
         before: prep.before.as_deref().map(sha),
@@ -647,20 +668,46 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
     if write_journal(data, &journal).is_err() {
         return done("rolled_back", Some("journal_failed"), &saved, None);
     }
-    let wrote = std::fs::create_dir_all(&dir).is_ok() && fsx::write_atomic(&dir, "settings.json", &prep.after).is_ok() && std::fs::read(home.join(SETTINGS)).is_ok_and(|b| b == prep.after);
-    let (reason, d) = if !wrote {
-        ("write_failed", None)
-    } else {
-        let d = verdict(home, doctor);
-        if d.confirms(&prep.plan.blocks) {
-            clear_journal(data);
-            return done("applied", None, &saved, Some(d));
+    // Backup I/O can outlast the consented snapshot. Re-read after it and refuse any byte or presence change before
+    // the first write. A fresh file also needs exclusive publication to protect an entry created during staging.
+    if !current(home).is_ok_and(|now| now.map(|(bytes, _)| bytes).as_deref() == prep.before.as_deref()) {
+        clear_journal(data);
+        return done("broken", Some("settings_changed"), &saved, None);
+    }
+    let written = match std::fs::create_dir_all(&dir).and_then(|()| {
+        if prep.before.is_none() {
+            fsx::write_atomic_new_held(&dir, "settings.json", &prep.after)
+        } else {
+            fsx::write_atomic_checked_held(&dir, "settings.json", &prep.after, || {
+                if current(home).is_ok_and(|now| now.map(|(bytes, _)| bytes).as_deref() == prep.before.as_deref()) {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other("settings_changed"))
+                }
+            })
         }
-        ("doctor_failed", Some(d))
+    }) {
+        Ok((_, file)) => file,
+        Err(_) => {
+            // No successful write means no ownership evidence: never restore over a concurrent external save.
+            let unchanged = current(home).is_ok_and(|now| now.map(|(bytes, _)| bytes).as_deref() == prep.before.as_deref());
+            clear_journal(data);
+            return done(if unchanged { "rolled_back" } else { "broken" }, Some(if unchanged { "write_failed" } else { "settings_changed" }), &saved, None);
+        }
     };
-    let (outcome, reason) = rolled(restore(home, prep.before.as_deref(), &prep.after), reason);
+    let path = home.join(SETTINGS);
+    if !still_our_write(&path, &written, &prep.after) {
+        clear_journal(data);
+        return done("broken", Some("settings_changed"), &saved, None);
+    }
+    let d = verdict(home, doctor);
+    if d.confirms(&prep.plan.blocks) {
+        clear_journal(data);
+        return done("applied", None, &saved, Some(d));
+    }
+    let (outcome, reason) = rolled(restore(home, prep.before.as_deref(), &prep.after, &written), "doctor_failed");
     clear_journal(data);
-    done(outcome, Some(reason), &saved, d)
+    done(outcome, Some(reason), &saved, Some(d))
 }
 
 /// Finish an apply a crash cut short (bhishma L3). No journal: `None`. When the settings file no longer holds what
@@ -668,14 +715,21 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
 /// Otherwise the doctor decides, as it would have: confirmed keeps the change, anything else puts the old state back
 /// from the backup (checked against the journal's hash). The caller holds the apply's in-flight slot.
 pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<Applied> {
+    use std::os::unix::fs::OpenOptionsExt;
     let dir = data.join(BACKUPS);
     let bytes = fsx::read_nofollow_capped(&dir.join(JOURNAL), ENGINE_CAP).ok()?;
     let Ok(j) = serde_json::from_slice::<Journal>(&bytes) else {
         clear_journal(data);
         return None;
     };
-    let now = fsx::read_nofollow_capped(&home.join(SETTINGS), SETTINGS_CAP).ok();
+    let path = home.join(SETTINGS);
+    let owner = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path).ok();
+    let now = fsx::read_nofollow_capped(&path, SETTINGS_CAP).ok();
     let Some(now) = now.filter(|b| sha(b) == j.after) else {
+        clear_journal(data);
+        return None;
+    };
+    let Some(owner) = owner.filter(|f| still_our_write(&path, f, &now)) else {
         clear_journal(data);
         return None;
     };
@@ -694,7 +748,7 @@ pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<
     };
     // `restore` reads the file again first: an edit made while the doctor ran is kept, never written over.
     let (outcome, reason) = match before {
-        Ok(b) => rolled(restore(home, b.as_deref(), &now), "recovered"),
+        Ok(b) => rolled(restore(home, b.as_deref(), &now, &owner), "recovered"),
         Err(()) => ("broken", "recovered"),
     };
     clear_journal(data);
