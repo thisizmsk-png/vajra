@@ -6630,7 +6630,7 @@ fn a_stopped_sibling_codex_lead_never_ends_a_pending_one() {
 }
 
 /// bhishma-332 L1: the core re-runs the Start checks; the window's disabled button is not the only guard. Each failing
-/// required check refuses a start by name with its fix, before a run id is picked or anything is launched.
+/// required check refuses a start by name with its fix, before any control session opens or anything is launched.
 #[test]
 fn start_run_is_refused_by_each_failing_start_check() {
     let t = Tmp::new();
@@ -6647,16 +6647,76 @@ fn start_run_is_refused_by_each_failing_start_check() {
         assert_eq!((code(&e), e["check"].as_str(), e["fix"].as_str()), ("start_checks_failed", Some(name.as_str()), Some(format!("fix {name}").as_str())), "{e}");
         assert_eq!(e["detail"], format!("{name}: broken"), "{e}");
     }
-    // The real checks: this temp home has no engine, so they fail too.
+    assert!(lock(&app.runs).is_empty(), "nothing was started");
+    assert!(lock(&app.control).nonce(PSID).is_none() && lock(&app.lead_markers).is_empty(), "no control session, no marker");
+}
+
+/// bhishma on #337, L3: the gate reads the real Start checks when no test rows stand in. This temp home has no engine
+/// installed, so a start is refused on exactly the first required row `preflight` itself reports as failing.
+#[test]
+fn start_run_reads_the_real_start_checks() {
+    let t = Tmp::new();
+    let app = t.app();
     *lock(&app.test_check_rows) = None;
-    assert_eq!(code(&app.start_run(input(), &cwd).unwrap_err()), "start_checks_failed");
-    assert!(lock(&app.runs).is_empty() && lock(&app.issued).is_empty(), "nothing was picked or started");
-    // Agents off (the git settings row): refused by the checks, by name.
-    let t2 = Tmp::new();
-    break_baseline(&t2.0.join("data"));
-    let off = t2.app();
-    let e = off.start_run(input(), &t2.0.join("repo").to_string_lossy()).unwrap_err();
-    assert_eq!((code(&e), e["check"].as_str()), ("start_checks_failed", Some("Git settings for agents")), "{e}");
+    let pf = app.preflight().unwrap();
+    assert_eq!(pf["start_enabled"], false, "{pf}");
+    let first = pf["rows"].as_array().unwrap().iter().find(|r| r["ok"] != true && r["advisory"] != true).cloned().unwrap();
+    let input = RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
+    let e = app.start_run(input, &t.0.join("repo").to_string_lossy()).unwrap_err();
+    assert_eq!((code(&e), &e["check"], &e["fix"]), ("start_checks_failed", &first["name"], &first["fix"]), "{e}");
+    assert!(lock(&app.runs).is_empty());
+}
+
+/// #337 review and bhishma L1/L2: the seated launch path checks, under its lock, only the rows its seats' harnesses use.
+/// A Codex-only run starts past failing classic rows, is refused on git, and a Claude Code seat brings the claude row in.
+#[test]
+fn a_seated_launch_checks_only_the_rows_its_harnesses_use() {
+    let t = Tmp::new();
+    let app = t.app();
+    let r = repos(&t, &["one"]);
+    let p = app.launch_project(&r[0]).unwrap().1.id;
+    let input = || crate::sessions::argv::RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "0123456789abcdef0123456789abcdef01234567".into(), max_in_flight: 1, campaign: None, provider: None };
+    let failing = |names: &[&str]| {
+        let mut rows = super::passing_check_rows();
+        for row in rows.iter_mut().filter(|row| names.contains(&row.name.as_str())) {
+            row.ok = false;
+        }
+        rows
+    };
+    let seated = |run: &str, worker: &str| {
+        app.record_run_seats(run, &json!({"seats": [{"seat": "lead", "account": "codex"}, {"slot": "w1", "role": "backend", "account": worker}],
+            "evidence_trust": "outside_guard", "campaign_slug": format!("deliver-{run}-og")})).unwrap();
+        // The lead's folder is taken by a file, so a launch that passes the checks fails right after, before any harness runs.
+        fs::create_dir_all(t.0.join("data/runs").join(run)).unwrap();
+        fs::write(t.0.join("data/runs").join(run).join("lead"), "not a folder").unwrap();
+    };
+    seated("20261112-0950", "codex");
+    *lock(&app.test_check_rows) = Some(failing(&["claude", "vajra doctor", "hooks registered", "workflow", "jq", "python3", "openssl"]));
+    let e = app.start_lead_run(&p, input(), r[0].to_str().unwrap(), "20261112-0950").unwrap_err();
+    assert_eq!(code(&e), "lead_failed", "past the checks to the launch itself: {e}");
+    seated("20261112-0951", "codex");
+    *lock(&app.test_check_rows) = Some(failing(&["git"]));
+    let e = app.start_lead_run(&p, input(), r[0].to_str().unwrap(), "20261112-0951").unwrap_err();
+    assert_eq!((code(&e), e["check"].as_str()), ("start_checks_failed", Some("git")), "{e}");
+    seated("20261112-0952", "claude");
+    *lock(&app.test_check_rows) = Some(failing(&["claude"]));
+    let e = app.start_lead_run(&p, input(), r[0].to_str().unwrap(), "20261112-0952").unwrap_err();
+    assert_eq!((code(&e), e["check"].as_str()), ("start_checks_failed", Some("claude")), "a Claude Code seat needs the claude row: {e}");
+    assert!(!t.0.join("data/runs/20261112-0951/core.json").exists() && !t.0.join("data/runs/20261112-0952/core.json").exists(), "a refused start records nothing");
+}
+
+/// bhishma on #337, L1: a resume launches a harness too, so it is refused by a failing Start check like a start is.
+#[test]
+fn resume_run_is_refused_while_a_start_check_fails() {
+    let t = Tmp::new();
+    let app = t.app();
+    let mut rows = super::passing_check_rows();
+    rows.iter_mut().find(|r| r.name == "hooks registered").unwrap().ok = false;
+    *lock(&app.test_check_rows) = Some(rows);
+    let e = app.resume_run(PSID, "deliver-x", &t.0.join("repo").to_string_lossy(), None).unwrap_err();
+    assert_eq!((code(&e), e["check"].as_str()), ("start_checks_failed", Some("hooks registered")), "{e}");
+    assert!(lock(&app.control).nonce(PSID).is_none(), "no control session was started or rotated");
+    assert!(!app.sup.is_running(&format!("run-{PSID}")).unwrap_or(false), "nothing spawned");
 }
 
 /// bhishma-332 L1: an advisory check that does not pass (the OS sandbox off) never stops a start the checks allow.

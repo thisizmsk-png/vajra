@@ -191,7 +191,6 @@ fn a_proposal_start_is_refused_while_a_start_check_fails() {
     let r = app.start_proposal_with(&id, &sha, |_, _| Ok(json!({"run_id": "20261108-1205"}))).unwrap();
     assert_eq!(r["state"], "started", "{r}");
 }
-
 #[test]
 fn dismiss_closes_a_proposal_and_runs_nothing() {
     let t = Tmp::new();

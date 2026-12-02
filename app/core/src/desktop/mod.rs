@@ -316,9 +316,10 @@ pub struct App {
     #[cfg(test)]
     proof_ledger: Option<proof::Ledger>,
     /// Tests: the engine and tool rows the Start checks read, in place of running `claude`, the doctor and PATH lookups.
-    /// Passing by default so a test start reaches its launch; `None` runs the real checks. The projects and git-settings
-    /// rows are never replaced.
-    #[cfg(test)]
+    /// Passing by default in unit tests so a test start reaches its launch; `None` runs the real checks (a bench build's
+    /// default). The projects and git-settings rows are never replaced. Absent from a release build: only `cfg(test)` and
+    /// the off-by-default `bench` feature (the profile harness) compile it.
+    #[cfg(any(test, feature = "bench"))]
     test_check_rows: Mutex<Option<Vec<preflight::Row>>>,
     /// N20 (bhishma M1 on #226): the asks this app made and the answers a person gave, per run, for the app's lifetime
     /// only. The file is display; a consume needs this too, so a record written by hand (or kept over a restart) is void.
@@ -538,6 +539,8 @@ impl App {
             proof_ledger: None,
             #[cfg(test)]
             test_check_rows: Mutex::new(Some(passing_check_rows())),
+            #[cfg(all(feature = "bench", not(test)))]
+            test_check_rows: Mutex::new(None),
             approvals: Arc::new(Mutex::new(HashMap::new())),
             provider_cache: Mutex::new(None),
             keys: crate::providers::keychain::Keys::cli(security, home),
@@ -672,32 +675,29 @@ impl App {
 
     // ---------------------------------------------------------------- start
 
-    /// bhishma-332 L1: the Start checks, enforced in the core. The same answer `preflight` gives the window: a start is
-    /// refused unless it says `start_enabled`, naming the first required check that failed and its fix. The window's
-    /// disabled button is only a hint; the Director-General never starts runs either way.
-    pub(super) fn start_gate(&self) -> Result<(), Value> {
-        let pf = self.preflight()?;
-        if pf["start_enabled"] == true {
-            return Ok(());
-        }
-        let rows = pf["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let Some(row) = rows.iter().find(|r| r["ok"] != true && r["advisory"] != true) else {
-            return Err(fail("start_checks_failed", "the Start checks did not pass; check again in Settings"));
-        };
-        let name = row["name"].as_str().unwrap_or("a check");
-        let mut e = fail("start_checks_failed", format!("{name}: {}", row["detail"].as_str().unwrap_or("did not pass")));
-        e["check"] = json!(name);
-        e["fix"] = row["fix"].clone();
-        Err(e)
+    /// bhishma-332 L1: the Start checks, enforced in the core, read from the same rows `preflight` gives the window and
+    /// only those the launch `kind` uses. A launch is refused naming the first required check that failed and its fix.
+    /// The window's disabled button is only a hint; the Director-General never starts or resumes runs either way. Called
+    /// under the launching lock by both launch paths (`launch_kind`, `start_lead_run`), so the check and the spawn are
+    /// one step (bhishma on #337, L2).
+    pub(super) fn start_gate(&self, kind: GateKind<'_>) -> Result<(), Value> {
+        gate_verdict(&self.preflight()?, kind)
     }
 
     /// The engine and tool rows of the Start checks (`preflight::run_with`).
     fn check_rows(&self, allow: &Allowlist, install: &str) -> Vec<preflight::Row> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "bench"))]
         if let Some(rows) = lock(&self.test_check_rows).clone() {
             return rows;
         }
         preflight::run_with(allow, &self.bridge, &preflight::path_dirs(), install)
+    }
+
+    /// Bench only (the `bench` feature, never in a release build): the profile harness runs a stand-in agent in a temp
+    /// home with no engine, so its Start checks read all-passing engine and tool rows. The projects and git rows stay real.
+    #[cfg(feature = "bench")]
+    pub fn bench_pass_start_checks(&self) {
+        *lock(&self.test_check_rows) = Some(passing_check_rows());
     }
 
     pub fn preflight(&self) -> Res {
@@ -1178,6 +1178,9 @@ impl App {
         self.workers.refuse()?;
         let _one = lock(&self.launching);
         let _quiet = self.engine_quiet()?;
+        // bhishma-332 L1 and bhishma on #337 (L1, L2): the Start checks, under the launching lock so the check and the
+        // spawn are one step. Every launch of this engine passes here: a start, a resume and the approval-only resume.
+        self.start_gate(GateKind::Classic)?;
         // A session whose process is already running is never launched again: `start_session` would replace its live control
         // session and `resume_session` would rotate its nonce before the spawn is refused, leaving the original run without
         // its control session. Checked under the launching lock, before anything is read or changed (#80 review).
@@ -1650,9 +1653,6 @@ impl App {
     }
 
     pub fn start_run(&self, input: RunInput, cwd: &str) -> Res {
-        // A refused projects folder says so first (#106 review); then the Start checks, before anything is picked or written.
-        self.projects_usable()?;
-        self.start_gate()?;
         self.start_run_as(input, cwd, None)
     }
 
@@ -3398,6 +3398,46 @@ mod state_tests;
 /// The preflight rows whose fix is the engine's Terminal line (`preflight::run_with`'s `install`).
 const ENGINE_ROWS: [&str; 3] = ["vajra doctor", "hooks registered", "workflow"];
 
+/// Which launch the Start checks are read for (bhishma on #337 L1, Claude review on #337).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum GateKind<'a> {
+    /// The classic engine (`launch_kind`: a start, a resume, an approval's resume): every required row.
+    Classic,
+    /// A seated run on its seats' own harnesses (`start_lead_run`): the projects folder, the git settings and git, plus
+    /// the rows of the harnesses its seats run; never the classic engine's own rows (doctor, hooks, workflow, its tools).
+    Seated(&'a [Engine]),
+}
+
+/// The rows every seated run needs, whatever its harnesses.
+const SEATED_ROWS: [&str; 3] = ["Projects folder", "Git settings for agents", "git"];
+/// The rows a seated run needs when one of its seats runs Claude Code.
+const CLAUDE_SEAT_ROWS: [&str; 2] = ["claude", "OS sandbox"];
+
+/// The gate's answer on a `preflight` result for a launch of `kind`: `Ok` or `start_checks_failed`, naming the first
+/// failing required row of that kind, its detail and its fix. Advisory rows never block.
+fn gate_verdict(pf: &Value, kind: GateKind<'_>) -> Result<(), Value> {
+    let rows = pf["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let needed = |r: &&Value| match kind {
+        GateKind::Classic => true,
+        GateKind::Seated(harnesses) => {
+            let n = r["name"].as_str().unwrap_or("");
+            SEATED_ROWS.contains(&n) || (harnesses.contains(&Engine::Claude) && CLAUDE_SEAT_ROWS.contains(&n))
+        }
+    };
+    if let Some(row) = rows.iter().filter(needed).find(|r| r["ok"] != true && r["advisory"] != true) {
+        let name = row["name"].as_str().unwrap_or("a check");
+        let mut e = fail("start_checks_failed", format!("{name}: {}", row["detail"].as_str().unwrap_or("did not pass")));
+        e["check"] = json!(name);
+        e["fix"] = row["fix"].clone();
+        return Err(e);
+    }
+    // Fail closed: a classic answer that is not enabled with no failing row named is still refused.
+    if matches!(kind, GateKind::Classic) && pf["start_enabled"] != true {
+        return Err(fail("start_checks_failed", "the Start checks did not pass; check again in Settings"));
+    }
+    Ok(())
+}
+
 fn preflight_json(rows: &[preflight::Row], projects_row: Option<Value>) -> Value {
     let mut ok = preflight::start_enabled(rows);
     let mut out: Vec<Value> = rows.iter().map(|r| json!({"name": r.name, "ok": r.ok, "detail": r.detail, "fix": r.fix, "advisory": r.advisory, "checked": r.checked})).collect();
@@ -3408,8 +3448,8 @@ fn preflight_json(rows: &[preflight::Row], projects_row: Option<Value>) -> Value
     json!({"rows": out, "start_enabled": ok})
 }
 
-/// Tests: engine and tool rows that all pass (`App::test_check_rows`' default).
-#[cfg(test)]
+/// Tests and the bench: engine and tool rows that all pass (`App::test_check_rows`' default in unit tests).
+#[cfg(any(test, feature = "bench"))]
 pub(crate) fn passing_check_rows() -> Vec<preflight::Row> {
     ["claude", "vajra doctor", "hooks registered", "git", "python3", "jq", "openssl", "workflow"]
         .into_iter()

@@ -22,7 +22,7 @@ app and helper count per sample; a sample with extra helpers or load above 6 is 
 
 ## Run it
 ```
-cd app/core && cargo build --release --example profile_run
+cd app/core && cargo build --release --example profile_run --features bench
 export FG12_FIXTURE=$PWD/tests/fixtures/transcripts/session/subagents
 python3 ../bench/profile/fg12_profile.py core target/release/examples/profile_run run4 out.json 60
 # the shipping app (build it as perf.yml does: tauri build --bundles app)
