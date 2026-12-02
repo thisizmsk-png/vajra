@@ -419,9 +419,11 @@ fn sessions_gateway_launch_env_is_allowlist_plus_codex_home_and_stdin_is_null() 
     crate::adapter::codex_gate::require_denied(gw_home, gw_data);
     // A ticket temp apart from the worktree, as in a real launch (one folder twice is a duplicate TOML key, refused).
     let ticket_tmp = dir.join("ticket-tmp");
+    // A name the app made, as each launch has: the gate accepts no other (bhishma #303 L5).
+    let profile = crate::adapter::profiles::codex_profile_name().unwrap();
     let wl = WorkerLaunch {
         kind: RoleKind::Worker, prompt: "do it", model: Some("deepseek/deepseek-v4-flash"), effort: Some("low"), network: false,
-        ticket_tmp: &ticket_tmp, worktree: &dir, deny: &deny, profile: "vajra-0123456789abcdef",
+        ticket_tmp: &ticket_tmp, worktree: &dir, deny: &deny, profile: &profile,
     };
     let mut argv = codex_worker_argv(&wl).unwrap();
     assert_eq!(argv[4], "codex");

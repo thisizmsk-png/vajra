@@ -17,4 +17,9 @@ disallowed-methods = [
     { path = "libc::execvp", reason = "start processes through crate::spawnlock (the Codex gate)" },
     { path = "libc::posix_spawn", reason = "start processes through crate::spawnlock (the Codex gate)" },
     { path = "libc::posix_spawnp", reason = "start processes through crate::spawnlock (the Codex gate)" },
+    { path = "libc::execl", reason = "start processes through crate::spawnlock (the Codex gate)" },
+    { path = "libc::execle", reason = "start processes through crate::spawnlock (the Codex gate)" },
+    { path = "libc::execlp", reason = "start processes through crate::spawnlock (the Codex gate)" },
+    { path = "libc::system", reason = "start processes through crate::spawnlock (the Codex gate)" },
+    { path = "libc::popen", reason = "start processes through crate::spawnlock (the Codex gate)" },
 ]
