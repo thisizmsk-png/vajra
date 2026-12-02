@@ -6667,6 +6667,83 @@ fn a_codex_lead_whose_profile_shows_runs_on() {
     app.sup.kill(&stream).unwrap();
 }
 
+/// #300: the Director-General reads a Codex Run lead. Before the read-back finds the Lead's own session file the thread
+/// is not available; once it is in force, that file (and only that one: a sibling-shaped file of the user's own beside
+/// it is never read) is tailed into the run's rl- stream, redacted and scrubbed, and inspect_run_lead returns its lines.
+#[test]
+fn a_codex_run_leads_own_session_file_is_its_thread_once_read_back() {
+    let t = Tmp::outside_temp();
+    let (app, stream, c) = codex_lead(&t);
+    let sid = stream.strip_prefix("run-").unwrap().to_string();
+    let (run_id, campaign) = {
+        let runs = lock(&app.runs);
+        let r = runs.get(&stream).unwrap();
+        (r.run_id.clone(), r.campaign.clone())
+    };
+    app.refresh_workers();
+    let i = lock(&app.control).inspect_run_lead(Actor::Lead, &run_id, 50).unwrap();
+    assert_eq!(i["thread"], "unavailable", "not read back yet: {i}");
+    // The user's own session in another folder, created at the same time: never the Run lead's thread.
+    let day = t.home().join(".codex/sessions/2026/11/13");
+    fs::create_dir_all(&day).unwrap();
+    fs::write(day.join("rollout-2026-11-13T16-38-00-mine.jsonl"), "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/elsewhere\"}}\n{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"USER-OWN-SESSION\"}]}}\n").unwrap();
+    lead_rollout(&t, &c, "ours", r#"{"type":"workspace-write","network_access":false,"exclude_tmpdir_env_var":true,"exclude_slash_tmp":true}"#, &lead_entries(&c));
+    let own = day.join("rollout-2026-11-13T16-38-01-ours.jsonl");
+    let mut f = fs::OpenOptions::new().append(true).open(&own).unwrap();
+    let nonce = lock(&app.control).nonce(&sid).unwrap().to_string();
+    for rec in [
+        r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"CODEX-LEAD-MARKER planning the run"}]}}"#.to_string(),
+        r#"{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"git\",\"status\"]}","call_id":"c1"}}"#.to_string(),
+        format!(r#"{{"type":"response_item","payload":{{"type":"function_call_output","call_id":"c1","output":"{{\"output\":\"nonce {nonce} token=ghp_FAKE0123456789abcdef\"}}"}}}}"#),
+    ] {
+        std::io::Write::write_all(&mut f, format!("{rec}\n").as_bytes()).unwrap();
+    }
+    drop(f);
+    app.check_codex_leads();
+    app.refresh_workers();
+    let i = lock(&app.control).inspect_run_lead(Actor::Lead, &run_id, 50).unwrap();
+    let text = i.to_string();
+    assert!(i.get("thread").is_none(), "{i}");
+    assert!(text.contains("CODEX-LEAD-MARKER") && text.contains("shell: git status"), "{text}");
+    assert!(!text.contains(&nonce) && !text.contains("ghp_FAKE0123456789abcdef") && !text.contains("USER-OWN-SESSION"), "{text}");
+    let rl = app.bus.tail(&format!("rl-{sid}"), 0, MAX_PAGE);
+    assert!(rl.lines.iter().any(|l| l.text.contains("CODEX-LEAD-MARKER")));
+    assert!(rl.lines.iter().all(|l| !l.text.contains(&nonce) && !l.text.contains("USER-OWN-SESSION")), "{:?}", rl.lines);
+    assert_eq!(app.crew(&campaign, &run_id).unwrap()["lead_stream"], format!("rl-{sid}"));
+    app.sup.kill(&stream).unwrap();
+}
+
+/// #300: the Codex Run lead's file is opened only by the held no-follow walk: a link in its place, or a hard link to
+/// another file, is refused, and a name that is not a plain session-file name never opens.
+#[test]
+fn a_codex_run_lead_file_swapped_for_a_link_is_refused() {
+    use crate::providers::effective::{RolloutRef, open_rollout};
+    let t = Tmp::new();
+    let home = t.0.join("codex");
+    let day = home.join("sessions/2026/11/13");
+    fs::create_dir_all(&day).unwrap();
+    let secret = t.0.join("secret.txt");
+    fs::write(&secret, "SECRET").unwrap();
+    let at = |n: &str| RolloutRef { day: ["2026".into(), "11".into(), "13".into()], name: n.into() };
+    fs::write(day.join("rollout-a.jsonl"), "{}\n").unwrap();
+    assert!(open_rollout(&home, &at("rollout-a.jsonl")).is_ok(), "a plain file opens");
+    std::os::unix::fs::symlink(&secret, day.join("rollout-b.jsonl")).unwrap();
+    assert!(open_rollout(&home, &at("rollout-b.jsonl")).is_err(), "a symlink is refused");
+    fs::hard_link(&secret, day.join("rollout-c.jsonl")).unwrap();
+    assert!(open_rollout(&home, &at("rollout-c.jsonl")).is_err(), "a hard link is refused");
+    assert!(open_rollout(&home, &RolloutRef { day: ["2026".into(), "..".into(), "13".into()], name: "rollout-a.jsonl".into() }).is_err());
+    // bhishma on #346, L2: a real folder whose name is not a date is refused too.
+    fs::create_dir_all(home.join("sessions/2026/ab/13")).unwrap();
+    fs::write(home.join("sessions/2026/ab/13/rollout-a.jsonl"), "{}\n").unwrap();
+    assert!(open_rollout(&home, &RolloutRef { day: ["2026".into(), "ab".into(), "13".into()], name: "rollout-a.jsonl".into() }).is_err());
+    assert!(open_rollout(&home, &RolloutRef { day: ["2026".into(), "11".into(), "3".into()], name: "rollout-a.jsonl".into() }).is_err());
+    assert!(open_rollout(&home, &at("secret.txt")).is_err());
+    // A linked date folder is refused too.
+    fs::remove_dir_all(home.join("sessions/2026/11")).unwrap();
+    std::os::unix::fs::symlink(t.0.join("elsewhere"), home.join("sessions/2026/11")).unwrap();
+    assert!(open_rollout(&home, &at("rollout-a.jsonl")).is_err());
+}
+
 /// bhishma #174 L2: the read-back is what proves the deny. A first turn that shows the profile otherwise in force, but
 /// with no deny entry at all for the Vajra state folder (the one holding the signing key), ends the Lead. (A `read`
 /// entry for it is `a_codex_lead_with_a_readable_vajra_dir_is_ended`.)

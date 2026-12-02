@@ -1381,6 +1381,22 @@ pub fn codex_lead_verdict(rollouts: &[String], want: &CodexWant, marker: &Path) 
 /// runs many runs at once). `siblings` are their markers. A file whose first turn lists a sibling's marker is that
 /// Lead's own, with its Vajra profile in force (a sandbox flag drops every entry, the marker with it), and is judged by
 /// that Lead's own read-back: it is skipped here, never taken for an unmarked session. Every other rule is unchanged.
+/// Which of `rollouts` is this Lead's own session file (#300, the Director-General reads a Codex Run lead): the newest
+/// whose first `turn_context` denies `marker`, the path only this launch's profile names. Called only once the verdict
+/// is `Applied`, so that file's profile was checked in force. `None` when no file names the marker.
+pub fn codex_lead_own_file(rollouts: &[String], marker: &Path) -> Option<usize> {
+    rollouts.iter().position(|text| {
+        text.lines()
+            .take(10_000)
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|r| r["type"] == "turn_context")
+            .and_then(|tc| tc.pointer("/payload/file_system_sandbox_policy/entries").and_then(Value::as_array).cloned())
+            .is_some_and(|es| {
+                es.iter().any(|e| matches!(e["access"].as_str(), Some("none" | "deny")) && e.pointer("/path/path").and_then(Value::as_str).is_some_and(|s| Path::new(s) == marker))
+            })
+    })
+}
+
 pub fn codex_lead_verdict_among(rollouts: &[String], want: &CodexWant, marker: &Path, siblings: &[PathBuf]) -> LeadVerdict {
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let cwd = canon(&want.cwd);
