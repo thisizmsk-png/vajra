@@ -25,9 +25,11 @@ export function RunTokens({ entries }: { entries: readonly RunLogEntry[] }) {
   const logged = runTotal(entries);
   const total = logged ?? rows;
   const differs = logged !== null && totalOf(logged) !== totalOf(rows);
+  const missing = entries.filter((e) => e.kind === "worker_unreported" && e.body && typeof e.body === "object").map((e) => str((e.body as Record<string, unknown>).task));
   return (
     <Section title={T.title}>
       <Text variant="body-sm">{T.runTotal(tokensText(totalOf(total)), uses.length)}</Text>
+      {missing.length > 0 && <Text variant="body-sm">{T.unreported(missing.join(", "))}</Text>}
       {differs && <div role="alert"><Text variant="body-sm">{T.mismatch}</Text></div>}
       <Table
         caption={T.table}
@@ -98,6 +100,7 @@ export function what(e: RunLogEntry): string {
       return W.receipt(scope === "run" ? L.wholeRun : scope.replace(/^task:/, ""), str(b.model), tokens, `$${(num(b.usd_micros) / 1e6).toFixed(2)}`);
     }
     case "worker_receipt": return W.worker_receipt(str(b.task), tokensText(totalOf(parseTokens(b.tokens) ?? NONE)));
+    case "worker_unreported": return W.worker_unreported(str(b.task));
     case "run_receipt": return W.run_receipt(num(b.workers), tokensText(totalOf(parseTokens(b.tokens) ?? NONE)));
     case "anchored": return W.anchored(num(b.seq));
     case "recovered": return W.recovered(num(b.dropped_bytes), num(b.at_seq));

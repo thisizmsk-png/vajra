@@ -4006,6 +4006,37 @@ fn a_core_run_whose_lead_fails_to_launch_is_recorded_ended_not_left_for_the_cras
     assert_eq!(app.active_run_count(), 0, "nothing was left counted in the caps");
 }
 
+/// #301 R4: a launch that fails after the log holds RunStarted, on a path where no lead ever started (an env, path or
+/// watch-thread failure, or a quit racing the launch), ends the run in its log too: a lead_lost status naming the
+/// failed launch's code, and an anchor this app sent that covers it. No RunStarted is left with nothing signed after it.
+#[test]
+fn a_launch_that_fails_after_the_log_is_attached_ends_and_anchors_the_log() {
+    let t = Tmp::new();
+    let app = t.app();
+    let r = repos(&t, &["one"]);
+    let p = app.launch_project(&r[0]).unwrap().1.id;
+    let run = "20261112-0941";
+    let seats = json!({"seats": [{"seat": "lead", "account": "codex"}, {"slot": "w1", "role": "backend", "account": "codex"}],
+        "evidence_trust": "outside_guard", "campaign_slug": format!("deliver-{run}-og")});
+    app.record_run_seats(run, &seats).unwrap();
+    let input = crate::sessions::argv::RunInput {
+        ask: "a test ask long enough".into(), max_rounds: 1, base: "0123456789abcdef0123456789abcdef01234567".into(), max_in_flight: 1, campaign: None, provider: None,
+    };
+    super::lead_start::FAIL_LAUNCH_AFTER_LOG.with(|f| f.set(true));
+    let e = app.start_lead_run(&p, input, r[0].to_str().unwrap(), run).unwrap_err();
+    assert_eq!(code(&e), "io", "{e}");
+    let log = app.run_log_since(run, 0, 10);
+    let entries = log["entries"].as_array().unwrap();
+    assert_eq!(entries[0]["kind"], "run_started", "{log}");
+    let status = entries.iter().find(|e| e["kind"] == "status_set").unwrap_or_else(|| panic!("no status in the log: {log}"));
+    assert_eq!((status["body"]["status"].as_str(), status["body"]["reason"].as_str()), (Some("lead_lost"), Some("the launch failed: io")), "{log}");
+    let sent = lock(&app.log_anchors).get(run).and_then(|a| a.iter().map(|a| a.seq).max()).unwrap_or(0);
+    assert!(sent >= status["seq"].as_u64().unwrap(), "an anchor covers the end (sent to seq {sent}): {log}");
+    let runs = t.0.join("data/runs");
+    let ended: Value = serde_json::from_slice(&fs::read(runs.join(run).join("ended.json")).expect("the failed start is closed")).unwrap();
+    assert_eq!(ended["status"], "lead_lost");
+}
+
 /// 6i: Start builds the run's gate with its delivery phase from `seats.json`'s evidence trust and campaign. A seats
 /// file without them can't be delivered, so the run never starts: refused before any lead launches, and recorded
 /// ended rather than left for the crash reconcile.

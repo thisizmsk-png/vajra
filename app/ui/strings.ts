@@ -62,6 +62,8 @@ export const S = {
     // The provider's own figures, read from each worker's CLI. Said once, so a "Not reported" is understood.
     source: "Figures are what each worker's CLI reported. A category a provider doesn't report shows as Not reported, not 0. They are part of the run's hash-chained log.",
     mismatch: "The rows below don't add up to the total the run logged. The log may be damaged; check the chain.",
+    // PR 301 review R5: a worker still running when the run ended stored no figures; the total leaves it out.
+    unreported: (tasks: string) => `Not counted: ${tasks}, still running when the run ended.`,
     table: "Tokens used by each worker",
     worker: "Worker", input: "Input", output: "Output", cacheRead: "Cache read", cacheWrite: "Cache write", total: "Total",
     paneLabel: "Tokens",
@@ -1233,6 +1235,7 @@ export const S = {
         lead_turn: (turns: number, tokens: number) => `Run lead turn ${turns}, ${tokens.toLocaleString("en-US")} tokens`,
         receipt: (scope: string, model: string, tokens: number, usd: string) => `Receipt for ${scope}: ${model}, ${tokens.toLocaleString("en-US")} tokens, ${usd} at API prices`,
         worker_receipt: (task: string, tokens: string) => `${task} used ${tokens}`,
+        worker_unreported: (task: string) => `${task} was still running at the end; its tokens are not in the run's total`,
         run_receipt: (workers: number, tokens: string) => `The run used ${tokens} across ${workers === 1 ? "1 worker" : `${workers} workers`}`,
         anchored: (seq: number) => `Sent to the signed record up to entry ${seq}`,
         recovered: (bytes: number, seq: number) => `After a crash, cut ${bytes} bytes of a half-written line after entry ${seq}`,
