@@ -118,6 +118,8 @@ impl App {
                 return Err(fail("harness_missing", "this project's default is not Claude Code, so a run without worker picks cannot start; ask for one with worker picks"));
             }
         }
+        // bhishma-332 L1: the Start checks, in the core, before anything is written; the proposal stays open.
+        self.start_gate()?;
         // Seats: overrides applied, every seat checked again, and `seats.json` written, all before the `requested` line.
         let prepared = if p.seats.is_some() { Some(self.prepare_seats(&p, &opts)?) } else { None };
         // Written before anything starts: a crash after this line leaves the proposal decided, never started twice.

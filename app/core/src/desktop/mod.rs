@@ -109,6 +109,47 @@ struct LeadCheck {
     after_applied: Option<u8>,
 }
 
+/// bhishma-326 L4: a Codex Lead's marker published before its spawn, not yet tied to a live stream. Dropped while still
+/// armed (a failed launch, an early return or a panic), it takes the marker back out of `lead_markers`: the prune only
+/// drops markers whose stream has ended, so an unbound one would otherwise excuse files for good.
+struct PendingMarker<'a> {
+    markers: &'a Mutex<HashMap<PathBuf, Option<String>>>,
+    marker: std::cell::RefCell<Option<PathBuf>>,
+}
+
+impl<'a> PendingMarker<'a> {
+    fn new(markers: &'a Mutex<HashMap<PathBuf, Option<String>>>) -> Self {
+        Self { markers, marker: std::cell::RefCell::new(None) }
+    }
+
+    /// Publish `marker` as pending; it stays only if `bind` is called.
+    fn publish(&self, marker: PathBuf) {
+        lock(self.markers).insert(marker.clone(), None);
+        *self.marker.borrow_mut() = Some(marker);
+    }
+
+    /// The Lead runs on `stream`: the marker is kept, tied to it, and pruned once that stream ends.
+    fn bind(&self, stream: &str) {
+        if let Some(m) = self.marker.borrow_mut().take() {
+            lock(self.markers).insert(m, Some(stream.to_string()));
+        }
+    }
+}
+
+impl Drop for PendingMarker<'_> {
+    fn drop(&mut self) {
+        if let Some(m) = self.marker.get_mut().take() {
+            lock(self.markers).remove(&m);
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: the next Codex Lead launch on this thread panics right after publishing its marker.
+    pub(crate) static PANIC_AFTER_MARKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// How long a plain Codex Lead may run before its first turn is read back. It may wait on the user first (Codex asks
 /// whether to trust a new folder), so this is generous; past it, a Lead whose session file never showed is ended.
 /// Test seam run mid read-back pass (see `App::lead_scan_hook`).
@@ -274,6 +315,11 @@ pub struct App {
     /// Tests only: the write-ledger answer for the proof label, until 6h's ledger is wired (`proof_app::ledger_of`).
     #[cfg(test)]
     proof_ledger: Option<proof::Ledger>,
+    /// Tests: the engine and tool rows the Start checks read, in place of running `claude`, the doctor and PATH lookups.
+    /// Passing by default so a test start reaches its launch; `None` runs the real checks. The projects and git-settings
+    /// rows are never replaced.
+    #[cfg(test)]
+    test_check_rows: Mutex<Option<Vec<preflight::Row>>>,
     /// N20 (bhishma M1 on #226): the asks this app made and the answers a person gave, per run, for the app's lifetime
     /// only. The file is display; a consume needs this too, so a record written by hand (or kept over a restart) is void.
     /// Shared with the evidence ticket's `ApprovalDesk` (6i), never copied.
@@ -490,6 +536,8 @@ impl App {
             provider_dirs: None,
             #[cfg(test)]
             proof_ledger: None,
+            #[cfg(test)]
+            test_check_rows: Mutex::new(Some(passing_check_rows())),
             approvals: Arc::new(Mutex::new(HashMap::new())),
             provider_cache: Mutex::new(None),
             keys: crate::providers::keychain::Keys::cli(security, home),
@@ -624,11 +672,39 @@ impl App {
 
     // ---------------------------------------------------------------- start
 
+    /// bhishma-332 L1: the Start checks, enforced in the core. The same answer `preflight` gives the window: a start is
+    /// refused unless it says `start_enabled`, naming the first required check that failed and its fix. The window's
+    /// disabled button is only a hint; the Director-General never starts runs either way.
+    pub(super) fn start_gate(&self) -> Result<(), Value> {
+        let pf = self.preflight()?;
+        if pf["start_enabled"] == true {
+            return Ok(());
+        }
+        let rows = pf["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let Some(row) = rows.iter().find(|r| r["ok"] != true && r["advisory"] != true) else {
+            return Err(fail("start_checks_failed", "the Start checks did not pass; check again in Settings"));
+        };
+        let name = row["name"].as_str().unwrap_or("a check");
+        let mut e = fail("start_checks_failed", format!("{name}: {}", row["detail"].as_str().unwrap_or("did not pass")));
+        e["check"] = json!(name);
+        e["fix"] = row["fix"].clone();
+        Err(e)
+    }
+
+    /// The engine and tool rows of the Start checks (`preflight::run_with`).
+    fn check_rows(&self, allow: &Allowlist, install: &str) -> Vec<preflight::Row> {
+        #[cfg(test)]
+        if let Some(rows) = lock(&self.test_check_rows).clone() {
+            return rows;
+        }
+        preflight::run_with(allow, &self.bridge, &preflight::path_dirs(), install)
+    }
+
     pub fn preflight(&self) -> Res {
         use crate::providers::install::engine::manual::Source;
         let allow = self.allow()?;
         let line = self.engine_line();
-        let rows = preflight::run_with(&allow, &self.bridge, &preflight::path_dirs(), &line.command);
+        let rows = self.check_rows(&allow, &line.command);
         let mut out = preflight_json(&rows, self.projects_row());
         // With no line to paste (walkthrough F2), a failed engine row says what to do instead, in plain words the
         // screen picks by this code; an empty fix alone would leave the user stuck (review on #302).
@@ -1574,6 +1650,9 @@ impl App {
     }
 
     pub fn start_run(&self, input: RunInput, cwd: &str) -> Res {
+        // A refused projects folder says so first (#106 review); then the Start checks, before anything is picked or written.
+        self.projects_usable()?;
+        self.start_gate()?;
         self.start_run_as(input, cwd, None)
     }
 
@@ -1599,6 +1678,7 @@ impl App {
         let workers = input.max_in_flight;
         let engine = self.chosen_engine(input.provider.as_deref())?;
         let check: std::cell::RefCell<Option<LeadCheck>> = std::cell::RefCell::new(None);
+        let pending = PendingMarker::new(&self.lead_markers);
         let r = self.launch_engine(engine, &session_id, &run_id, &campaign, &cwd, |n| {
             if engine == Engine::Claude {
                 argv::build_run_argv_at(&input, n, now, &session_id).map_err(invalid_input)
@@ -1620,23 +1700,23 @@ impl App {
                 let want = profiles::CodexWant { cwd: project, ticket_tmp: tmp, network: false, deny };
                 // Published before the spawn (PR 326 review): a sibling's read-back that sees this Lead's file sees
                 // its marker too.
-                lock(&self.lead_markers).insert(marker.clone(), None);
+                pending.publish(marker.clone());
+                #[cfg(test)]
+                if PANIC_AFTER_MARKER.with(|p| p.replace(false)) {
+                    panic!("test: a panic between publishing the marker and binding it");
+                }
                 *check.borrow_mut() = Some(LeadCheck { want, marker, codex_home: self.home.join(".codex"), since: std::time::SystemTime::now(), after_applied: None });
                 Ok(a)
             }
         }, false, workers);
         let c = check.into_inner();
         let stream = r.as_ref().ok().and_then(|r| r["stream"].as_str().map(str::to_string));
-        if let Some(c) = c {
-            match stream {
-                Some(stream) => {
-                    lock(&self.lead_markers).insert(c.marker.clone(), Some(stream.clone()));
-                    lock(&self.lead_checks).insert(stream, c);
-                }
-                // The launch failed: no Lead runs under this marker.
-                None => { lock(&self.lead_markers).remove(&c.marker); }
-            }
+        // A failed launch leaves `pending` armed: its drop takes the marker out, since no Lead runs under it.
+        if let (Some(c), Some(stream)) = (c, stream) {
+            pending.bind(&stream);
+            lock(&self.lead_checks).insert(stream, c);
         }
+        drop(pending);
         let r = r?;
         self.note("run_started", &[]);
         Ok(r)
@@ -3326,6 +3406,15 @@ fn preflight_json(rows: &[preflight::Row], projects_row: Option<Value>) -> Value
         ok = false;
     }
     json!({"rows": out, "start_enabled": ok})
+}
+
+/// Tests: engine and tool rows that all pass (`App::test_check_rows`' default).
+#[cfg(test)]
+pub(crate) fn passing_check_rows() -> Vec<preflight::Row> {
+    ["claude", "vajra doctor", "hooks registered", "git", "python3", "jq", "openssl", "workflow"]
+        .into_iter()
+        .map(|n| preflight::Row { name: n.into(), ok: true, detail: "ok".into(), fix: String::new(), advisory: false, checked: true })
+        .collect()
 }
 
 /// Tests: make `dir` (created if needed) a project in the store under `data`, as the window's "Add project" does.

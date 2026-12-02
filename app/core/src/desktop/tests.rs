@@ -510,6 +510,7 @@ fn missing_claude_dir_is_a_first_launch_not_an_error() {
     let t = Tmp::new();
     fs::remove_dir_all(t.home().join(".claude")).unwrap();
     let app = t.app();
+    *lock(&app.test_check_rows) = None;
     assert!(app.list_campaigns().is_ok());
     let pre = app.preflight().unwrap();
     assert_eq!(pre["start_enabled"], false, "nothing is installed, so Start stays off");
@@ -6157,6 +6158,7 @@ fn the_terminal_line_installs_from_the_bundled_engine_on_a_clean_mac() {
     let t = Tmp::new();
     let _ = fs::remove_dir_all(t.home().join(".claude/skills/vajra"));
     let app = t.app();
+    *lock(&app.test_check_rows) = None;
     let res = Path::new(env!("CARGO_MANIFEST_DIR")).join("gen");
     app.set_resources(res.clone());
     let fallback = crate::providers::catalog::catalog().unwrap().engine_scripts.manual_command.clone();
@@ -6624,6 +6626,69 @@ fn a_stopped_sibling_codex_lead_never_ends_a_pending_one() {
     // No check is pending now, so the ended sibling's marker drops out and excuses nothing more.
     app.check_codex_leads();
     assert!(!lock(&app.lead_markers).contains_key(&cb.marker));
+    app.sup.kill(&a).unwrap();
+}
+
+/// bhishma-332 L1: the core re-runs the Start checks; the window's disabled button is not the only guard. Each failing
+/// required check refuses a start by name with its fix, before a run id is picked or anything is launched.
+#[test]
+fn start_run_is_refused_by_each_failing_start_check() {
+    let t = Tmp::new();
+    let app = t.app();
+    let cwd = t.0.join("repo").to_string_lossy().into_owned();
+    let input = || RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
+    let names: Vec<String> = super::passing_check_rows().into_iter().map(|r| r.name).collect();
+    for name in &names {
+        let mut rows = super::passing_check_rows();
+        let r = rows.iter_mut().find(|r| &r.name == name).unwrap();
+        (r.ok, r.detail, r.fix) = (false, "broken".into(), format!("fix {name}"));
+        *lock(&app.test_check_rows) = Some(rows);
+        let e = app.start_run(input(), &cwd).unwrap_err();
+        assert_eq!((code(&e), e["check"].as_str(), e["fix"].as_str()), ("start_checks_failed", Some(name.as_str()), Some(format!("fix {name}").as_str())), "{e}");
+        assert_eq!(e["detail"], format!("{name}: broken"), "{e}");
+    }
+    // The real checks: this temp home has no engine, so they fail too.
+    *lock(&app.test_check_rows) = None;
+    assert_eq!(code(&app.start_run(input(), &cwd).unwrap_err()), "start_checks_failed");
+    assert!(lock(&app.runs).is_empty() && lock(&app.issued).is_empty(), "nothing was picked or started");
+    // Agents off (the git settings row): refused by the checks, by name.
+    let t2 = Tmp::new();
+    break_baseline(&t2.0.join("data"));
+    let off = t2.app();
+    let e = off.start_run(input(), &t2.0.join("repo").to_string_lossy()).unwrap_err();
+    assert_eq!((code(&e), e["check"].as_str()), ("start_checks_failed", Some("Git settings for agents")), "{e}");
+}
+
+/// bhishma-332 L1: an advisory check that does not pass (the OS sandbox off) never stops a start the checks allow.
+#[test]
+fn a_start_passes_the_core_checks_with_only_an_advisory_row_failing() {
+    let t = Tmp::outside_temp();
+    let (app, a, _) = codex_lead(&t);
+    let mut rows = super::passing_check_rows();
+    rows.push(crate::vajra::preflight::Row { name: "OS sandbox".into(), ok: false, detail: "Off".into(), fix: "/sandbox".into(), advisory: true, checked: true });
+    *lock(&app.test_check_rows) = Some(rows);
+    let input = RunInput { ask: "a second test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some("codex".into()) };
+    let r = app.start_run(input, &t.0.join("repo").to_string_lossy()).unwrap();
+    let b = r["stream"].as_str().unwrap().to_string();
+    for s in [&a, &b] {
+        app.sup.kill(s).unwrap();
+    }
+}
+
+/// bhishma-326 L4: a launch that panics after publishing its marker and before tying it to a stream leaves no marker
+/// behind; a live Lead's own marker stays.
+#[test]
+fn a_codex_lead_launch_that_panics_leaves_no_marker_behind() {
+    let t = Tmp::outside_temp();
+    let (app, a, ca) = codex_lead(&t);
+    let input = RunInput { ask: "a second test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some("codex".into()) };
+    let cwd = t.0.join("repo").to_string_lossy().into_owned();
+    super::PANIC_AFTER_MARKER.with(|p| p.set(true));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.start_run(input, &cwd)));
+    assert!(r.is_err(), "the launch panicked");
+    let markers = lock(&app.lead_markers).clone();
+    assert_eq!(markers.len(), 1, "only the live Lead's marker is left: {markers:?}");
+    assert_eq!(markers.get(&ca.marker), Some(&Some(a.clone())), "{markers:?}");
     app.sup.kill(&a).unwrap();
 }
 
