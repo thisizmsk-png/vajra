@@ -76,6 +76,21 @@ describe("an open file whose view throws", () => {
     expect(screen.getByRole("button", { name: S.files.closeTab("deep.md") })).toBeTruthy();
   });
 
+  it("a window focus leaves the failure card (and its focused button) alone; the Refresh button asks the view again", async () => {
+    render(<FilesPanel projectId="p1" layout="full" />);
+    act(() => { openFileAt("deep.md"); });
+    const show = await screen.findByRole("button", { name: S.files.showSource });
+    show.focus();
+    const before = crash.renders.length;
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    await act(async () => {});
+    expect(crash.renders.length).toBe(before);
+    expect(screen.getByRole("button", { name: S.files.showSource })).toBe(show);
+    expect(document.activeElement).toBe(show);
+    fireEvent.click(screen.getByRole("button", { name: S.files.refresh }));
+    await waitFor(() => expect(crash.renders.length).toBeGreaterThan(before));
+  });
+
   it("closing a tab and reopening the file starts from the default view, not the source", async () => {
     render(<FilesPanel projectId="p1" layout="full" />);
     act(() => { openFileAt("deep.md"); });

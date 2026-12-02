@@ -169,7 +169,11 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
   useEffect(() => { if (vanished) setFilesRoot(null); }, [vanished]);
   // The full view shows the file itself, so opening one there leaves the side panel as it was.
   useEffect(() => (layout === "full" ? registerFullView() : undefined), [layout]);
-  const [refresh, bump] = useRefresh();
+  const [refresh, bumpAny] = useRefresh();
+  // Only a deliberate Refresh or Retry asks a failed view again; the window-focus refetch updates marks and listings
+  // but must leave a failure card (and the button focused on it) alone.
+  const [asked, setAsked] = useState(0);
+  const bump = () => { setAsked((x) => x + 1); bumpAny(); };
   const { changes, failed: changesFailed } = useChanges(projectId, worktree, refresh);
   const section = useRef<HTMLElement>(null);
   const [showIgnored, setShowIgnored] = useState(false);
@@ -241,7 +245,7 @@ export function FilesPanel({ projectId, layout }: { projectId: string; layout: "
               // Each open file has its own boundary, so a view that throws never reaches the panel's or the shell's,
               // whose "Try again" would show the same tab and throw again. Its way out never repeats the crash.
               // Refresh is a way out too: it asks the view again (the file may have changed), not only a tab switch.
-              <ErrorBoundary resetKey={`${active.key}\u0000${plain === active.key}\u0000${refresh}`} fallback={
+              <ErrorBoundary resetKey={`${active.key}\u0000${plain === active.key}\u0000${asked}`} fallback={
                 <ViewFailed onSource={plain === active.key ? undefined : () => setPlain(active.key)} onClose={() => closeFailed(active.key)} />
               }>
                 <FileViewer key={active.key} projectId={projectId} worktree={active.worktree} path={active.path}
