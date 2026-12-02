@@ -4,7 +4,7 @@ use super::*;
 
 /// What inspect_run_lead says for a run whose Run lead thread the app cannot read.
 pub(super) const LEAD_THREAD_UNAVAILABLE: &str =
-    "this run's Run lead runs on Codex; the app does not read its thread, so no lines are shown";
+    "this run's Run lead runs on Codex and the app has not found its session file yet (it is found once its Vajra profile is shown in force, and is not found again after the app restarts), so no lines are shown";
 
 impl Service {
     // ------------------------------------------------------------ read actions

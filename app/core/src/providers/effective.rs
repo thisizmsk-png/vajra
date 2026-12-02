@@ -312,11 +312,46 @@ pub fn codex_rollouts_since(codex_home: &Path, since: std::time::SystemTime) -> 
 pub struct LeadRollouts {
     /// The text of the newest `MAX_LEAD_FILES` session files created since the launch, newest first.
     pub files: Vec<String>,
+    /// Where each of `files` is, in the same order (`open_rollout` opens it again).
+    pub refs: Vec<RolloutRef>,
     /// How many session files were created since the launch in all: more than `files.len()` when the cap cut some.
     pub created: usize,
     /// The sessions folder was there to look in (`codex_home/sessions`, opened with no link). When it isn't, a Lead's
     /// session file is landing somewhere the core doesn't look.
     pub sessions_seen: bool,
+}
+
+/// One session file under `<codex_home>/sessions`: its year, month and day folder names and its file name, each a
+/// single plain name as the walk listed it (never a path).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RolloutRef {
+    pub day: [String; 3],
+    pub name: String,
+}
+
+/// Open a session file `lead_rollouts` found, again, for a Run lead's thread (#300, a Codex Run lead): the same held
+/// walk from the home, each step a no-follow open relative to the one before, so a link at the home, at `sessions`, at
+/// a date folder or at the file is refused and nothing outside the Codex home can be reached. The file must be a
+/// regular file with a single link (a hard link to another file has an allowed name but that file's data).
+pub fn open_rollout(codex_home: &Path, at: &RolloutRef) -> std::io::Result<File> {
+    use std::os::unix::fs::MetadataExt;
+    let refused = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "not a plain Codex session file");
+    let plain = |n: &str| !n.is_empty() && n != "." && n != ".." && !n.contains('/');
+    if !at.day.iter().all(|d| plain(d)) || !plain(&at.name) || !(at.name.starts_with("rollout-") && at.name.ends_with(".jsonl")) {
+        return Err(refused());
+    }
+    let home = fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(codex_home)?;
+    let mut dir = sub_dir(&home, "sessions").ok_or_else(refused)?;
+    for d in &at.day {
+        dir = sub_dir(&dir, d).ok_or_else(refused)?;
+    }
+    let name = CString::new(at.name.as_str()).map_err(|_| refused())?;
+    let file = open_at(&dir, &name, libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK, 0)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(refused());
+    }
+    Ok(file)
 }
 
 /// The cap on one pass's files (`MAX_LEAD_FILES`), for the read-back's fail-closed rule.
@@ -334,14 +369,14 @@ pub fn lead_rollouts(codex_home: &Path, since: std::time::SystemTime) -> LeadRol
         n.sort();
         n.into_iter().rev().take(2).collect::<Vec<_>>()
     };
-    let mut days: Vec<(String, File)> = Vec::new();
+    let mut days: Vec<([String; 3], File)> = Vec::new();
     for y in newest(&sessions) {
         let Some(yd) = sub_dir(&sessions, &y) else { continue };
         for m in newest(&yd) {
             let Some(md) = sub_dir(&yd, &m) else { continue };
             for d in newest(&md) {
                 if let Some(dd) = sub_dir(&md, &d) {
-                    days.push((format!("{y}/{m}/{d}"), dd));
+                    days.push(([y.clone(), m.clone(), d], dd));
                 }
             }
         }
@@ -351,10 +386,11 @@ pub fn lead_rollouts(codex_home: &Path, since: std::time::SystemTime) -> LeadRol
     // pass holds at most `MAX_LEAD_FILES * MAX_READ` bytes however many files the day folders hold. A file is opened
     // just for its metadata here and kept open (at most `MAX_LEAD_FILES` at a time) for the read, so the file read is the
     // one whose metadata was judged.
-    let mut picked: Vec<(std::time::SystemTime, File)> = Vec::new();
+    let mut picked: Vec<(std::time::SystemTime, File, RolloutRef)> = Vec::new();
     let mut created = 0usize;
-    for (_, day) in days.iter().take(2) {
+    for (ymd, day) in days.iter().take(2) {
         for n in entry_names(day).into_iter().filter(|n| n.starts_with("rollout-") && n.ends_with(".jsonl")) {
+            let at = RolloutRef { day: ymd.clone(), name: n.clone() };
             let Ok(name) = CString::new(n) else { continue };
             let Ok(file) = open_at(day, &name, libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK, 0) else { continue };
             let Ok(meta) = file.metadata() else { continue };
@@ -369,23 +405,23 @@ pub fn lead_rollouts(codex_home: &Path, since: std::time::SystemTime) -> LeadRol
                 if born <= picked[i].0 {
                     continue;
                 }
-                picked[i] = (born, file);
+                picked[i] = (born, file, at);
             } else {
-                picked.push((born, file));
+                picked.push((born, file, at));
             }
         }
     }
     picked.sort_by_key(|p| std::cmp::Reverse(p.0));
-    let files = picked
+    let (files, refs) = picked
         .into_iter()
-        .filter_map(|(_, file)| {
+        .filter_map(|(_, file, at)| {
             #[cfg(test)]
             LEAD_READS.with(|c| c.set(c.get() + 1));
             let mut text = String::new();
-            file.take(MAX_READ).read_to_string(&mut text).ok().map(|_| text)
+            file.take(MAX_READ).read_to_string(&mut text).ok().map(|_| (text, at))
         })
-        .collect();
-    LeadRollouts { files, created, sessions_seen: true }
+        .unzip();
+    LeadRollouts { files, refs, created, sessions_seen: true }
 }
 
 /// A Codex session's final answer, from its own session file: `last_agent_message` of the last `task_complete` event.

@@ -1019,7 +1019,7 @@ export const S = {
     dgMessages: "Messages from the Director-General",
     /** The opening line of the Run lead's own thread: the ask the run was started with. */
     runAsk: "The run's ask",
-    noLeadThread: "This run's own thread is not available: the app did not start it, or its session is unknown.",
+    noLeadThread: "This run's own thread is not available yet. A Codex run's thread shows once its first turn is checked; a run the app did not start, or one from before a restart of the app, has none.",
     /** The plain-words summary for the Run lead, the run and the other groups. */
     summary: {
       label: "What is happening",

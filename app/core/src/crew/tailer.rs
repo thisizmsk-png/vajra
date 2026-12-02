@@ -12,6 +12,7 @@ use serde_json::Value;
 use super::record::{self, LineKind, StreamLine};
 use super::redact::Redactor;
 use crate::bus::Bus;
+use crate::providers::effective::{RolloutRef, open_rollout};
 use crate::vajra::allowlist::{Allowlist, Denied};
 
 /// Bytes read per poll; the rest waits for the next poll.
@@ -29,8 +30,7 @@ pub struct Chunk {
 }
 
 pub struct Tailer {
-    allow: Allowlist,
-    path: PathBuf,
+    source: Source,
     offset: u64,
     ino: Option<u64>,
     partial: Vec<u8>,
@@ -38,19 +38,48 @@ pub struct Tailer {
     skipping: bool,
 }
 
+/// Where a tail reads from, and how it is opened.
+enum Source {
+    /// A Claude Code transcript under `~/.claude/projects`, through the allowlist's narrow transcript open.
+    Claude { allow: Allowlist, path: PathBuf },
+    /// A Codex Run lead's own session file, by the folder names its read-back found, through the held no-follow walk
+    /// from the Codex home (`effective::open_rollout`).
+    Codex { home: PathBuf, at: RolloutRef },
+}
+
 impl Tailer {
     pub fn new(allow: Allowlist, path: PathBuf) -> Self {
-        Self { allow, path, offset: 0, ino: None, partial: Vec::new(), skipping: false }
+        Self::of(Source::Claude { allow, path })
+    }
+
+    /// Tail a Codex session file (#300: the Director-General reads a Codex Run lead).
+    pub fn codex(home: PathBuf, at: RolloutRef) -> Self {
+        Self::of(Source::Codex { home, at })
+    }
+
+    fn of(source: Source) -> Self {
+        Self { source, offset: 0, ino: None, partial: Vec::new(), skipping: false }
+    }
+
+    fn open(&self) -> io::Result<Option<File>> {
+        match &self.source {
+            // Every Claude tail is a Claude Code transcript under `~/.claude/projects`: opened the narrow way, never
+            // through a symlink and never outside that subtree (bhishma on #300, L1).
+            Source::Claude { allow, path } => match allow.open_transcript(path) {
+                Ok(f) => Ok(Some(f)),
+                Err(Denied::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(d) => Err(d.into()),
+            },
+            Source::Codex { home, at } => match open_rollout(home, at) {
+                Ok(f) => Ok(Some(f)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            },
+        }
     }
 
     pub fn poll(&mut self) -> io::Result<Chunk> {
-        // Every tail is a Claude Code transcript under `~/.claude/projects`: opened the narrow way, never through a
-        // symlink and never outside that subtree (bhishma on #300, L1).
-        let mut file = match self.allow.open_transcript(&self.path) {
-            Ok(f) => f,
-            Err(Denied::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(Chunk::default()),
-            Err(d) => return Err(d.into()),
-        };
+        let Some(mut file) = self.open()? else { return Ok(Chunk::default()) };
         let meta = file.metadata()?;
         let mut chunk = Chunk::default();
         if meta.len() < self.offset || self.ino.is_some_and(|i| i != meta.ino()) {
@@ -125,6 +154,13 @@ impl Transcript {
         Self { tailer, redactor, unrecognized: false, prompt_first_line: None, git_branch: None, cwd: None, model: None, scrub: false }
     }
 
+    fn parse(&self, v: &Value) -> Option<Vec<StreamLine>> {
+        match self.tailer.source {
+            Source::Claude { .. } => record::parse(v),
+            Source::Codex { .. } => record::parse_codex(v),
+        }
+    }
+
     /// Scrub credentials and key-shaped strings too, after the nonces (bhishma on #300, L3: a Run lead's tool results
     /// can carry an environment dump or file contents, and its lines reach the Director-General).
     pub fn scrubbing_secrets(mut self) -> Self {
@@ -152,7 +188,7 @@ impl Transcript {
                 continue;
             }
             if !self.unrecognized {
-                match serde_json::from_str::<Value>(line).ok().and_then(|v| record::parse(&v).map(|r| (v, r))) {
+                match serde_json::from_str::<Value>(line).ok().and_then(|v| self.parse(&v).map(|r| (v, r))) {
                     Some((v, lines)) => {
                         self.note_identity(&v);
                         out.extend(lines.into_iter().flat_map(|l| self.clean(l)));

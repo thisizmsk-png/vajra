@@ -369,6 +369,10 @@ pub struct App {
     /// Each run's own Run lead transcript by session id, tailed into stream `rl-<session_id>`. Apart from
     /// `transcripts`, so no worker lookup ever finds one.
     lead_transcripts: Mutex<HashMap<String, Transcript>>,
+    /// A plain Codex Run lead's own session file, by run stream, once its read-back found it in force (#300): the Codex
+    /// home and the folder names under it. Only the read-back sets it, so the file tailed is the one whose profile was
+    /// checked. In memory: after an app restart the run is no longer live, and the thread says not available.
+    codex_lead_files: Mutex<HashMap<String, (PathBuf, crate::providers::effective::RolloutRef)>>,
     /// Held from the caps check until the run is recorded, so two Start clicks
     /// (or two projects at once) cannot both pass the check on the same count.
     launching: Mutex<()>,
@@ -579,6 +583,7 @@ impl App {
             sweeping: Mutex::new(std::collections::HashSet::new()),
             transcripts: Mutex::new(HashMap::new()),
             lead_transcripts: Mutex::new(HashMap::new()),
+            codex_lead_files: Mutex::new(HashMap::new()),
             launching: Mutex::new(()),
             limits: Mutex::new(caps::RunLimits::default()),
             run_workers: Mutex::new(HashMap::new()),
@@ -1081,6 +1086,13 @@ impl App {
             match verdict {
                 LeadVerdict::Pending => {}
                 LeadVerdict::Applied => {
+                    // #300: the file whose profile was just checked in force is the Run lead's own thread.
+                    if c.after_applied.is_none()
+                        && let Some(i) = crate::adapter::profiles::codex_lead_own_file(&found.files, &c.marker)
+                        && let Some(at) = found.refs.get(i)
+                    {
+                        lock(&self.codex_lead_files).insert(stream.clone(), (c.codex_home.clone(), at.clone()));
+                    }
                     let mut checks = lock(&self.lead_checks);
                     match c.after_applied {
                         None => {
@@ -1134,6 +1146,8 @@ impl App {
             .filter(|(s, r)| !self.sup.is_running(s).unwrap_or(false) && lock(&self.lead_transcripts).contains_key(&r.session_id))
             .map(|(_, r)| r.clone())
             .collect();
+        // A Codex Run lead's file is kept while its run is (the crew view still reads its thread), never longer.
+        lock(&self.codex_lead_files).retain(|s, _| runs.contains_key(s));
         drop(runs);
         for r in done {
             let _ = self.pump_run_lead(&r);
@@ -1944,22 +1958,35 @@ impl App {
         }
     }
 
-    /// Whether the app can read this run's Run lead thread: only a Claude run's, whose session file is named by the
-    /// app-made session id. The guarded provider record decides (as for `resume_targets`); a run with no record (one
-    /// from an older build) ran on Claude. A Codex run writes its own rollout, which this tail never reads.
+    /// Whether the app can read this run's Run lead thread. A Claude run's session file is named by the app-made session
+    /// id. A Codex run's is its own session file, known once its read-back found it in force (#300); until then, and
+    /// for a Codex run from before an app restart, it says not available. The guarded provider record decides (as for
+    /// `resume_targets`); a run with no record (one from an older build) ran on Claude.
     fn run_lead_readable(&self, run: &Run) -> bool {
-        self.read_run_provider(&run.run_id).unwrap_or(Engine::Claude) == Engine::Claude
+        match self.read_run_provider(&run.run_id).unwrap_or(Engine::Claude) {
+            Engine::Claude => true,
+            Engine::Codex => lock(&self.codex_lead_files).contains_key(&format!("run-{}", run.session_id)),
+        }
+    }
+
+    /// The tail of this run's Run lead thread: the Claude transcript by its path, or the Codex session file the
+    /// read-back found.
+    fn run_lead_tailer(&self, run: &Run) -> Result<Tailer, Value> {
+        if let Some((home, at)) = lock(&self.codex_lead_files).get(&format!("run-{}", run.session_id)).cloned() {
+            return Ok(Tailer::codex(home, at));
+        }
+        let path = self.claude.join("projects").join(project_slug(&run.cwd)).join(format!("{}.jsonl", run.session_id));
+        Ok(Tailer::new(self.allow()?, path))
     }
 
     /// Tail the run's own Run lead transcript (the main session's, beside its `subagents` folder) into its stream, new
     /// bytes only, through the allowlist and redacted with the run's nonces and its control nonce, like a worker's.
     fn pump_run_lead(&self, run: &Run) -> Result<(), Value> {
-        let allow = self.allow()?;
         let stream = run_lead_stream(&run.session_id);
         if !bus::valid_stream_id(&stream) {
             return Err(invalid("session_id", "not a stream id"));
         }
-        let path = self.claude.join("projects").join(project_slug(&run.cwd)).join(format!("{}.jsonl", run.session_id));
+        let tailer = self.run_lead_tailer(run)?;
         let mut red = run.nonces.clone();
         // Every live control nonce and the retired ones (bhishma on #300, L2): a nonce a resume rotated out after an
         // app restart is known to nothing else, and the Run lead's transcript still holds it.
@@ -1973,7 +2000,7 @@ impl App {
         }
         let tr = map
             .entry(run.session_id.clone())
-            .or_insert_with(|| Transcript::new(Tailer::new(allow, path), Redactor::default()).scrubbing_secrets());
+            .or_insert_with(|| Transcript::new(tailer, Redactor::default()).scrubbing_secrets());
         tr.absorb(&red);
         if let Err(e) = tr.pump(&self.bus, &stream) {
             self.note("transcript_read_failed", &[("kind", e.kind() as u64)]);

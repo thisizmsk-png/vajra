@@ -84,6 +84,70 @@ pub fn parse(v: &Value) -> Option<Vec<StreamLine>> {
     }
 }
 
+/// Codex session-file record types that carry no stream text (or repeat what a `response_item` already shows).
+const CODEX_QUIET: [&str; 4] = ["session_meta", "turn_context", "event_msg", "compacted"];
+
+/// Parse one Codex session-file (rollout) record, for a Codex Run lead's thread (#300). `None` = an unknown top-level
+/// shape, and the caller switches to the raw view as for a Claude transcript. A `response_item` of a kind this does not
+/// show (reasoning, web search, one Codex adds later) is a known shape with no text: the thread stays parsed.
+pub fn parse_codex(v: &Value) -> Option<Vec<StreamLine>> {
+    let ty = v.as_object()?.get("type")?.as_str()?;
+    if CODEX_QUIET.contains(&ty) {
+        return Some(Vec::new());
+    }
+    if ty != "response_item" {
+        return None;
+    }
+    let p = v.get("payload")?.as_object()?;
+    let line = |kind, text: String| Some(vec![StreamLine { kind, text }]);
+    match p.get("type")?.as_str()? {
+        "message" => {
+            let kind = match p.get("role")?.as_str()? {
+                "user" => LineKind::User,
+                "assistant" => LineKind::Text,
+                // Developer and system text is the harness's own instructions: known, not shown.
+                _ => return Some(Vec::new()),
+            };
+            let text: Vec<&str> = p
+                .get("content")?
+                .as_array()?
+                .iter()
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                // The environment and instructions blocks Codex injects as user text are context, not the ask.
+                .filter(|t| !(t.starts_with("<environment_context>") || t.starts_with("<user_instructions>") || t.starts_with("# AGENTS.md")))
+                .collect();
+            if text.is_empty() { Some(Vec::new()) } else { line(kind, text.join("\n")) }
+        }
+        "function_call" | "custom_tool_call" => {
+            let name = p.get("name")?.as_str()?;
+            let raw = p.get("arguments").or_else(|| p.get("input")).and_then(Value::as_str).unwrap_or_default();
+            let args: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+            let detail = match args.get("command") {
+                Some(Value::Array(xs)) => xs.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
+                Some(Value::String(s)) => s.clone(),
+                _ => raw.to_string(),
+            };
+            line(LineKind::Tool, format!("{name}: {detail}"))
+        }
+        "local_shell_call" => {
+            let cmd = p.get("action")?.get("command")?.as_array()?.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
+            line(LineKind::Tool, format!("shell: {cmd}"))
+        }
+        "function_call_output" | "custom_tool_call_output" => {
+            let text = match p.get("output") {
+                Some(Value::String(s)) => serde_json::from_str::<Value>(s)
+                    .ok()
+                    .and_then(|o| o.get("output").and_then(Value::as_str).map(str::to_string))
+                    .unwrap_or_else(|| s.clone()),
+                Some(o) => o.get("content").or_else(|| o.get("output")).and_then(Value::as_str).unwrap_or_default().to_string(),
+                None => String::new(),
+            };
+            line(LineKind::ToolResult, text)
+        }
+        _ => Some(Vec::new()),
+    }
+}
+
 fn content_lines(ty: &str, content: &Value) -> Option<Vec<StreamLine>> {
     let text_kind = if ty == "user" { LineKind::User } else { LineKind::Text };
     match content {
@@ -130,6 +194,34 @@ fn result_text(b: &Value) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod codex_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn one(v: Value) -> Vec<String> {
+        parse_codex(&v).expect("known shape").iter().map(StreamLine::display).collect()
+    }
+
+    #[test]
+    fn codex_records_become_thread_lines() {
+        let msg = |role: &str, text: &str| json!({"type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}});
+        assert_eq!(one(msg("assistant", "hello")), vec!["hello"]);
+        assert_eq!(one(msg("user", "do it")), vec!["[user] do it"]);
+        assert!(one(msg("user", "<environment_context>cwd</environment_context>")).is_empty(), "injected context is not the ask");
+        assert!(one(msg("developer", "instructions")).is_empty());
+        let call = json!({"type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": "{\"command\":[\"ls\",\"-la\"]}"}});
+        assert_eq!(one(call), vec!["[tool] shell: ls -la"]);
+        let out = json!({"type": "response_item", "payload": {"type": "function_call_output", "output": "{\"output\":\"total 0\",\"metadata\":{}}"}});
+        assert_eq!(one(out), vec!["[result] total 0"]);
+        let plain = json!({"type": "response_item", "payload": {"type": "function_call_output", "output": "plain text"}});
+        assert_eq!(one(plain), vec!["[result] plain text"]);
+        assert!(one(json!({"type": "response_item", "payload": {"type": "reasoning"}})).is_empty(), "reasoning is not shown");
+        assert!(one(json!({"type": "turn_context", "payload": {}})).is_empty());
+        assert!(parse_codex(&json!({"type": "something_new"})).is_none(), "an unknown top-level shape switches to raw");
     }
 }
 
