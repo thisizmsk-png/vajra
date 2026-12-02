@@ -652,7 +652,9 @@ function ProposalCard({ item, target, setupHref }: { item: InboxItem; target: Ta
   return (
     <article className="v-prop" aria-label={S.dg.proposal}>
       <header className="v-prop__head">
-        <h2 className="v-prop__t">{item.title}</h2>
+        {/* bhishma-332 L2: the title is the Director-General's own first line, never a checked summary of the ask
+            below; say whose words it is, so a reassuring title over a different ask reads as a claim. */}
+        <h2 className="v-prop__t"><span className="v-prop__by">{S.dg.draftTitle}</span>{item.title}</h2>
         {!settled && <Badge status="warning">{S.board.needsYou}</Badge>}
       </header>
       <p className="v-prop__label">{S.dg.exactAsk}</p>

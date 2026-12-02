@@ -478,6 +478,8 @@ export const S = {
     proposal: "Run proposal",
     proposals: "Proposed runs",
     proposalLede: "Drafted by the Director-General. Nothing runs until you press Start run.",
+    /** Before a proposal's title (bhishma-332 L2): the title is the Director-General's wording; the exact ask is below. */
+    draftTitle: "Director-General's title: ",
     /** Start is held while setup is unfinished: the reason, beside the button. */
     startNeedsSetup: "Finish setup to start this run.",
     setup: {
@@ -610,6 +612,8 @@ export const S = {
     approveTitle: "Approve this plan?",
     approveRuns: "Approving lets the run go on to these commands:",
     approveNoCommands: "This plan lists no commands.",
+    approveRollback: "If it goes wrong, the plan undoes it with:",
+    approveHealth: "It checks the result with:",
     approveStillAsks: "Claude Code will still ask you to allow each command in the run's terminal. Approving here does not allow them.",
     approveConfirm: "Approve plan",
     rejectOpen: "Reject",
