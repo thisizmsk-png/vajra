@@ -15,6 +15,7 @@ import { UNSORTED_ID, actionProject, itemProject } from "../../projects/adapter"
 import { attentionText } from "../../projects/attention";
 import type { AttentionKind } from "../../projects/attention";
 import { useProjects } from "../../projects/store";
+import { useCurrentProject } from "../../projects/current";
 import { useRoute } from "../../router";
 import { Empty, Problem } from "../states";
 import { escapeControls } from "../history/History";
@@ -43,6 +44,7 @@ function receiptText(r: ActResult, done: string = S.inbox.receipt.done): string 
 
 export function Inbox() {
   const P = useProjects();
+  const here = useCurrentProject().project;
   const inbox = useMemo(() => P.inbox.filter(isCampaignItem), [P.inbox]);
   const [, go] = useRoute();
   const [until, setUntil] = useState<Record<string, number>>({});
@@ -192,15 +194,26 @@ export function Inbox() {
     );
   };
 
+  // Nothing waiting: the screen is just that sentence. The bar, its Refresh and the ping rule are for a list that has
+  // items; the list refreshes itself on the store's change events, and the rule's pings need a list to be about.
+  const nothing = P.state === "ok" && !P.inboxFailed && live.length === 0 && later.length === 0 && proposals.length === 0;
   return (
     <section className="v-screen v-inbox" aria-label={S.inbox.title}>
-      <div className="v-board__bar">
-        <span className="v-board__note">{S.inbox.title}</span>
-        <Button size="sm" variant="ghost" onClick={P.reload}>{S.inbox.refresh}</Button>
-      </div>
+      {!nothing && (
+        <div className="v-board__bar">
+          <span className="v-board__note">{S.inbox.title}</span>
+          <Button size="sm" variant="ghost" onClick={P.reload}>{S.inbox.refresh}</Button>
+        </div>
+      )}
       <p role="status" className="v-sr">{said}</p>
-      <PingRule />
-      {P.state === "ok" && !P.inboxFailed && live.length === 0 && later.length === 0 && proposals.length === 0 && <div className="v-board__state"><Empty at="pane" title={S.inbox.empty}>{S.inbox.emptyHint}</Empty></div>}
+      {nothing && <div className="v-board__state"><Empty at="pane" title={S.inbox.empty}>{here ? S.inbox.emptyHintIn(here.name) : S.inbox.emptyHint}</Empty></div>}
+      {/* One PingRule, always at this place in the tree, so a half-made edit survives items arriving and clearing. With
+          nothing waiting it is folded behind its own line; with items it is open and the line is hidden. Only the
+          presentation changes. */}
+      <details className={nothing ? "v-inbox__rule" : "v-inbox__rule v-inbox__rule--list"} open={nothing ? undefined : true}>
+        <summary>{S.inbox.rule.title}</summary>
+        <PingRule />
+      </details>
       {(P.state === "error" || P.inboxFailed) && <div className="v-board__state"><Problem title={S.inbox.failed} detail={P.error} retry={P.reload} /></div>}
       {groups.map(({ p, items, props }) => (
         <section key={p.id} className="v-inbox__group" aria-label={p.name}>

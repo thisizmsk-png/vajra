@@ -11,7 +11,7 @@ import type { Preflight } from "../ipc";
 import { parseProviderList } from "../providerContract";
 import type { ProviderInfo } from "../providerContract";
 import { parseSandboxPlan } from "../sandboxContract";
-import type { SandboxAnswer } from "../sandboxContract";
+import type { SandboxAnswer, SandboxResult } from "../sandboxContract";
 import { parseSetupList } from "../setupContract";
 import type { SetupList } from "../setupContract";
 import { problemDetail } from "../screens/states";
@@ -31,11 +31,13 @@ export interface Facts {
   provs: { list: ProviderInfo[] | null; failed: boolean };
   /** The safety sandbox's plan (on, off, or why it cannot be planned); null when it could not be read. */
   sandbox: SandboxAnswer | null;
+  /** The first plan can finish a crashed apply; retain that outcome until a successful apply supersedes it. */
+  sandboxRecovered: SandboxResult | null;
   /** True once every read has answered (or failed) at least once. */
   settled: boolean;
 }
 
-const EMPTY: Facts = { repos: { at: "loading" }, pre: null, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, settled: false };
+const EMPTY: Facts = { repos: { at: "loading" }, pre: null, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, sandboxRecovered: null, settled: false };
 let facts: Facts = EMPTY;
 let asked = false;
 let scanned = false;
@@ -69,7 +71,7 @@ export function refreshFacts(): Promise<void> {
       api.sandboxPlan().then((v) => {
         if (!live()) return;
         const r = parseSandboxPlan(v);
-        set({ sandbox: r.ok ? r.value : null });
+        set({ sandbox: r.ok ? r.value : null, sandboxRecovered: r.ok ? r.value.recovered ?? facts.sandboxRecovered : facts.sandboxRecovered });
       }, () => { if (live()) set({ sandbox: null }); }),
     ]))
     .then(() => { if (live()) set({ settled: true }); })
@@ -88,6 +90,10 @@ export function scanRepos(again = false) {
     (r) => { if (at === epoch) set({ repos: Array.isArray(r?.found) && r.found.length > 0 ? { at: "found", list: r.found, truncated: r.truncated === true } : { at: "none" } }); },
     (e) => { if (at === epoch) set({ repos: { at: "failed", detail: reason(e) } }); },
   );
+}
+
+export function noteSandboxApply(result: SandboxResult) {
+  if (result.outcome === "applied") set({ sandboxRecovered: null });
 }
 
 const subscribe = (fn: () => void) => { subs.add(fn); return () => void subs.delete(fn); };

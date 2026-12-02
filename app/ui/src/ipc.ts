@@ -13,7 +13,7 @@ import { S } from "../strings";
 export type IpcError = { error: string; detail?: string; [k: string]: unknown };
 export const isIpcError = (e: unknown): e is IpcError => typeof e === "object" && e !== null && typeof (e as IpcError).error === "string";
 
-const PLAIN = new Set(["not_a_git_repo", "agents_off", "lead_guard_missing", "turns_full", "not_a_project", "project_archived", "project_missing", "run_held", "relay_refused", "run_lead_steered"]);
+const PLAIN = new Set(["not_a_git_repo", "agents_off", "lead_guard_missing", "turns_full", "not_a_project", "project_archived", "project_missing", "project_has_live_run", "run_held", "relay_refused", "run_lead_steered"]);
 
 /** A short line safe to show: the code and detail from the core, or a plain fallback. Never a stack. */
 export function errorText(e: unknown): string {
@@ -133,6 +133,14 @@ export type Tail = { lines: Line[]; gap: boolean; head_seq: number; spill_start:
 export type StreamWindow = { lines: Line[]; head_seq: number; first_seq: number; at_start: boolean; at_end: boolean; gap: boolean };
 export type ResumeTarget = { session_id: string; run_id: string; cwd: string; /** The adapter that ran it; absent reads as claude. */ provider?: string };
 export type ActiveRuns = { count: number; runs: unknown[] };
+/** `import_scan`: `recognised`, `absent` (no such source here) or `unrecognised` (there, but not a form the core reads). */
+export type ImportLayout = "recognised" | "absent" | "unrecognised";
+export type ImportSession = { session_id: string; cwd: string; started: string | null; last_activity: number | null; known: boolean };
+export type ImportWorktree = { path: string; branch: string | null; detached: boolean; main: boolean; last_activity: number | null; sessions: ImportSession[] };
+export type ImportRepo = { root: string; name: string; project: boolean; layout: ImportLayout; last_activity: number | null; worktrees: ImportWorktree[] };
+export type ImportScan = { repos: ImportRepo[]; layout: { git: ImportLayout; transcripts: ImportLayout }; truncated: boolean };
+export type ImportItem = { kind: "repo" | "worktree"; path: string } | { kind: "session"; session_id: string; cwd: string };
+export type ImportResult = { kind?: string; path?: string; session_id?: string; outcome: "created" | "existing" | "restored" | "refused"; detail?: string };
 export type Json = Record<string, unknown>;
 export type EvidenceStatus = "pass" | "fail" | "not_run" | "unverified" | "checking" | "stale";
 export type EvidenceRow = {
@@ -160,6 +168,60 @@ export type AskStarted = { ask_id: string; state: string; stream: string; lead_s
 export type DirectorGeneralState = "idle" | "thinking" | "running";
 /** One Director-General message to a run's Run lead, as the core recorded it. `owner_turn` is the owner message that
  *  covered it, `owner_confirmed` once the owner confirmed a held one, or null while it is held. */
+/** One Memory inbox proposal (J7, `memory_inbox`). Every text field is the agent's: shown as plain text only. */
+export type MemoryItem = {
+  source: "kb" | "atman";
+  id: string;
+  /** `global` or a project's 16-hex kb store id. */
+  store: string;
+  /** True only for a record in this folder's own store; another project's record is never "this project". */
+  own_store: boolean;
+  /** "here" only for this folder's own record; "global" for the global store and Atman; "other" for another project. */
+  scope: "here" | "global" | "other";
+  /** For "other": the registered project whose store it is, when known; null when unknown. */
+  store_name: string | null;
+  /** True when this kb id is also pending in another store: its commands are then bound to this record's store, or
+   *  withheld when the app can't bind them (another project's store). */
+  same_id_elsewhere?: boolean;
+  type: "rule" | "lesson" | "decision" | "delivery" | "pitfall" | "route" | "skill" | "agent";
+  title: string;
+  body: string;
+  paths: string[];
+  requested_applies: "always" | "on_topic";
+  /** What the agent asked for beyond the narrowest default (AC-7.1.3). */
+  requested_wide: ("always" | "global" | "broad_paths")[];
+  since: string;
+  evidence?: string;
+  warning?: string;
+  trigger: {
+    session: string | null;
+    campaign?: string;
+    run_id?: string;
+    fix_round: { round: number; criterion: string; criterion_id: string | null } | null;
+  };
+  /** The exact command for the owner's own terminal, per action; null when the action does not apply. */
+  commands: { approve: string | null; approve_always: string | null; reject: string | null; forget: string | null };
+};
+/** Items hold this project with global first, then other projects, each capped at 200; `counts` are the totals of each. */
+export type MemoryInbox = { items: MemoryItem[]; total: number; counts: { ours: number; others: number }; problems: ("kb" | "atman")[] };
+
+/** One approved, active record (J7 Rules, `memory_rules`). Text fields are the ledger's: plain text only. */
+export type MemoryRule = {
+  id: string;
+  store: string;
+  type: "rule" | "lesson" | "decision" | "delivery" | "pitfall";
+  title: string;
+  body: string;
+  paths: string[];
+  applies: "always" | "on_topic";
+  tier: "you" | "verified" | "approved_proposal";
+  edited_by_you: boolean;
+  approved_at: string;
+  /** Run in the record's own store folder; the view appends the newer record's id to `supersede`. */
+  commands: { retire: string; supersede: string };
+};
+export type MemoryRules = { rules: MemoryRule[]; total: number; store: string | null; problems: ("kb" | "global" | "too_large" | "global_too_large")[] };
+
 export type Relay = {
   action_id: string;
   run_id: string;
@@ -436,6 +498,12 @@ export const api = {
   resumeWorker: (worker: string) => call<Json>("resume_worker", { worker }),
   ledger: () => call<{ records: Json[] }>("ledger"),
   kbSearch: (query: string, k: number, repo: string) => call<{ hits: unknown; code: number | null }>("kb_search", { query, k, repo }),
+  /** J7 Memory inbox (AC-7.1.1): read-only. Approving happens in the owner's own terminal (AC-7.1.7). */
+  memoryInbox: (repo: string) => call<MemoryInbox>("memory_inbox", { repo }),
+  /** J7 Rules (AC-7.2.1): read-only; Retire and Supersede happen in the owner's terminal (AC-7.2.2). */
+  memoryRules: (repo: string) => call<MemoryRules>("memory_rules", { repo }),
+  /** J7 Rules (AC-7.2.3): the read-only stale flag of at most 50 visible rules. */
+  memoryRulesStale: (repo: string, ids: string[]) => call<{ stale: Record<string, boolean> }>("memory_rules_stale", { repo, ids }),
   takeOver: (stream: string, on: boolean) => call<Json>("take_over", { stream, on }),
   /** The session and directory of each campaign this app started (absent: started elsewhere). */
   resumeTargets: () => call<{ targets: Record<string, ResumeTarget> }>("resume_targets"),
@@ -490,6 +558,10 @@ export const api = {
   projectList: (includeArchived = false) => call<{ projects: Project[]; skipped: number; truncated: boolean }>("project_list", { includeArchived }),
   /** Git repositories on this Mac that are not projects yet, from the common code folders and any `extra` absolute folders. Read only; `truncated` means the scan stopped early. */
   projectDiscover: (extra: string[] = []) => call<{ found: { root: string; name: string; worktrees: number }[]; truncated: boolean }>("project_discover", { extra }),
+  /** Import existing worktrees (US-1.4): repositories, their worktrees and the Claude Code sessions run in them. Read only; selects nothing. */
+  importScan: (extra: string[] = []) => call<ImportScan>("import_scan", { extra }),
+  /** Record only the confirmed items; each is checked again by the core and answered on its own. */
+  importConfirm: (items: ImportItem[]) => call<{ results: ImportResult[] }>("import_confirm", { items }),
   /** Add a folder. Fails `nested` (with `with: {id, name}`) when it overlaps a project unless `confirmNested`; `refused_folder` for home, the Claude folder or Vajra's data. */
   projectAdd: (path: string, confirmNested = false) =>
     call<{ outcome: "created" | "existing" | "restored"; project: Project }>("project_add", { path, confirmNested }),

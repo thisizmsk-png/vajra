@@ -4,14 +4,14 @@
 // Board, Settings or anywhere else and coming back shows the same thing, at once, and never starts over.
 // Nothing polls and nothing is written until you click.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, Text } from "../../components/ui/base";
+import { Button, Kbd, Text } from "../../components/ui/base";
 import { S } from "../../strings";
 import { api } from "../ipc";
 import { useSavedFolder } from "../projects/current";
 import { useRoute } from "../router";
 import { AgentsBody, ClaudeBody, Details, EngineBody, FolderBody, SafetyBody } from "./Bodies";
 import { CheckList, CheckRow } from "./CheckRow";
-import { refreshFacts, rememberSetupDone, scanRepos, useFacts, useRefreshOnReturn } from "./facts";
+import { noteSandboxApply, refreshFacts, rememberSetupDone, scanRepos, useFacts, useRefreshOnReturn } from "./facts";
 import { reason, STEPS } from "./model";
 import type { Picked, StepId } from "./model";
 import { agentsOf, sandboxOf, setupDone, setupModel, toolsOf } from "./setup";
@@ -94,7 +94,7 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
     folder: <FolderBody repos={f.repos} picked={picked} onUse={(p) => void use(p)} busy={addBusy} error={addErr} onLookAgain={() => scanRepos(true)} />,
     claude: <ClaudeBody agents={agents} tools={toolsOf(f.pre)} error={f.setupError} reload={refreshFacts} onInstallTools={() => api.installDevTools().then(() => C.claude.toolsStarted)} />,
     engine: <EngineBody engine={engine} reload={refreshFacts} />,
-    safety: <SafetyBody sandbox={sandbox} guardOff={m.guardOff} line={hooksFix} reload={refreshFacts} onApplied={() => setHeld("safety")} />,
+    safety: <SafetyBody sandbox={sandbox} guardOff={m.guardOff} line={hooksFix} recovered={f.sandboxRecovered} reload={refreshFacts} onApplied={(r) => { noteSandboxApply(r); setHeld("safety"); }} />,
     agents: <AgentsBody engine={engine} reload={refreshFacts} />,
   };
   return (
@@ -116,6 +116,10 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
                 );
               })}
             </CheckList>
+            <span className="v-wel__hint">
+              <span className="v-wel__hint-vis" aria-hidden="true"><Kbd keys={["↑"]} decorative /><Kbd keys={["↓"]} decorative /> · <Kbd keys={["↵"]} decorative /></span>
+              <span className="v-sr">{C.keysSpoken}</span>
+            </span>
           </div>
           {m.first === null && !m.loading && (
             <div className="v-wel__done">

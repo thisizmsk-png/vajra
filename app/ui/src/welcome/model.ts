@@ -79,6 +79,7 @@ export interface Inputs {
   agents: Read<AgentInfo[]>;
   engine: Read<EngineRow>;
   sandbox: Read<Sandbox>;
+  recovered?: "applied" | "rolled_back" | "broken" | "not_active" | null;
 }
 
 export function derive(i: Inputs): Model {
@@ -107,6 +108,8 @@ export function derive(i: Inputs): Model {
 
   // The sandbox's rules and the agents both come with the engine, so before it they wait for it; they are not blockers of their own.
   const safety = eng && !eng.installed ? todo("safety", C.afterEngine)
+    : i.recovered === "broken" ? step("safety", "fail", C.word.fail, C.safety.recoveredBroken, false)
+    : i.recovered && i.recovered !== "applied" ? need("safety", C.safety.recoveredUndone)
     : i.sandbox === "loading" || i.sandbox === "failed" ? wait("safety", i.sandbox)
     : i.sandbox === "on" ? pass("safety", C.safety.onSummary)
     : i.sandbox === "needsEngine" ? todo("safety", C.afterEngine)

@@ -319,7 +319,66 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(f.calls.some((c) => c.cmd === "sandbox_consent" || c.cmd === "sandbox_apply")).toBe(false);
   });
 
-  // vajra-157's sheet fix, kept through the new flow: the apply's result must not vanish when the step turns Ready.
+  it("sandbox: the row shows how an interrupted change ended, from the first plan only", async () => {
+    let first = true;
+    const plan = { schema: "vajra.sandbox_plan/1", busy: false, plan: { settings: "/Users/me/.claude/settings.json", policy: "/Users/me/.claude/skills/vajra/config/sandbox.json", exists: true, changes: [], hash: "ef".repeat(32) } };
+    boot({ engine: engineRow(true), extra: {
+      sandbox_plan: () => {
+        const was = first;
+        first = false;
+        return was ? { ...plan, recovered: { outcome: "rolled_back", reason: "recovered", backup: null, doctor: { active: false, hooks: false, lines: [] } } } : plan;
+      },
+    } });
+    fireEvent.click((await screen.findAllByRole("radio"))[0]);
+    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.recoveredUndone)).toBeTruthy());
+    expect(await screen.findByText(S.sandbox.recovered)).toBeTruthy();
+    expect(screen.getByText(S.sandbox.outcome.rolled_back)).toBeTruthy();
+  });
+
+  it("sandbox: a broken recovery reads on the closed row, never On, though nothing is left to change", async () => {
+    let first = true;
+    const plan = { schema: "vajra.sandbox_plan/1", busy: false, plan: { settings: "/Users/me/.claude/settings.json", policy: "/Users/me/.claude/skills/vajra/config/sandbox.json", exists: true, changes: [], hash: "ef".repeat(32) } };
+    boot({ engine: engineRow(true), extra: {
+      sandbox_plan: () => {
+        const was = first;
+        first = false;
+        return was ? { ...plan, recovered: { outcome: "broken", reason: "recovered", backup: "/b.json", doctor: { active: false, hooks: false, lines: [] } } } : plan;
+      },
+    } });
+    fireEvent.click((await screen.findAllByRole("radio"))[0]);
+    const head = rowHead(W.safety.title);
+    await waitFor(() => expect(within(head).getByText(W.word.fail)).toBeTruthy());
+    expect(within(head).getByText(W.safety.recoveredBroken)).toBeTruthy();
+    expect(within(head).queryByText(W.safety.onSummary)).toBeNull();
+    fireEvent.click(head);
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    expect(within(head).getByText(W.safety.recoveredBroken)).toBeTruthy();
+  });
+
+  it("sandbox: a later successful apply supersedes a retained recovery failure", async () => {
+    let calls = 0;
+    let applied = false;
+    const plan = { schema: "vajra.sandbox_plan/1", busy: false, plan: { settings: "/Users/me/.claude/settings.json", policy: "/Users/me/.claude/skills/vajra/config/sandbox.json", exists: true, changes: [{ path: "sandbox.enabled", op: "set", before: false, after: true }], hash: "ef".repeat(32) } };
+    boot({ engine: engineRow(true), extra: {
+      sandbox_plan: () => {
+        calls += 1;
+        if (applied) return { ...plan, plan: { ...plan.plan, changes: [] } };
+        return calls === 1 ? { ...plan, recovered: { outcome: "rolled_back", reason: "recovered", backup: null, doctor: { active: false, hooks: false, lines: [] } } } : plan;
+      },
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => { applied = true; return { outcome: "applied", reason: null, backup: null, doctor: { active: true, hooks: true, lines: [] } }; },
+    } });
+    fireEvent.click((await screen.findAllByRole("radio"))[0]);
+    const head = rowHead(W.safety.title);
+    await waitFor(() => expect(within(head).getByText(W.safety.recoveredUndone)).toBeTruthy());
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
+    await waitFor(() => expect(within(head).getByText(W.safety.onSummary)).toBeTruthy());
+    expect(within(head).queryByText(W.safety.recoveredUndone)).toBeNull();
+    expect(screen.queryByText(S.sandbox.recovered)).toBeNull();
+    expect(screen.getByText(S.sandbox.outcome.applied)).toBeTruthy();
+  });
+
+  // Both flows require the apply's result to stay visible once safety becomes Ready.
   it("safety: after Apply the step reads On, stays open, and the apply's result stays readable", async () => {
     let applied = false;
     boot({ engine: engineRow(true), extra: {

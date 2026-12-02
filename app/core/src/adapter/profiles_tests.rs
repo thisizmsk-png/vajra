@@ -349,6 +349,11 @@ fn the_flag_file_turns_the_os_sandbox_on_around_the_key_folder_and_data_dir() {
     assert_eq!(sb["excludedCommands"], json!([]));
     assert_eq!(sb["ignoreViolations"], json!({}));
     assert_eq!(sb["network"], json!({"allowLocalBinding": true}), "no allowedDomains: loopback only");
+    // V162-1 item 3: no Unix socket is opened to a worker, so its connect to the app socket is refused (the worker
+    // self-test proves it against the real claude).
+    for key in ["allowUnixSockets", "allowAllUnixSockets"] {
+        assert!(sb["network"].get(key).is_none() && sb.get(key).is_none(), "the worker flag must not set {key}");
+    }
     let fs = &sb["filesystem"];
     assert_eq!(fs["disabled"], false);
     assert_eq!(fs["allowRead"], json!([]));

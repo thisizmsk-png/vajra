@@ -112,7 +112,21 @@ impl App {
         self.projects.rename(id, name, expect_rev).map(|p| json!({"project": project_json(&p)})).map_err(refusal)
     }
 
+    /// Whether a run of this app is live in the project: a classic run whose pinned project is `id`, or a core run under a
+    /// lead that the run caps count for it. Read from the runs themselves, never from the window.
+    fn project_has_live_run(&self, id: &str) -> bool {
+        self.reap_runs();
+        let classic: Vec<String> = lock(&self.runs).iter().filter(|(s, _)| self.sup.is_running(s).unwrap_or(false)).map(|(_, r)| r.run_id.clone()).collect();
+        classic.iter().any(|run| self.pinned_project(run).as_deref() == Some(id))
+            || self.lead_runs.active().iter().any(|a| a.project == std::path::Path::new(id))
+    }
+
+    /// Hide the project. A project with a live run is refused (`project_has_live_run`): archiving it would also retire the
+    /// relays its Run lead is waiting on, with the run still going. Stop the run first.
     pub fn project_archive(&self, id: &str, expect_rev: Option<u64>) -> Res {
+        if self.project_has_live_run(id) {
+            return Err(fail("project_has_live_run", "this project has a run in progress; stop the run, then remove the project"));
+        }
         let p = self.projects.archive(id, expect_rev).map_err(refusal)?;
         // bhishma steer verdict M6: no Director-General message reaches a Run lead after its project is put away.
         lock(&self.control).retire_project_relays(id);

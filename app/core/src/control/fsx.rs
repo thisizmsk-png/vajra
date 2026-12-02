@@ -197,7 +197,8 @@ pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf>
 
 #[cfg(test)]
 thread_local! {
-    /// Model a competing save after staging and fsync, immediately before publishing the target.
+    /// Model a competing settings save after staging and fsync. Other atomic writes, such as its journal, do not
+    /// consume this hook.
     pub static BEFORE_ATOMIC_PUBLISH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -222,7 +223,7 @@ fn write_atomic_publish(dir: &Path, name: &str, bytes: &[u8], exclusive: bool) -
         f.sync_all()?;
         let dst = dir.join(name);
         #[cfg(test)]
-        if let Some(hook) = BEFORE_ATOMIC_PUBLISH.with(|h| h.borrow_mut().take()) {
+        if name == "settings.json" && let Some(hook) = BEFORE_ATOMIC_PUBLISH.with(|h| h.borrow_mut().take()) {
             hook();
         }
         if exclusive {

@@ -54,7 +54,7 @@ describe("parseSandboxPlan", () => {
   });
   it("reads an unknown outcome as broken, never applied", () => {
     expect(parseSandboxResult({ outcome: "magic" })?.outcome).toBe("broken");
-    expect(parseSandboxResult({ outcome: "applied", doctor: { active: true, lines: ["PASS x", 3] } })?.doctor).toEqual({ active: true, lines: ["PASS x"] });
+    expect(parseSandboxResult({ outcome: "applied", doctor: { active: true, lines: ["PASS x", 3] } })?.doctor).toEqual({ active: true, hooks: false, lines: ["PASS x"] });
   });
 });
 
@@ -85,10 +85,14 @@ describe("state of the sandbox", () => {
     // the engine is in it waits for the engine rather than being a blocker of its own.
     const engine = { installed: true, command: "", state: "installed" as const, one_click: true, reason: null, line: null, agents_missing: 0 };
     const claude = { row: { id: "claude", name: "Claude Code", state: "installed" as const, version: "2.1", path: null, reason_code: null, commands: [], docs_url: "https://x.y", can_sign_in: true, one_click: false }, login: "signed_in" as const, startable: true };
-    const at = (sandbox: "on" | "off" | "needsEngine") => derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [claude], engine, sandbox }).steps.safety;
+    const at = (sandbox: "on" | "off" | "needsEngine", recovered?: "broken" | "rolled_back" | "applied") => derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [claude], engine, sandbox, recovered }).steps.safety;
     expect([at("off").kind, at("off").ready]).toEqual(["warn", false]);
     expect([at("on").kind, at("on").ready]).toEqual(["pass", true]);
     expect([at("needsEngine").kind, at("needsEngine").ready]).toEqual(["todo", false]);
+    // An interrupted change the core couldn't keep never reads as On.
+    expect(at("on", "broken")).toMatchObject({ kind: "fail", ready: false });
+    expect(at("on", "rolled_back")).toMatchObject({ kind: "warn", ready: false });
+    expect(at("on", "applied")).toMatchObject({ kind: "pass", ready: true });
   });
 });
 
@@ -195,6 +199,75 @@ describe("the sandbox sheet", () => {
   });
 });
 
+/** The engine's shipped hooks, read from the repository. */
+const HOOKS = JSON.parse(readFileSync(resolve(__dirname, "../../../hooks/hooks.json"), "utf8"));
+const STALE = { type: "command", command: "bash \"$HOME/.claude/skills/vajra/hooks/old.sh\"" };
+const BOTH = {
+  ...PLAN,
+  plan: {
+    ...PLAN.plan,
+    hooks: "/Users/me/.claude/skills/vajra/hooks/hooks.json",
+    blocks: ["sandbox", "hooks"],
+    changes: [
+      { block: "sandbox", path: "sandbox.enabled", op: "set", before: false, after: true },
+      { block: "hooks", path: "hooks.PreToolUse", op: "remove", before: STALE, after: null },
+      { block: "hooks", path: "hooks.PreToolUse", op: "append", after: HOOKS.hooks.PreToolUse[0] },
+    ],
+    warnings: [{ path: "sandbox.network.allowAllUnixSockets", code: "sockets_all_open", value: true }],
+  },
+};
+
+describe("one approval for the sandbox and the guard hooks", () => {
+  it("reads both blocks, a removed stale hook and the owner's socket warning", () => {
+    const r = parseSandboxPlan(BOTH);
+    if (!r.ok || r.value.kind !== "plan") throw new Error("plan");
+    expect(r.value.plan.blocks).toEqual(["sandbox", "hooks"]);
+    expect(r.value.plan.changes.map((c) => [c.block, c.op])).toEqual([["sandbox", "set"], ["hooks", "remove"], ["hooks", "append"]]);
+    expect(r.value.plan.warnings).toEqual([{ path: "sandbox.network.allowAllUnixSockets", code: "sockets_all_open", value: true }]);
+    // An unknown block is refused, not shown as something else.
+    expect(parseSandboxPlan({ ...BOTH, plan: { ...BOTH.plan, changes: [{ block: "permissions", path: "a", op: "add", after: 1 }] } }).ok).toBe(false);
+  });
+
+  it("shows a removed hook in full as − lines and the engine's hook in full as + lines", () => {
+    const r = parseSandboxPlan(BOTH);
+    if (!r.ok || r.value.kind !== "plan") throw new Error("plan");
+    const lines = diffLines(r.value.plan.changes);
+    const removed = lines.filter((l) => l.sign === "-").slice(1);
+    expect(removed[0].text).toBe("hooks.PreToolUse[]: {");
+    expect(JSON.parse(removed.map((l) => l.text).join("\n").replace("hooks.PreToolUse[]: ", ""))).toEqual(STALE);
+    const added = lines.slice(lines.findIndex((l) => l.text.startsWith("hooks.PreToolUse[]") && l.sign === "+"));
+    expect(JSON.parse(added.map((l) => l.text).join("\n").replace("hooks.PreToolUse[]: ", ""))).toEqual(HOOKS.hooks.PreToolUse[0]);
+  });
+
+  it("names the guard's file, says one approval covers both, and shows the socket warning", async () => {
+    sheet({ sandbox_plan: BOTH });
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    expect(await screen.findByText(C.blocks)).toBeTruthy();
+    expect(screen.getByText(BOTH.plan.hooks)).toBeTruthy();
+    expect(screen.getByText(C.warning.sockets_all_open)).toBeTruthy();
+    expect(screen.getByLabelText(C.diffLabel).textContent).toContain("old.sh");
+  });
+
+  it("says how an interrupted change was finished before the plan was read", async () => {
+    sheet({ sandbox_plan: { ...BOTH, plan: { ...BOTH.plan, changes: [], blocks: [], warnings: [] }, recovered: { outcome: "rolled_back", reason: "recovered", backup: "/b.json", doctor: { active: false, hooks: false, lines: [] } } } });
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    expect(await screen.findByText(C.recovered)).toBeTruthy();
+    expect(screen.getByText(C.outcome.rolled_back)).toBeTruthy();
+    expect(screen.getByText(C.already)).toBeTruthy();
+  });
+
+  it("reads the hooks verdict, and a plan with no block names reads as the sandbox's", () => {
+    expect(parseSandboxResult({ outcome: "applied", doctor: { active: true, hooks: true, lines: [] } })?.doctor?.hooks).toBe(true);
+    expect(parseSandboxResult({ outcome: "applied", doctor: { active: true, lines: [] } })?.doctor?.hooks).toBe(false);
+    const r = parseSandboxPlan(PLAN);
+    expect(r.ok && r.value.kind === "plan" && r.value.plan.blocks).toEqual(["sandbox"]);
+  });
+
+  it("explains a tampered or other-version engine in words", () => {
+    for (const code of ["policy_changed", "hooks_changed", "hook_script_changed", "hooks_unreadable", "policy_refused"]) expect(C.manual[code]).toBeTruthy();
+  });
+});
+
 describe("Settings > Providers > OS sandbox", () => {
   it("shows the state, and no sheet once the policy is in", async () => {
     setTransport(fakeIpc({ sandbox_plan: { ...PLAN, plan: { ...PLAN.plan, changes: [] } } }).transport);
@@ -202,6 +275,34 @@ describe("Settings > Providers > OS sandbox", () => {
     const panel = screen.getByRole("region", { name: C.title });
     await waitFor(() => expect(within(panel).getByText(C.state.on)).toBeTruthy());
     expect(within(panel).queryByRole("button", { name: C.review })).toBeNull();
+  });
+
+  it("shows how an interrupted change ended when only the panel's first plan reports it", async () => {
+    let first = true;
+    setTransport(fakeIpc({
+      sandbox_plan: () => {
+        const was = first;
+        first = false;
+        return was ? { ...PLAN, recovered: { outcome: "broken", reason: "recovered", backup: "/data/sandbox-backups/settings-7.json", doctor: { active: false, hooks: false, lines: [] } } } : PLAN;
+      },
+    }).transport);
+    render(<SandboxPanel />);
+    const panel = screen.getByRole("region", { name: C.title });
+    expect(await within(panel).findByText(C.recovered)).toBeTruthy();
+    expect(within(panel).getByText(C.outcome.broken)).toBeTruthy();
+    expect(within(panel).getByText(C.backup("/data/sandbox-backups/settings-7.json"))).toBeTruthy();
+    // Opening the sheet reads the plan again, which no longer carries it: the note stays.
+    fireEvent.click(within(panel).getByRole("button", { name: C.review }));
+    await within(panel).findByRole("button", { name: C.apply });
+    expect(within(panel).getByText(C.outcome.broken)).toBeTruthy();
+  });
+
+  it("says the owner's edit was kept when the settings file changed during the check", async () => {
+    sheet({ sandbox_plan: PLAN, sandbox_consent: { token: "t".repeat(32) }, sandbox_apply: { outcome: "broken", reason: "settings_changed", backup: "/b.json", doctor: { active: false, hooks: false, lines: [] } } });
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    fireEvent.click(await screen.findByRole("button", { name: C.apply }));
+    expect(await screen.findByText(C.settingsChanged)).toBeTruthy();
+    expect(screen.queryByText(C.outcome.broken)).toBeNull();
   });
 
   it("keeps the apply's result readable after the refreshed state reads On", async () => {

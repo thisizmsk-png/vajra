@@ -71,3 +71,5 @@
 /* All five ready: one line and the way on. */
 .v-wel__done { margin-top: var(--space-lg); display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); flex-wrap: wrap; }
 .v-wel__done p { margin: 0; }
+.v-wel__hint-vis { display: inline-flex; align-items: center; gap: var(--space-xs); }
+.v-wel__hint { display: inline-flex; align-items: center; gap: var(--space-xs); color: var(--c-text-muted); }

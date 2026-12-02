@@ -7,7 +7,8 @@ import { Button, Input, Text } from "../../components/ui/base";
 import { S } from "../../strings";
 import { api } from "../ipc";
 import { OneClick, Steps } from "../screens/settings/SetupPanel";
-import { SandboxSheet } from "../screens/settings/SandboxSheet";
+import { Recovered, SandboxSheet } from "../screens/settings/SandboxSheet";
+import type { SandboxResult } from "../sandboxContract";
 import { Problem } from "../screens/states";
 import { openSignIn } from "../terminal/TerminalDock";
 import type { EngineRow } from "../setupContract";
@@ -67,7 +68,7 @@ export function FolderBody({ repos, picked, onUse, busy, error, onLookAgain }: F
   const found = repos.at === "found" ? repos : null;
   const paste = (
     <form className="v-wel__paste" onSubmit={(e) => { e.preventDefault(); if (path.trim()) onUse(path.trim()); }}>
-      <div className="v-wel__path"><Input label={C.folder.pathLabel} placeholder={C.folder.pathPlaceholder} value={path} onChange={setPath} /></div>
+      <div className="v-wel__path"><Input label={C.folder.pathLabel} hint={C.folder.pathExample} value={path} onChange={setPath} /></div>
       <Button size="sm" type="submit" disabled={busy || !path.trim()}>{C.folder.usePath}</Button>
     </form>
   );
@@ -225,15 +226,15 @@ export function EngineBody({ engine, reload, why = C.engine.why, label }: { engi
 
 /** `guardOff`: the sandbox is on and the Start checks say Vajra's own guard is not registered. `line` is the Terminal
  *  way to turn it on, the only way there is today, kept under Details. */
-export function SafetyBody({ sandbox, guardOff, line, reload, onApplied }: { sandbox: Read<Sandbox>; guardOff: boolean; line: string; reload: () => Promise<void>; onApplied?: () => void }) {
+export function SafetyBody({ sandbox, guardOff, line, recovered, reload, onApplied }: { sandbox: Read<Sandbox>; guardOff: boolean; line: string; recovered: SandboxResult | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult) => void }) {
   // After an apply the sheet stays, so what the check said (and the restart note) is still readable once the step reads On.
   const [applied, setApplied] = useState(false);
   if (sandbox === "loading" && !applied) return <Text variant="body-sm" muted>{C.checking}</Text>;
-  if (sandbox === "on" && !applied) {
+  if (sandbox === "on" && !guardOff && !applied && (!recovered || recovered.outcome === "applied")) {
     return (
       <>
-        <Text variant="body-sm" muted>{guardOff ? C.safety.guardWhy : C.safety.onWhy}</Text>
-        {guardOff && line && <Details label={C.safety.guardDetails}><pre className="v-wel__code" tabIndex={0} aria-label={C.engine.lines}>{line}</pre></Details>}
+        <Text variant="body-sm" muted>{C.safety.onWhy}</Text>
+        {recovered && <Recovered r={recovered} />}
       </>
     );
   }
@@ -241,8 +242,10 @@ export function SafetyBody({ sandbox, guardOff, line, reload, onApplied }: { san
   return (
     <>
       {/* The sentence first here: the change under it is long, and its Apply button sits at its end. */}
-      <Text variant="body-sm">{sandbox === "on" ? C.safety.onWhy : C.safety.why}</Text>
-      {sandbox !== "needsEngine" && <SandboxSheet start reload={reload} autoFocus done={() => { setApplied(true); onApplied?.(); }} />}
+      <Text variant="body-sm">{guardOff ? C.safety.guardWhy : sandbox === "on" ? C.safety.onWhy : C.safety.why}</Text>
+      {recovered && <Recovered r={recovered} />}
+      {guardOff && line && <Details label={C.safety.guardDetails}><pre className="v-wel__code" tabIndex={0} aria-label={C.engine.lines}>{line}</pre></Details>}
+      {sandbox !== "needsEngine" && <SandboxSheet start reload={reload} autoFocus done={(r) => { setApplied(true); onApplied?.(r); }} />}
     </>
   );
 }

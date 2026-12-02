@@ -2158,21 +2158,27 @@ fn a_project_with_no_run_can_start_a_new_conversation() {
 
 // ------------------------------------------------------------ AC-3.4.10: turn the sandbox on from the app
 
-/// A doctor that reads the settings file the way the real one does for this rule: active only when the file turns the
-/// sandbox on and its denyWrite names the app dir. The path is written in literally by `sandbox_home`.
+/// A doctor that reads the settings file the way the real one does for these rules: the sandbox rule active only when
+/// the file turns the sandbox on and its denyWrite names the app dir; the hooks registered only when the guard hook is
+/// there and fails closed. The path is written in literally by `sandbox_home`.
 fn doctor_reading(settings: &Path) -> String {
     let s = settings.display();
     format!(
-        "#!/bin/sh\nif grep -q '\"enabled\": true' '{s}' 2>/dev/null && grep -q 'Library/Application Support/VajraDesktop' '{s}'; then\n  echo 'PASS  Vajra Desktop app dir write-protected by the OS sandbox (denyWrite active)'\nelse\n  echo 'WARN  Vajra Desktop denyWrite not active'\nfi\nexit 0\n"
+        "#!/bin/sh\nif grep -q '\"enabled\": true' '{s}' 2>/dev/null && grep -q 'Library/Application Support/VajraDesktop' '{s}'; then\n  echo 'PASS  Vajra Desktop app dir write-protected by the OS sandbox (denyWrite active)'\nelse\n  echo 'WARN  Vajra Desktop denyWrite not active'\nfi\nif grep -q 'skills/vajra/hooks/pre-tool-use.sh' '{s}' 2>/dev/null && grep -q '\"onFailure\": \"block\"' '{s}'; then\n  echo 'PASS  hook registered: PreToolUse'\n  echo 'PASS  PreToolUse guard fails closed (onFailure: block)'\nelse\n  echo 'FAIL  hook registered: PreToolUse (run scripts/install.sh)'\nfi\nexit 0\n"
     )
 }
 
-/// Install the engine's shipped policy in the temp HOME and the given doctor; returns the settings path.
+/// Install the engine's shipped policy and hooks in the temp HOME and the given doctor; returns the settings path.
 fn sandbox_home(t: &Tmp, doctor: Option<&str>) -> PathBuf {
     let skill = t.home().join(".claude/skills/vajra");
     let settings = t.home().join(".claude/settings.json");
     std::fs::create_dir_all(skill.join("config")).unwrap();
+    std::fs::create_dir_all(skill.join("hooks")).unwrap();
     std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/sandbox.json"), skill.join("config/sandbox.json")).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hooks/hooks.json"), skill.join("hooks/hooks.json")).unwrap();
+    for (name, bytes) in crate::providers::install::sandbox::Pinned::BUILT.scripts {
+        std::fs::write(skill.join(name), bytes).unwrap();
+    }
     std::fs::write(skill.join("scripts/vajra-doctor.sh"), doctor.map_or_else(|| doctor_reading(&settings), str::to_string)).unwrap();
     settings
 }
@@ -2190,7 +2196,7 @@ fn the_sandbox_turned_on_with_consent_lets_the_director_general_be_asked() {
     let app = t.app();
     app.set_terminals_live(Arc::new(|| false));
     let settings = sandbox_home(&t, None);
-    std::fs::write(&settings, "{\"model\": \"mine\"}").unwrap();
+    std::fs::write(&settings, "{\"model\": \"mine\", \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"my-notify.sh\"}]}]}}").unwrap();
     // Off: the ask is refused with the action that opens the reviewed change.
     let e = app.ask_lead(RUN_ID, "hi").unwrap_err();
     assert_eq!((code(&e), e["action"].as_str()), ("lead_guard_missing", Some("enable_sandbox")), "{e}");
@@ -2200,23 +2206,59 @@ fn the_sandbox_turned_on_with_consent_lets_the_director_general_be_asked() {
     let deny = &p["plan"]["changes"][0]["after"]["filesystem"]["denyWrite"];
     assert_eq!(p["plan"]["changes"][0]["path"], "sandbox", "{p}");
     assert!(deny.as_array().unwrap().iter().any(|d| d.as_str().is_some_and(|d| d.ends_with("Application Support/VajraDesktop"))), "{p}");
+    // One plan carries both blocks: the guard hooks come with the sandbox.
+    assert_eq!(p["plan"]["blocks"], json!(["sandbox", "hooks"]), "{p}");
+    assert!(p["plan"]["changes"].as_array().unwrap().iter().any(|c| c["block"] == "hooks" && c["path"] == "hooks.PreToolUse"), "{p}");
     // No write without a consent.
+    let mine = std::fs::read_to_string(&settings).unwrap();
     assert_eq!(code(&app.sandbox_apply("00000000000000000000000000000000").unwrap_err()), "consent_required");
-    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{\"model\": \"mine\"}");
-    // With one: applied, the user's setting kept, the doctor passes.
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), mine);
+    // With one: applied, the user's setting and hook kept, the doctor confirms both blocks.
     let token = sandbox_token(&app);
     let r = app.sandbox_apply(&token).unwrap();
     assert_eq!(r["outcome"], "applied", "{r}");
-    assert_eq!(r["doctor"]["active"], true);
+    assert_eq!((r["doctor"]["active"].as_bool(), r["doctor"]["hooks"].as_bool()), (Some(true), Some(true)), "{r}");
     let now: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
     assert_eq!(now["model"], "mine");
+    assert_eq!(now["hooks"]["Stop"][0]["hooks"][0]["command"], "my-notify.sh");
+    assert_eq!(now["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"], "block");
+    assert!(!t.data().join("sandbox-backups/pending.json").exists());
     // The consent can't be used again.
     assert_eq!(code(&app.sandbox_apply(&token).unwrap_err()), "consent_required");
     // And the Director-General can be asked now.
     assert!(app.ask_lead(RUN_ID, "hi").is_ok());
     wait_until("the ask", || idle(&app));
     let audit = std::fs::read_to_string(t.home().join(".claude/vajra/audit.log")).unwrap_or_default();
-    assert!(audit.contains("ALLOW desktop-control reason=\"sandbox-settings outcome=applied"), "{audit}");
+    assert!(audit.contains("ALLOW desktop-control reason=\"sandbox-settings outcome=applied blocks=sandbox,hooks"), "{audit}");
+}
+
+/// bhishma L3: a crash between the write and the doctor is finished on the next plan, by the doctor's verdict.
+#[test]
+fn an_apply_cut_short_by_a_crash_is_finished_on_the_next_plan() {
+    let t = Tmp::new();
+    let app = t.app();
+    app.set_terminals_live(Arc::new(|| false));
+    let settings = sandbox_home(&t, Some("#!/bin/sh\necho 'WARN  Vajra Desktop denyWrite not active'\nexit 0\n"));
+    std::fs::write(&settings, "{\"model\": \"a\"}").unwrap();
+    // Recreate a crash: the merged file is on disk with its journal, the backup beside it, and no verdict yet.
+    use crate::providers::install::sandbox as sbx;
+    use sha2::Digest;
+    let sbx::Offer::Plan(prep) = sbx::plan(&t.home(), &t.data(), &sbx::Pinned::BUILT) else { panic!("plan") };
+    let backups = t.data().join("sandbox-backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::write(backups.join("settings-5.json"), "{\"model\": \"a\"}").unwrap();
+    let sha = |b: &[u8]| crate::providers::install::plan::hex(&sha2::Sha256::digest(b));
+    let journal = json!({"after": sha(&prep.after), "before": sha(b"{\"model\": \"a\"}"), "backup": "settings-5.json", "blocks": ["sandbox", "hooks"]});
+    std::fs::write(backups.join("pending.json"), journal.to_string()).unwrap();
+    std::fs::write(&settings, &prep.after).unwrap();
+    // The doctor doesn't confirm it, so the next plan puts the old file back and says so.
+    let p = app.sandbox_plan().unwrap();
+    assert_eq!((p["recovered"]["outcome"].as_str(), p["recovered"]["reason"].as_str()), (Some("rolled_back"), Some("recovered")), "{p}");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{\"model\": \"a\"}");
+    assert!(!backups.join("pending.json").exists());
+    assert!(app.sandbox_plan().unwrap().get("recovered").is_none(), "once only");
+    let audit = std::fs::read_to_string(t.home().join(".claude/vajra/audit.log")).unwrap_or_default();
+    assert!(audit.contains("DENY desktop-control reason=\"sandbox-settings outcome=rolled_back reason=recovered"), "{audit}");
 }
 
 #[test]

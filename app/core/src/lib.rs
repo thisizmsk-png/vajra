@@ -16,6 +16,7 @@ pub mod paths;
 pub mod preferences;
 pub mod procid;
 pub mod procsweep;
+pub mod quit_gate;
 
 pub mod bus;
 pub mod diagnostics;
@@ -23,6 +24,7 @@ pub mod control;
 pub mod crew;
 pub mod desktop;
 pub mod files;
+pub mod import;
 pub mod projects;
 pub mod providers;
 pub mod sessions;

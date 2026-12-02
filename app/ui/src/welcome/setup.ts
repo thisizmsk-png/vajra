@@ -48,7 +48,7 @@ export type Setup = Model & {
 };
 
 export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
-  const m = derive({ picked, notGit, tools: toolsOf(f.pre), agents: agentsOf(f), engine: engineOf(f), sandbox: sandboxOf(f) });
+  const m = derive({ picked, notGit, tools: toolsOf(f.pre), agents: agentsOf(f), engine: engineOf(f), sandbox: sandboxOf(f), recovered: f.sandboxRecovered?.outcome });
   // Only a clear "not registered" counts; a check that was not made never does.
   const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
   const guardOff = m.steps.engine.ready && m.steps.safety.ready && !!hooks && !hooks.ok && hooks.checked !== false;

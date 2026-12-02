@@ -148,9 +148,24 @@
 .v-board__filter { margin-left: auto; }
 .v-board__filter.is-on { background: var(--c-accent); color: var(--c-text); }
 .v-board__state { padding: 48px var(--space-xl); }
+.v-board__switch { display: none; }
+/* Under 880 px of content (960 px window with the 272 px project column open) four lanes would scroll sideways: one
+   lane shows at a time and a switcher over it names every lane with its count and what needs you. */
+.v-board { container: board / inline-size; }
+@container board (max-width: 879px) {
+  .v-board__switch { display: flex; gap: var(--space-xs); flex: none; padding: var(--space-sm) var(--space-lg) 0; }
+  .v-board__tab { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 var(--space-sm); border: 1px solid var(--c-border); border-radius: var(--radius-md); background: transparent; color: var(--c-text-secondary); font: 500 var(--text-sm)/16px var(--font-ui); }
+  .v-board__tab:hover { background: var(--c-accent); color: var(--c-text); }
+  .v-board__tab[aria-pressed="true"] { background: var(--c-accent); border-color: var(--c-border-strong); color: var(--c-text); }
+  .v-board__tab:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 2px; }
+  .v-board__tab .v-num { color: var(--c-text-muted); font-weight: 400; }
+  .v-board__tabyou { color: var(--c-text); font-weight: 400; box-shadow: inset 0 -2px 0 var(--c-warning); }
+  .v-lane:not([data-current]) { display: none; }
+}
 .v-board__stale { flex: none; padding: var(--space-sm) var(--space-lg); border-bottom: 1px solid var(--c-border); color: var(--c-text-secondary); font: 400 12px/16px var(--font-ui); }
 .v-board__stale p { display: flex; align-items: center; gap: var(--space-sm); margin: 0; }
 .v-board__lanes { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(200px, 1fr)); gap: 12px; padding: 12px var(--space-lg) var(--space-lg); overflow: auto; }
+@container board (max-width: 879px) { .v-board__lanes { grid-template-columns: minmax(0, 1fr); } }
 .v-lane { display: flex; flex-direction: column; gap: 6px; min-height: 0; padding: 0; }
 .v-lane__h { display: flex; align-items: center; gap: 6px; height: var(--row-h); margin: 0; padding: 0 var(--space-xs); color: var(--c-text); font: 600 var(--text-sm)/16px var(--font-ui); }
 .v-lane__h .v-num { margin-left: auto; color: var(--c-text-muted); font-weight: 400; }
@@ -195,6 +210,12 @@
 .v-inbox__group { padding: 0 var(--space-md); }
 .v-inbox__h { font: 600 13px/16px var(--font-ui); margin: var(--space-md) 0 var(--space-sm); }
 .v-inbox__more { border: 0; background: transparent; color: var(--c-text-secondary); font: 400 13px/16px var(--font-ui); padding: var(--space-sm) 0; text-decoration: underline; }
+.v-inbox__rule { padding: 0 var(--space-lg); color: var(--c-text-secondary); font: 400 13px/16px var(--font-ui); }
+.v-inbox__rule > summary { cursor: pointer; padding: var(--space-sm) 0; }
+/* With items the rule is simply there, as before: no fold line, no extra padding. */
+.v-inbox__rule--list { padding: 0; }
+.v-inbox__rule--list > summary { display: none; }
+.v-inbox__rule > summary:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 1px; }
 .v-inbox__more:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 1px; }
 .v-ibx { border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-surface, transparent); padding: var(--space-md); margin-bottom: var(--space-sm); display: grid; gap: var(--space-sm); }
 .v-ibx__top { display: flex; gap: var(--space-sm); align-items: center; }
@@ -206,3 +227,31 @@
 .v-ibx__body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .v-ibx__entry { margin: 0; padding: var(--space-sm); max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 12px/16px var(--font-mono, monospace); border: 1px solid var(--c-border); border-radius: var(--radius-md); }
 .v-ibx__entry:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 1px; }
+
+/* A tab stops growing at 180 px: the name is cut with an ellipsis and the full name is the tooltip. The strip scrolls to the active tab. */
+.v-ptab { max-width: 180px; min-width: 0; }
+.v-ptab__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v-ptab > .v-pmark, .v-ptab > .v-pips, .v-ptab > .v-ptab__pill, .v-ptab > .v-ptab__state { flex: none; }
+/* All projects: a list under the chevron, every project in order, each with an Actions button. */
+.v-all { position: relative; flex: none; }
+.v-all__list { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; margin: 0; padding: var(--space-xs); list-style: none; width: max-content; min-width: 240px; max-width: min(360px, calc(100vw - 24px)); max-height: min(60vh, 420px); overflow-y: auto; background: var(--c-surface-elevated); border: 1px solid var(--c-border-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-floating); }
+.v-all__row { display: flex; align-items: center; gap: 2px; }
+.v-all__link { display: flex; align-items: center; gap: var(--space-sm); flex: 1; min-width: 0; height: var(--row-h); padding: 0 var(--space-sm); border-radius: var(--radius-md); color: var(--c-text-secondary); font: 500 13px/16px var(--font-ui); text-decoration: none; }
+.v-all__link:hover, .v-all__link[aria-current="page"] { background: var(--c-accent); color: var(--c-text); }
+.v-all__link:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: -2px; }
+.v-all__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v-all__state { flex: none; color: var(--c-text-muted); font: 400 var(--text-xs)/14px var(--font-ui); }
+.v-all__act { transform: rotate(90deg); }
+/* The tab's menu: opens at the pointer, or under the tab when the menu key opened it. */
+.v-popmenu { position: fixed; z-index: 30; display: flex; flex-direction: column; min-width: 200px; padding: var(--space-xs); background: var(--c-surface-elevated); border: 1px solid var(--c-border-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-floating); }
+.v-popmenu__item { display: block; width: 100%; height: var(--row-h); padding: 0 var(--space-sm); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--c-text); font: 400 13px/16px var(--font-ui); text-align: left; }
+.v-popmenu__item:hover, .v-popmenu__item:focus-visible { background: var(--c-accent); outline: none; }
+.v-popmenu__item:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: -2px; }
+.v-popmenu__item:disabled { color: var(--c-text-muted); }
+.v-popmenu__item--danger { color: var(--c-danger, var(--c-text)); }
+/* Settings, Projects: one row per project with its folder and the two actions. */
+.v-projrows { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-xs); }
+.v-projrow { display: flex; align-items: center; gap: var(--space-sm); min-height: 40px; padding: var(--space-xs) var(--space-sm); border: 1px solid var(--c-border); border-radius: var(--radius-md); }
+.v-projrow__t { flex: 1; min-width: 0; display: grid; }
+.v-projrow__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 13px/16px var(--font-ui); }
+.v-projrow__path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text-muted); font: 400 var(--text-xs)/14px var(--font-ui); }
