@@ -48,6 +48,15 @@ describe("parseSandboxPlan", () => {
     const u = parseSandboxPlan({ ...PLAN, schema: "vajra.sandbox_plan/2" });
     expect(!u.ok && u.reason).toBe("unsupported_version");
   });
+  it("keeps a kept apply that did not land and drops one that says applied (bhishma-335 N5)", () => {
+    const broken = parseSandboxPlan({ ...PLAN, last_apply: { outcome: "rolled_back", reason: "doctor_failed", backup: null, doctor: null } });
+    expect(broken.ok && broken.value.lastApply?.outcome).toBe("rolled_back");
+    const applied = parseSandboxPlan({ ...PLAN, last_apply: { outcome: "applied", backup: null, doctor: null } });
+    expect(applied.ok && applied.value.lastApply).toBeUndefined();
+    const junk = parseSandboxPlan({ ...PLAN, last_apply: "broken" });
+    expect(junk.ok && junk.value.lastApply).toBeUndefined();
+  });
+
   it("refuses a bad hash, an unknown op or a path with control characters", () => {
     expect(parseSandboxPlan({ ...PLAN, plan: { ...PLAN.plan, hash: "x" } }).ok).toBe(false);
     expect(parseSandboxPlan({ ...PLAN, plan: { ...PLAN.plan, changes: [{ path: "a", op: "delete", after: 1 }] } }).ok).toBe(false);
@@ -574,6 +583,15 @@ describe("Settings > Providers > OS sandbox", () => {
     const panel = screen.getByRole("region", { name: C.title });
     await waitFor(() => expect(within(panel).getByText(C.state.on)).toBeTruthy());
     expect(within(panel).queryByRole("button", { name: C.review })).toBeNull();
+  });
+
+  it("after a relaunch, a broken apply the core kept never reads On (bhishma-335 N5)", async () => {
+    const kept = { outcome: "broken", reason: "rollback_failed", backup: "/data/sandbox-backups/settings-9.json", doctor: null };
+    setTransport(fakeIpc({ sandbox_plan: { ...PLAN, plan: { ...PLAN.plan, changes: [] }, last_apply: kept } }).transport);
+    render(<SandboxPanel />);
+    const panel = screen.getByRole("region", { name: C.title });
+    await waitFor(() => expect(within(panel).getByText(C.state.failed)).toBeTruthy());
+    expect(within(panel).queryByText(C.state.on)).toBeNull();
   });
 
   it("shows how an interrupted change ended when only the panel's first plan reports it", async () => {

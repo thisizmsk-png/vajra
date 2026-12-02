@@ -41,7 +41,7 @@ export function useSandboxPlan(on = true) {
   /** After an apply from this screen: a successful one supersedes a retained recovery failure (codex-327); any other
    *  keeps it. Then the plan is read again. */
   const afterApply = useCallback((r: SandboxResult): Promise<void> => {
-    if (r.outcome === "applied") setS((prev) => ({ ...prev, recovered: null, pending: false }));
+    if (r.outcome === "applied") setS((prev) => ({ ...prev, answer: prev.answer ? { ...prev.answer, lastApply: undefined } : null, recovered: null, pending: false }));
     return reload();
   }, [reload]);
   return { ...s, reload, afterApply };
@@ -296,7 +296,10 @@ export function SandboxPanel() {
   const sb = useSandboxPlan();
   // Only a full sandbox operation can leave its verification outstanding in this panel.
   const lastApply = useFacts(false).sandboxLastApply;
-  const last = lastApply?.guardOnly === false ? lastApply.result.outcome : null;
+  const kept = sb.answer?.lastApply;
+  const last = lastApply
+    ? (lastApply.guardOnly ? null : lastApply.result.outcome)
+    : (kept?.guardOnly ? null : kept?.outcome ?? null);
   const recoveryInterrupted = sandboxRecoveryNeedsRetry(sb.recovered);
   const recoveryPending = sb.pending || recoveryInterrupted;
   const state = recoveryInterrupted ? "failed" : recoveryPending ? "unknown" : sandboxState(sb.answer, last);

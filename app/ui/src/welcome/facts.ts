@@ -105,6 +105,9 @@ export function refreshFacts(): Promise<void> {
   const recoveryPatch = (answer: SandboxAnswer): Partial<Facts> => recoveryAt !== recoveryRevision ? {} : {
     sandboxRecoveryPending: sandboxRecoveryPending(facts.sandboxRecoveryPending, answer),
     sandboxRecovered: sandboxRecovery(facts.sandboxRecovered, answer),
+    ...(answer.lastApply && !facts.sandboxLastApply
+      ? { sandboxLastApply: { result: answer.lastApply, guardOnly: answer.lastApply.guardOnly === true } }
+      : {}),
   };
   const live = (): boolean => at === epoch && flight === run;
   // The setup list goes first: asking for it makes the core resolve the user's PATH again, which the checks then read.
@@ -194,6 +197,7 @@ export function scanRepos(again = false) {
 }
 
 export function noteSandboxApply(result: SandboxResult, guardOnly: boolean) {
+  recoveryRevision += 1;
   // The active preview may already have sampled the journal from before Apply settled.
   if (flight) refreshAfterFlight = true;
   if (result.outcome === "applied") set({ sandboxRecovered: null, sandboxRecoveryPending: false, sandboxLastApply: null, hookRepairPending: false });

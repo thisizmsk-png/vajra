@@ -1411,6 +1411,84 @@ fn a_file_planted_at_a_predictable_side_name_is_never_used() {
     }
 }
 
+/// The rollback's side file in the settings folder, if one is left.
+fn side_files(h: &Home) -> Vec<PathBuf> {
+    std::fs::read_dir(h.home().join(".claude")).unwrap().flatten().map(|e| e.path()).filter(|p| p.file_name().unwrap().to_string_lossy().ends_with(".side")).collect()
+}
+
+/// bhishma-335 N7: a file put under the side name after the old bytes are staged (the staged file replaced by a
+/// rename) is never swapped in as the settings file. The apply's own file stays, the outcome is broken, and the
+/// replacement is left where it was put.
+#[test]
+fn a_side_file_replaced_before_the_swap_is_never_published() {
+    let h = Home::new();
+    h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let dir = h.home().join(".claude");
+    let r = apply(&h.home(), &h.data(), &p, 1, &|| {
+        let dir = dir.clone();
+        BEFORE_RESTORE_SWAP.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            let side = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with(".side")).expect("the staged side file");
+            let other = dir.join("planted.json");
+            std::fs::write(&other, b"{\"planted\":true}").unwrap();
+            std::fs::rename(&other, &side).unwrap();
+        })));
+        neither()
+    });
+    assert_eq!(r.outcome, "broken");
+    assert!(r.backup.is_some(), "the backup is named for a manual restore");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), p.after, "the apply's own file stays; the planted one is never published");
+    let left = side_files(&h);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(std::fs::read(&left[0]).unwrap(), b"{\"planted\":true}", "a file that isn't ours is never deleted");
+}
+
+/// bhishma-335 N7: the staged file's bytes changed in place (same inode) before the swap: refused the same way.
+#[test]
+fn a_side_file_rewritten_in_place_before_the_swap_is_never_published() {
+    let h = Home::new();
+    h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let dir = h.home().join(".claude");
+    let r = apply(&h.home(), &h.data(), &p, 1, &|| {
+        let dir = dir.clone();
+        BEFORE_RESTORE_SWAP.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            let side = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with(".side")).expect("the staged side file");
+            std::fs::OpenOptions::new().write(true).truncate(true).open(&side).unwrap();
+            std::fs::write(&side, b"{\"edited\":true}").unwrap();
+        })));
+        neither()
+    });
+    assert_eq!(r.outcome, "broken");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), p.after);
+}
+
+/// bhishma-335 N7: a file swapped in under the side name after the identity check, right before the swap, lands as the
+/// settings file for an instant only: the after-swap check sees it is not the staged file and swaps it back out, so
+/// the settings file is the apply's own again, and the outcome is broken, never rolled back.
+#[test]
+fn a_side_file_replaced_after_the_check_is_swapped_back_out() {
+    let h = Home::new();
+    h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let dir = h.home().join(".claude");
+    let r = apply(&h.home(), &h.data(), &p, 1, &|| {
+        let dir = dir.clone();
+        BETWEEN_SIDE_CHECK_AND_SWAP.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            let side = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with(".side")).expect("the staged side file");
+            let other = dir.join("planted.json");
+            std::fs::write(&other, b"{\"planted\":true}").unwrap();
+            std::fs::rename(&other, &side).unwrap();
+        })));
+        neither()
+    });
+    assert_eq!(r.outcome, "broken");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), p.after, "the planted file was swapped back out");
+    let left = side_files(&h);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(std::fs::read(&left[0]).unwrap(), b"{\"planted\":true}");
+}
+
 /// bhishma-332 L10: the crashed apply's bytes are there but the file can't be shown to be its write (a hard link):
 /// recovery reports broken, never drops the journal silently, and writes nothing.
 #[test]
