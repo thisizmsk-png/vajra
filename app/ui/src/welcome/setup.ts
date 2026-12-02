@@ -42,7 +42,8 @@ export function sandboxOf(f: Facts): Read<Sandbox> {
 const COVERED = new Set(["claude", "vajra doctor", "hooks registered", "sandbox", "git", "python3", "workflow"]);
 
 export type Setup = Model & {
-  /** The sandbox is on and Vajra's own guard is not registered: the safety step says so and stays the blocker. */
+  /** Vajra's own guard is not registered: the safety step says so and is the blocker (a run can't start without it).
+   *  The sandbox is advisory and never is. */
   guardOff: boolean;
   /** Failing Start checks that are no step's business (a refused projects folder, a missing tool). */
   other: Preflight["rows"];
@@ -51,18 +52,20 @@ export type Setup = Model & {
 export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   const last = f.sandboxLastApply?.outcome;
   const m0 = derive({ picked, notGit, tools: toolsOf(f.pre), agents: agentsOf(f), engine: engineOf(f), sandbox: sandboxOf(f), recovered: f.sandboxRecovered?.outcome, lastApply: last && last !== "applied" ? last : null });
-  // L9: the safety step reads On from the plan, so the doctor's sandbox row is required too: a clear "off" from it
-  // (checked, not just unread) overrides the plan. That row is the safety step's business, never a second message.
+  const C = S.welcome;
+  // L9: the safety step reads On from the plan, so a clear "off" from the doctor's sandbox row (checked, not just
+  // unread) overrides it. M1 (owner, 2 Dec): the sandbox is advisory, so that is a warning that never holds setup back.
+  // That row is the safety step's business, never a second message.
   const sbxRow = f.pre?.rows.find((r) => r.name === "sandbox");
-  const m = m0.steps.safety.ready && sbxRow && !sbxRow.ok && sbxRow.checked !== false ? reStep(m0, { ...m0.steps.safety, kind: "warn", word: S.welcome.word.warn, summary: S.welcome.safety.doctorOff, ready: false }) : m0;
-  // Only a clear "not registered" counts; a check that was not made never does.
+  const m = m0.steps.safety.kind === "pass" && sbxRow && !sbxRow.ok && sbxRow.checked !== false ? reStep(m0, { ...m0.steps.safety, kind: "warn", word: C.safety.offWord, summary: C.safety.doctorOff, ready: true }) : m0;
+  // The guard is required to start a run, whatever the sandbox says. Only a clear "not registered" counts; a check
+  // that was not made never does. Before the engine, the step already waits for it.
   const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
   const guardOff = m.steps.engine.ready && m.steps.safety.ready && !!hooks && !hooks.ok && hooks.checked !== false;
   const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory && !COVERED.has(r.name));
   if (!guardOff) return { ...m, guardOff, other };
-  const C = S.welcome;
-  const steps = { ...m.steps, safety: { ...m.steps.safety, kind: "warn" as const, word: C.word.warn, summary: C.safety.guardSummary, ready: false } };
-  return { steps, first: STEPS.find((s) => !steps[s].ready) ?? null, ready: STEPS.filter((s) => steps[s].ready).length, loading: m.loading, guardOff, other };
+  const summary = m.steps.safety.kind === "pass" ? C.safety.guardSummary : C.safety.guardOffSummary;
+  return { ...reStep(m, { ...m.steps.safety, kind: "warn", word: C.word.warn, summary, ready: false }), guardOff, other };
 }
 
 /** The model with its safety step replaced, its blocker and count worked out again. */

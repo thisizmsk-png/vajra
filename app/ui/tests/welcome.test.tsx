@@ -80,6 +80,12 @@ const focusWindow = () => act(() => { window.dispatchEvent(new Event("focus")); 
 const goto = (hash: string) => act(() => { window.location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")); });
 const pickFirstRepo = async () => { fireEvent.click((await screen.findAllByRole("radio"))[0]); await screen.findByRole("link", { name: new RegExp(project.name) }); };
 const count = (cmd: string) => f.calls.filter((c) => c.cmd === cmd).length;
+/** M1: the sandbox is advisory, so with it off the Safety step is a warning that doesn't open by itself. Open it. */
+const openSafety = async () => {
+  await waitFor(() => expect(within(rowHead(W.safety.title)).queryByText(W.word.todo)).toBeNull());
+  if (!isOpen(W.safety.title)) fireEvent.click(rowHead(W.safety.title));
+  await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+};
 
 /** An in-memory Storage, fresh per test: a project remembered by one test must not reach the next (the first launch has none). */
 function memoryStorage(): Storage {
@@ -270,9 +276,11 @@ describe("setup: the engine, safety and agents steps", () => {
     await waitFor(() => expect(count("setup_run")).toBe(1));
     // The consent is for exactly the plan that was shown.
     expect(f.calls.find((c) => c.cmd === "setup_consent")?.args).toEqual({ id: "engine", hash: "cd".repeat(32) });
-    // The step turns Ready by itself and the next one opens.
+    // The step turns Ready by itself. The sandbox is off, which is advisory (M1): Safety reads Off as a warning, and
+    // with nothing else left setup is done.
     await waitFor(() => expect(within(rowHead(W.engine.title)).getByText(W.word.pass)).toBeTruthy());
-    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.offSummary)).toBeTruthy());
+    expect(await screen.findByText(W.readyLine)).toBeTruthy();
   });
 
   it("engine, a build that cannot install it: says so, and the Terminal way is behind Details, never a step to follow", async () => {
@@ -308,12 +316,28 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(r.ok && r.value.engine).toMatchObject({ command: "", line: null });
   });
 
+  it("safety (M1): with the sandbox off setup is done, and the step is a warning that says it is recommended, not required", async () => {
+    boot({ engine: engineRow(true), sandbox: SBX_OFF });
+    await pickFirstRepo();
+    const head = rowHead(W.safety.title);
+    await waitFor(() => expect(within(head).getByText(W.safety.offSummary)).toBeTruthy());
+    expect(within(head).getByText(W.safety.offWord)).toBeTruthy();
+    expect(within(head).queryByText(W.word.warn)).toBeNull();
+    expect(screen.getByText(W.progress(5))).toBeTruthy();
+    expect(await screen.findByText(W.readyLine)).toBeTruthy();
+    expect(screen.getByRole("button", { name: W.goChat })).toBeTruthy();
+    // Open, it says what it adds and the honest proof wording until it is on.
+    await openSafety();
+    expect(screen.getByText(W.safety.offWhy)).toBeTruthy();
+    expect(W.safety.offWhy).toContain("guarded, not yet sandboxed");
+  });
+
   it("safety: the exact change is shown at once with its Apply button, and nothing is written before the click", async () => {
     boot({ engine: engineRow(true), sandbox: SBX_OFF });
     await pickFirstRepo();
-    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    await openSafety();
     expect(within(rowHead(W.safety.title)).getByText(W.safety.offSummary)).toBeTruthy();
-    expect(screen.getByText(W.safety.why)).toBeTruthy();
+    expect(screen.getByText(W.safety.offWhy)).toBeTruthy();
     expect((await screen.findByLabelText(S.sandbox.diffLabel)).textContent).toContain("VajraDesktop");
     expect(screen.getByRole("button", { name: S.sandbox.apply })).toBeTruthy();
     expect(f.calls.some((c) => c.cmd === "sandbox_consent" || c.cmd === "sandbox_apply")).toBe(false);
@@ -331,6 +355,7 @@ describe("setup: the engine, safety and agents steps", () => {
     } });
     fireEvent.click((await screen.findAllByRole("radio"))[0]);
     await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.recoveredUndone)).toBeTruthy());
+    await openSafety();
     expect(await screen.findByText(S.sandbox.recovered)).toBeTruthy();
     expect(screen.getByText(S.sandbox.outcome.rolled_back)).toBeTruthy();
   });
@@ -371,6 +396,7 @@ describe("setup: the engine, safety and agents steps", () => {
     fireEvent.click((await screen.findAllByRole("radio"))[0]);
     const head = rowHead(W.safety.title);
     await waitFor(() => expect(within(head).getByText(W.safety.recoveredUndone)).toBeTruthy());
+    await openSafety();
     fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
     await waitFor(() => expect(within(head).getByText(W.safety.onSummary)).toBeTruthy());
     expect(within(head).queryByText(W.safety.recoveredUndone)).toBeNull();
@@ -387,13 +413,20 @@ describe("setup: the engine, safety and agents steps", () => {
       sandbox_apply: () => { applied = true; return { outcome: "applied", reason: null, backup: null, doctor: { active: true, lines: ["PASS  x (denyWrite active)"] } }; },
     } });
     await pickFirstRepo();
-    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    await openSafety();
     fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
     await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.onSummary)).toBeTruthy());
     expect(isOpen(W.safety.title)).toBe(true);
     expect(screen.getByText(S.sandbox.outcome.applied)).toBeTruthy();
-    expect(screen.getByLabelText(S.sandbox.doctorLines).textContent).toContain("denyWrite active");
     expect(screen.getByText(S.sandbox.restart)).toBeTruthy();
+    // G1 (vajra-87): applied, it no longer reads like a change to approve. No Apply button and no sheet title; the change
+    // and the check's lines are under a closed "What changed".
+    expect(screen.queryByRole("button", { name: S.sandbox.apply })).toBeNull();
+    expect(screen.queryByText(S.sandbox.sheetTitle)).toBeNull();
+    const what = screen.getByText(W.safety.appliedDetails).closest("details")!;
+    expect(what.open).toBe(false);
+    expect(within(what).getByLabelText(S.sandbox.doctorLines).textContent).toContain("denyWrite active");
+    expect(within(what).getByLabelText(S.sandbox.diffLabel).textContent).toContain("VajraDesktop");
     expect(await screen.findByText(W.readyLine)).toBeTruthy();
   });
 
@@ -406,10 +439,11 @@ describe("setup: the engine, safety and agents steps", () => {
       sandbox_apply: () => { applied = true; return { outcome: "broken", reason: "settings_changed", backup: "/b.json", doctor: null }; },
     } });
     await pickFirstRepo();
-    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    await openSafety();
     fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
     await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.applyBroken)).toBeTruthy());
     expect(within(rowHead(W.safety.title)).queryByText(W.safety.onSummary)).toBeNull();
+    // A change that could be neither confirmed nor undone leaves the settings file unknown: that one still needs you.
     expect(screen.queryByText(W.readyLine)).toBeNull();
   });
 
@@ -426,7 +460,7 @@ describe("setup: the engine, safety and agents steps", () => {
       },
     } });
     await pickFirstRepo();
-    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    await openSafety();
     fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
     await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.applyBroken)).toBeTruthy());
     // Read the plan again: nothing left to write, so the only way forward is to run the check again.
@@ -451,11 +485,21 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(screen.queryByRole("button", { name: S.sandbox.review })).toBeNull();
   });
 
-  it("safety (L9): the doctor's sandbox row is required, so a plan that reads On never makes setup Ready when it says off", async () => {
+  it("safety (L9, M1): a plan that reads On never shows On when the doctor's sandbox row says off, but it doesn't hold setup back", async () => {
     const SBX_ROW_OFF = { name: "sandbox", ok: false, checked: true, advisory: true, detail: "Off.", fix: "/sandbox" };
     boot({ engine: engineRow(true), sandbox: SBX_ON, pre: { rows: [...GIT_OK, SBX_ROW_OFF], start_enabled: true } });
     await pickFirstRepo();
     await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.doctorOff)).toBeTruthy());
+    expect(within(rowHead(W.safety.title)).queryByText(W.safety.onSummary)).toBeNull();
+    expect(await screen.findByText(W.readyLine)).toBeTruthy();
+  });
+
+  it("safety (M1): with the sandbox off, a guard that isn't registered is still the one blocker", async () => {
+    boot({ engine: engineRow(true), sandbox: SBX_OFF, pre: { rows: [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: false } });
+    await pickFirstRepo();
+    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.guardOffSummary)).toBeTruthy());
+    expect(isOpen(W.safety.title)).toBe(true);
+    expect(screen.getByText(W.safety.guardOffWhy)).toBeTruthy();
     expect(screen.queryByText(W.readyLine)).toBeNull();
   });
 
@@ -778,7 +822,10 @@ describe("setup: what each step means (pure)", () => {
     expect(derive({ ...done, tools: "missing" }).first).toBe("claude");
     expect(derive({ ...done, engine: eng({ installed: false, state: "missing" }) }).first).toBe("engine");
     expect(derive({ ...done, engine: eng({ installed: false, state: "broken" }) }).steps.engine.summary).toBe(W.engine.brokenSummary);
-    expect(derive({ ...done, sandbox: "off" }).first).toBe("safety");
+    // M1 (owner, 2 Dec): the sandbox is advisory, so off is never the blocker; a broken change still is.
+    expect(derive({ ...done, sandbox: "off" }).first).toBeNull();
+    expect(derive({ ...done, sandbox: "off" }).steps.safety.kind).toBe("warn");
+    expect(derive({ ...done, sandbox: "on", lastApply: "broken" }).first).toBe("safety");
     expect(derive({ ...done, engine: eng({ agents_missing: 4 }) }).first).toBe("agents");
     expect(derive({ ...done, engine: eng({ agents_missing: 4 }) }).steps.agents.summary).toBe(W.agents.missingSummary(4));
   });

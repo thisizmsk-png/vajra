@@ -342,8 +342,15 @@ export const S = {
     safety: {
       title: "Safety",
       onSummary: "On",
-      offSummary: "Off",
+      // M1 (owner, 2 Dec): the sandbox is advisory. Off is a warning, never a blocker; runs and the Director-General work.
+      offWord: "Off",
+      offSummary: "Recommended, not required",
+      offWhy: "Runs and the Director-General work without it. With it on, agents are also kept out of your other files and this app's data. Until then, run records say the signing key is guarded, not yet sandboxed.",
       guardSummary: "Sandbox on, guard off",
+      guardOffSummary: "Guard off",
+      guardOffWhy: "Vajra's guard, which checks every agent action before it runs, is not on yet, so a run can't start. The change below turns it on, with the sandbox.",
+      // G1 (vajra-87): after an apply the step reads On; the change and its check fold behind Details.
+      appliedDetails: "What changed",
       why: "Keeps agents inside your project folder, so they can't read or change your other files.",
       onWhy: "Agents are kept inside your project folder.",
       // The sandbox is the boundary; the guard is the second line. Said plainly, with its Terminal way behind Details.

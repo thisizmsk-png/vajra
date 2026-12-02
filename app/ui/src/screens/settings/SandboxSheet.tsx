@@ -115,6 +115,30 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
     );
   }
   const lines = diffLines(p.changes);
+  // G1 (vajra-87): once the change is applied it is no longer something to approve. The outcome and the restart note
+  // stay; the change itself and the check's lines fold under "What changed".
+  if (s.at === "done" && s.result.outcome === "applied" && s.result.reason !== "settings_changed") {
+    return (
+      <div className="v-sbx">
+        <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome.applied}</Text></p>
+        <Text variant="body-sm" muted>{C.restart}</Text>
+        <details className="v-wel__details">
+          <summary>{S.welcome.safety.appliedDetails}</summary>
+          <div className="v-wel__detailsbody">
+            <dl className="v-prov__facts">
+              <dt>{C.field.file}</dt><dd><code className="v-prov__path">{p.settings}</code></dd>
+              <dt>{C.field.change}</dt><dd>{C.changes(p.changes.length)}</dd>
+            </dl>
+            <pre className="v-sbx__diff" tabIndex={0} aria-label={C.diffLabel}>
+              {lines.map((l, i) => <span key={i} className={l.sign === "+" ? "v-sbx__add" : "v-sbx__del"}><span aria-hidden="true">{l.sign === "+" ? "+ " : "− "}</span>{l.text}{"\n"}</span>)}
+            </pre>
+            {s.result.doctor && s.result.doctor.lines.length > 0 && <pre className="v-setup__output" aria-label={C.doctorLines}>{s.result.doctor.lines.join("\n")}</pre>}
+            {s.result.backup && <Text variant="body-sm" muted>{C.backup(s.result.backup)}</Text>}
+          </div>
+        </details>
+      </div>
+    );
+  }
   return (
     <section className="v-setup__sheet v-sbx" aria-labelledby={titleId}>
       <h4 id={titleId} className="v-prov__title">{C.sheetTitle}</h4>
