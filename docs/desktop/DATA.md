@@ -98,13 +98,17 @@ The app writes its settings file, which puts the Vajra guard back and denies rea
 Claude settings and credentials, the app's own data folder, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`,
 `~/.docker/config.json`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, plus `.env` and SSH key files in the
 repo, and every other project's folder (`app/core/src/control/lead_settings.rs`). It will not start unless the install
-doctor passes and reports Claude Code's OS sandbox as active with its write-deny on the app's data folder; otherwise the app
-refuses the ask with `reason: "sandbox_off"`, `action: "enable_sandbox"` and a "Turn on the safety sandbox" button; a
-doctor that fails outright answers `reason: "doctor_failed"` (setup not finished) instead (`app/core/src/desktop/lead.rs`,
-`doctor_ok`; `SANDBOX_NEEDED` in `app/core/src/control/lead.rs`).
+doctor passes; a doctor that fails outright answers `reason: "doctor_failed"` (setup not finished). Claude Code's OS
+sandbox is advisory here as everywhere (owner, 2 Dec): with it off the Director-General answers, the guard is the layer
+that keeps workers out of its files, and run records say the key is guarded, not yet sandboxed. `lead_status` runs the
+same preconditions before anyone types (the doctor at most once a minute while it passes) and answers `available: false`
+with `read_only_reason`, a `fix` in words and an `action` (`open_setup` or `install_claude`) whenever an ask would be
+refused, so the header never reads "waiting for a question" for an ask that would fail (`app/core/src/desktop/lead.rs`,
+`orchestrator_status`, `ask_preconditions`, `doctor_ok`).
 
-**Turning the sandbox and the guard hooks on (AC-3.4.10).** Welcome, Settings > Providers and the Director-General's
-refusal offer the same sheet: one change, one approval, for two blocks. The core reads two engine files, the `settings`
+**Turning the sandbox and the guard hooks on (AC-3.4.10).** Welcome and Settings > Providers offer the same sheet: one
+change, one approval, for two blocks. Setup is done without it: the Safety step reads Off as a warning, never a blocker;
+only a guard that isn't registered, or a change that could be neither confirmed nor undone, holds setup back. The core reads two engine files, the `settings`
 block of `~/.claude/skills/vajra/config/sandbox.json` (the file `scripts/enable-sandbox.sh` prints) and the `hooks` block
 of `~/.claude/skills/vajra/hooks/hooks.json` (the file `scripts/install.sh` merges). Both are pinned: the installed copy
 must hold exactly the bytes compiled into the app, which its build packs into the bundled engine from the same tree, or
