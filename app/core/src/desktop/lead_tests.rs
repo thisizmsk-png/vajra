@@ -543,9 +543,21 @@ fn lead_settings_are_written_private_atomic_and_constant() {
     let env = &mcp["mcpServers"]["vajra-desktop"]["env"];
     assert_eq!((env["VAJRA_LEAD_PROJECT"].as_str(), env["VAJRA_LEAD_GEN"].as_str()), (Some(pid(&t).as_str()), Some("1")));
     assert!(env.get("VAJRA_LEAD_RUN").is_none());
+    // V162-1: the server's Service token is in a private file the config names by path, never the token itself.
+    let token_file = dir.join(crate::control::runreg::SERVICE_TOKEN_FILE);
+    assert_eq!(env[crate::control::mcp::SERVICE_TOKEN_ENV].as_str(), Some(token_file.to_string_lossy().as_ref()));
+    assert_eq!(std::fs::metadata(&token_file).unwrap().permissions().mode() & 0o777, 0o600);
+    let first = std::fs::read_to_string(&token_file).unwrap();
+    assert_eq!(first.len(), 64);
+    assert!(!std::fs::read_to_string(dir.join("mcp.json")).unwrap().contains(&first), "the config never holds the token");
     // The argv names exactly those files.
     let argv = std::fs::read_to_string(t.files("argv.").pop().unwrap()).unwrap();
     assert!(argv.contains(&format!("--settings\n{}\n", dir.join("settings.json").display())), "{argv}");
+    assert!(!argv.contains(&first), "nor does the argv");
+    // Every ask gets a fresh one.
+    app.ask_lead(RUN_ID, "again").unwrap();
+    wait_until("the second ask", || idle(&app));
+    assert_ne!(std::fs::read_to_string(&token_file).unwrap(), first, "a later ask reuses no token");
 }
 
 #[test]
@@ -945,6 +957,8 @@ fn lead_is_unavailable_when_the_doctor_passes_but_the_sandbox_denywrite_is_off()
     let e = app.ask_lead(RUN_ID, "hi").unwrap_err();
     assert_eq!(code(&e), "lead_guard_missing");
     assert!(e["detail"].as_str().unwrap_or_default()== SANDBOX_NEEDED, "{e}");
+    assert_eq!(e["action"], "enable_sandbox", "the window offers the reviewed change, not a bare /sandbox");
+    assert_eq!(e["reason"], "sandbox_off", "a typed reason the window maps to the setup step");
     assert!(t.ledger().is_empty() && t.files("stdin.").is_empty(), "nothing recorded or spawned");
     // Once the sandbox is on, the same ask goes through.
     std::fs::write(&doctor, DOCTOR_OK).unwrap();
@@ -1934,4 +1948,424 @@ fn a_location_recorded_under_two_different_keys_refuses_the_ask() {
     app.record_run_as("20261108-1100", &t.repo(), Some(&other), SID, "c", true, 1).unwrap();
     let e = app.other_project_roots(RUN_ID, &t.repo());
     assert!(e.is_err(), "two projects at one location refuse: {e:?}");
+}
+
+/// #186 L1: a Claude Code file that is swapped while it answers `--version` gives no answer: the version would be the
+/// old file's and the spawn would run the new one. The same file, unchanged, answers with its pin.
+#[test]
+fn a_claude_binary_swapped_while_it_answers_its_version_gives_no_version() {
+    let d = std::env::temp_dir().join(format!("vajra-lead-binpin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let bin = d.join("claude");
+    let write = |body: &str| {
+        std::fs::write(&bin, body).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    write("#!/bin/sh\necho '2.1.296 (Claude Code)'\n");
+    let env = [("PATH", OsString::from("/usr/bin:/bin"))];
+    let (v, pin) = claude_version(&bin, &env).unwrap();
+    assert_eq!(v, "2.1.296 (Claude Code)");
+    assert!(pin.still(&bin));
+    // It renames a copy of itself over its own path before answering.
+    write("#!/bin/sh\ncp \"$0\" \"$0.new\" && mv \"$0.new\" \"$0\"\necho '2.1.296 (Claude Code)'\n");
+    match claude_version(&bin, &env) {
+        Err(LeadError::GuardMissing(m)) => assert_eq!(m, CLAUDE_CHANGED),
+        other => panic!("a swapped file must give no version: {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+type SpawnSeam = (PathBuf, &'static str, Box<dyn Fn(&Path) + Send>);
+/// Test seam (#186 L1): run by the Director-General's launch right before a pin recheck, at `"selftest"` (each self-test
+/// turn) or `"launch"` (the real ask), for the test whose fake claude is at that path (tests run in parallel).
+static BETWEEN_PROBE_AND_SPAWN: Mutex<Vec<SpawnSeam>> = Mutex::new(Vec::new());
+
+pub(super) fn between_probe_and_spawn(bin: &Path, at: &str) {
+    let g = lock(&BETWEEN_PROBE_AND_SPAWN);
+    if let Some((_, _, seam)) = g.iter().find(|(p, a, _)| p == bin && *a == at) {
+        seam(bin);
+    }
+}
+
+/// Renames a copy of the file over it: the same bytes (it would still answer the same version), a new inode.
+fn swap_at(bin: &Path, at: &'static str) {
+    lock(&BETWEEN_PROBE_AND_SPAWN).push((
+        bin.to_path_buf(),
+        at,
+        Box::new(|p: &Path| {
+            let tmp = p.with_extension("swap");
+            std::fs::copy(p, &tmp).unwrap();
+            std::fs::rename(&tmp, p).unwrap();
+        }),
+    ));
+}
+
+fn changed_on_disk(e: &Value) {
+    assert_eq!(code(e), "lead_guard_missing", "{e}");
+    assert!(e["detail"].as_str().unwrap_or("").contains(CLAUDE_CHANGED), "{e}");
+}
+
+/// #186 L1: a Claude Code file swapped after the version probe and before a self-test turn is never run as that turn,
+/// and the Director-General is never started.
+#[test]
+fn a_claude_binary_swapped_before_the_self_test_spawn_is_refused() {
+    let t = Tmp::new();
+    let app = t.app();
+    swap_at(&t.bin("claude"), "selftest");
+    let e = app.ask_lead(RUN_ID, "hi").unwrap_err();
+    changed_on_disk(&e);
+    assert_eq!(t.count("selftest.count"), 0, "the swapped file never ran as the self-test");
+    assert_eq!(t.count("ask.count"), 0, "the Director-General never started");
+    assert!(t.ledger().is_empty() && idle(&app));
+}
+
+/// #186 L1: a Claude Code file swapped after the self-test passed and before the real launch is never started, and the
+/// ask is recorded as failed.
+#[test]
+fn a_claude_binary_swapped_before_the_director_general_launch_is_refused() {
+    let t = Tmp::new();
+    let app = t.app();
+    swap_at(&t.bin("claude"), "launch");
+    let e = app.ask_lead(RUN_ID, "hi").unwrap_err();
+    changed_on_disk(&e);
+    assert_eq!(t.count("selftest.count"), 1, "the self-test ran the pinned file");
+    assert_eq!(t.count("ask.count"), 0, "the swapped file never ran as the Director-General");
+    assert_eq!(t.ask_states(), ["queued:", "failed:lead_guard_missing"]);
+    assert!(idle(&app));
+}
+
+// ------------------------------------------------------------ M6: the Director-General before any run
+
+/// An app whose Lead is the fake claude and which has never launched a run: no run in memory, no run record, no index.
+fn no_run_app(t: &Tmp) -> App {
+    let app = App::open(&t.data(), &t.home()).unwrap();
+    app.lead.set_bin(Some(t.bin("claude")));
+    app.lead.set_env(vec![("HOME", t.home().into()), ("PATH", format!("{}:/usr/bin:/bin", t.0.join("bin").display()).into())]);
+    app
+}
+
+/// No run exists anywhere: none in memory, no guarded run record, nothing in the run index, none active.
+fn assert_no_run(t: &Tmp, app: &App) {
+    assert!(lock(&app.runs).is_empty(), "no run in memory");
+    assert!(app.recorded_runs().is_empty(), "no run record: {:?}", app.recorded_runs());
+    assert!(std::fs::read_to_string(t.data().join("runs.jsonl")).unwrap_or_default().trim().is_empty(), "no run in the index");
+    assert_eq!(app.active_runs().unwrap()["count"], 0);
+}
+
+/// M6: a project with no run asks its Director-General and gets an answer on the project's stream, through the same
+/// self-test and ledger as a run ask; the ledger line names the project and no run.
+#[test]
+fn a_project_with_no_run_can_ask_its_director_general() {
+    let t = Tmp::new();
+    let app = no_run_app(&t);
+    assert_eq!(app.lead_status_for_project(&pid(&t)).unwrap()["state"], "not_started");
+    let r = app.ask_lead_for_project(&pid(&t), "what should we build first?").unwrap();
+    assert_eq!(r["state"], "queued");
+    assert_eq!(r["stream"], stream_name(&t));
+    assert_eq!((r["project_id"].as_str(), r["generation"].as_u64()), (Some(pid(&t).as_str()), Some(1)));
+    wait_until("the ask to finish", || idle(&app) && t.ask_states().len() == 3);
+    assert_eq!(t.ask_states(), ["queued:", "delivered:", "done:"]);
+    assert_eq!(t.count("selftest.count"), 1, "the fail-closed self-test ran first");
+    let lines = stream_text(&t, &app);
+    assert_eq!(lines[0], "you\twhat should we build first?");
+    assert!(lines.contains(&"lead\thello from the lead".to_string()), "{lines:?}");
+    // The real ask ran with the generated settings and tool server, in the project folder.
+    let stdin = std::fs::read_to_string(t.files("stdin.").iter().find(|p| std::fs::read_to_string(p).unwrap().contains("build first")).unwrap()).unwrap();
+    assert!(stdin.starts_with(lead::HEADER), "{stdin}");
+    assert!(orch_dir(&t).join("settings.json").is_file() && orch_dir(&t).join("mcp.json").is_file());
+    let q = t.ledger().into_iter().find(|r| r["kind"] == "ask" && r["state"] == "queued").unwrap();
+    assert_eq!((q["project_id"].as_str(), q["generation"].as_u64()), (Some(pid(&t).as_str()), Some(1)));
+    assert!(q.get("run_id").is_none() && q.get("session_id").is_none(), "a project ask names no run: {q}");
+    // The status by project now reads the conversation, and asking wrote no run record.
+    assert_eq!(app.lead_status_for_project(&pid(&t)).unwrap()["state"], "idle");
+    assert_no_run(&t, &app);
+    // The second ask resumes the same Director-General session.
+    let sid = std::fs::read_to_string(orch_dir(&t).join("session")).unwrap();
+    assert_eq!(app.ask_lead_for_project(&pid(&t), "and then?").unwrap()["lead_session_id"], sid);
+    wait_until("the second ask", || idle(&app) && t.ask_states().len() == 6);
+}
+
+/// M6: the Director-General asked with no run proposes a run; the proposal waits in the inbox and nothing runs until a
+/// human starts it. A run starts only through `start_proposal` (the Start click).
+#[test]
+fn a_proposal_from_a_project_ask_never_starts_a_run_by_itself() {
+    let t = Tmp::new();
+    let app = no_run_app(&t);
+    app.ask_lead_for_project(&pid(&t), "plan the first run").unwrap();
+    wait_until("the ask to finish", || idle(&app) && t.ask_states().len() == 3);
+    // The ask published generation 1, so the Director-General's tool server may call `propose_run` for this project.
+    let out = lock(&app.control).call_tool_for_project(&pid(&t), 1, "propose_run", &json!({"ask": "add a health check", "rounds": 1})).unwrap();
+    assert!(out["action_id"].is_string(), "{out}");
+    let open = lock(&app.control).open_proposals(Some(&pid(&t))).unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].ask, "add a health check");
+    // The ask and the proposal started nothing; the proposal is still open, waiting for a human.
+    assert_no_run(&t, &app);
+    assert!(app.inbox().unwrap().to_string().contains("add a health check"), "the inbox shows it for a human to start");
+    // A stale generation (an older conversation) cannot propose for this project.
+    assert!(lock(&app.control).call_tool_for_project(&pid(&t), 2, "propose_run", &json!({"ask": "add another check"})).is_err());
+}
+
+/// M6: the project form's rules are the run form's: the same deny and secret rules and the same own folders, for the
+/// same project in the same folder.
+#[test]
+fn a_project_ask_gets_the_same_isolation_as_a_run_ask() {
+    let t = Tmp::new();
+    let app = t.app();
+    let add = |d: &Path| super::super::test_project(&t.data(), &t.home(), d);
+    let other = t.0.join("other");
+    add(&other);
+    let gone = add(&t.0.join("archived"));
+    app.projects.archive(&gone, None).unwrap();
+    let by_run = app.isolation(RUN_ID, &t.repo()).unwrap();
+    let by_project = app.isolation_for_project(&pid(&t), &t.repo()).unwrap();
+    assert!(by_project.deny.contains(&other) && by_project.deny.contains(&t.0.join("archived")), "{by_project:?}");
+    assert_eq!((by_run.deny, by_run.secrets), (by_project.deny, by_project.secrets));
+    assert_eq!(app.own_project_folders(RUN_ID, &t.repo()).unwrap(), app.own_project_folders_for(&pid(&t), &t.repo()).unwrap());
+    // With no run at all, another project's folder is still denied and its own folder is not.
+    let t2 = Tmp::new();
+    let app2 = no_run_app(&t2);
+    super::super::test_project(&t2.data(), &t2.home(), &t2.0.join("other"));
+    let iso = app2.isolation_for_project(&pid(&t2), &t2.repo()).unwrap();
+    assert!(iso.deny.contains(&t2.0.join("other")) && !iso.deny.contains(&t2.repo()), "{iso:?}");
+    // A folder that is not the project's recorded root is refused, as with a run.
+    let elsewhere = t2.0.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    assert!(matches!(app2.isolation_for_project(&pid(&t2), &elsewhere), Err(LeadError::GuardMissing(_))));
+}
+
+/// M6: what a project ask refuses: a malformed or unknown project id, an archived project, and every guard
+/// precondition the run form has (here: no guard script). Nothing is spawned or recorded for any of them.
+#[test]
+fn a_project_ask_refuses_what_a_run_ask_refuses() {
+    let t = Tmp::new();
+    let app = no_run_app(&t);
+    assert_eq!(code(&app.ask_lead_for_project("../x", "hi").unwrap_err()), "invalid_args");
+    assert_eq!(code(&app.ask_lead_for_project("20261106-0911", "hi").unwrap_err()), "invalid_args", "a run id is not a project id");
+    assert!(app.ask_lead_for_project("p_01JC3H0000000000000000000Z", "hi").is_err(), "an unknown project");
+    let gone = super::super::test_project(&t.data(), &t.home(), &t.0.join("gone"));
+    app.projects.archive(&gone, None).unwrap();
+    assert!(app.ask_lead_for_project(&gone, "hi").is_err(), "an archived project");
+    std::fs::remove_file(t.home().join(".claude/skills/vajra/hooks/pre-tool-use.sh")).unwrap();
+    assert_eq!(code(&app.ask_lead_for_project(&pid(&t), "hi").unwrap_err()), "lead_guard_missing");
+    assert_eq!(t.count("selftest.count") + t.count("ask.count"), 0, "nothing was started");
+    assert!(t.ask_states().is_empty() && idle(&app));
+    assert_no_run(&t, &app);
+}
+
+/// M6: "New conversation" by project, with no run: generation n+1 and its stream; busy while an ask runs; a stale
+/// expected generation is refused.
+#[test]
+fn a_project_with_no_run_can_start_a_new_conversation() {
+    let t = Tmp::new();
+    let app = no_run_app(&t);
+    let r = app.new_conversation_for_project(&pid(&t)).unwrap();
+    assert_eq!((r["project_id"].as_str(), r["generation"].as_u64()), (Some(pid(&t).as_str()), Some(2)));
+    assert_eq!(r["stream"], super::orchestrator::stream(&pid(&t), 2));
+    assert!(matches!(app.new_conversation_for_project_expecting(&pid(&t), Some(1)), Err(LeadError::StaleGeneration(2))));
+    assert_eq!(code(&app.new_conversation_for_project("nope").unwrap_err()), "invalid_args");
+    assert_no_run(&t, &app);
+}
+
+// ------------------------------------------------------------ AC-3.4.10: turn the sandbox on from the app
+
+/// A doctor that reads the settings file the way the real one does for these rules: the sandbox rule active only when
+/// the file turns the sandbox on and its denyWrite names the app dir; the hooks registered only when the guard hook is
+/// there and fails closed. The path is written in literally by `sandbox_home`.
+fn doctor_reading(settings: &Path) -> String {
+    let s = settings.display();
+    format!(
+        "#!/bin/sh\nif grep -q '\"enabled\": true' '{s}' 2>/dev/null && grep -q 'Library/Application Support/VajraDesktop' '{s}'; then\n  echo 'PASS  Vajra Desktop app dir write-protected by the OS sandbox (denyWrite active)'\nelse\n  echo 'WARN  Vajra Desktop denyWrite not active'\nfi\nif grep -q 'skills/vajra/hooks/pre-tool-use.sh' '{s}' 2>/dev/null && grep -q '\"onFailure\": \"block\"' '{s}'; then\n  echo 'PASS  hook registered: PreToolUse'\n  echo 'PASS  PreToolUse guard fails closed (onFailure: block)'\nelse\n  echo 'FAIL  hook registered: PreToolUse (run scripts/install.sh)'\nfi\nexit 0\n"
+    )
+}
+
+/// Install the engine's shipped policy and hooks in the temp HOME and the given doctor; returns the settings path.
+fn sandbox_home(t: &Tmp, doctor: Option<&str>) -> PathBuf {
+    let skill = t.home().join(".claude/skills/vajra");
+    let settings = t.home().join(".claude/settings.json");
+    std::fs::create_dir_all(skill.join("config")).unwrap();
+    std::fs::create_dir_all(skill.join("hooks")).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/sandbox.json"), skill.join("config/sandbox.json")).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hooks/hooks.json"), skill.join("hooks/hooks.json")).unwrap();
+    for (name, bytes) in crate::providers::install::sandbox::Pinned::BUILT.scripts {
+        std::fs::write(skill.join(name), bytes).unwrap();
+    }
+    std::fs::write(skill.join("scripts/vajra-doctor.sh"), doctor.map_or_else(|| doctor_reading(&settings), str::to_string)).unwrap();
+    settings
+}
+
+fn sandbox_token(app: &App) -> String {
+    let p = app.sandbox_plan().unwrap();
+    assert_eq!(p["schema"], "vajra.sandbox_plan/1", "{p}");
+    let hash = p["plan"]["hash"].as_str().unwrap();
+    app.sandbox_consent(hash).unwrap()["token"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn the_sandbox_turned_on_with_consent_lets_the_director_general_be_asked() {
+    let t = Tmp::new();
+    let app = t.app();
+    app.set_terminals_live(Arc::new(|| false));
+    let settings = sandbox_home(&t, None);
+    std::fs::write(&settings, "{\"model\": \"mine\", \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"my-notify.sh\"}]}]}}").unwrap();
+    // Off: the ask is refused with the action that opens the reviewed change.
+    let e = app.ask_lead(RUN_ID, "hi").unwrap_err();
+    assert_eq!((code(&e), e["action"].as_str()), ("lead_guard_missing", Some("enable_sandbox")), "{e}");
+    assert_eq!(e["detail"], SANDBOX_NEEDED);
+    // The plan lists the change, the denyWrite entry included.
+    let p = app.sandbox_plan().unwrap();
+    let deny = &p["plan"]["changes"][0]["after"]["filesystem"]["denyWrite"];
+    assert_eq!(p["plan"]["changes"][0]["path"], "sandbox", "{p}");
+    assert!(deny.as_array().unwrap().iter().any(|d| d.as_str().is_some_and(|d| d.ends_with("Application Support/VajraDesktop"))), "{p}");
+    // One plan carries both blocks: the guard hooks come with the sandbox.
+    assert_eq!(p["plan"]["blocks"], json!(["sandbox", "hooks"]), "{p}");
+    assert!(p["plan"]["changes"].as_array().unwrap().iter().any(|c| c["block"] == "hooks" && c["path"] == "hooks.PreToolUse"), "{p}");
+    // No write without a consent.
+    let mine = std::fs::read_to_string(&settings).unwrap();
+    assert_eq!(code(&app.sandbox_apply("00000000000000000000000000000000").unwrap_err()), "consent_required");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), mine);
+    // With one: applied, the user's setting and hook kept, the doctor confirms both blocks.
+    let token = sandbox_token(&app);
+    let r = app.sandbox_apply(&token).unwrap();
+    assert_eq!(r["outcome"], "applied", "{r}");
+    assert_eq!((r["doctor"]["active"].as_bool(), r["doctor"]["hooks"].as_bool()), (Some(true), Some(true)), "{r}");
+    let now: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(now["model"], "mine");
+    assert_eq!(now["hooks"]["Stop"][0]["hooks"][0]["command"], "my-notify.sh");
+    assert_eq!(now["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"], "block");
+    assert!(!t.data().join("sandbox-backups/pending.json").exists());
+    // The consent can't be used again.
+    assert_eq!(code(&app.sandbox_apply(&token).unwrap_err()), "consent_required");
+    // And the Director-General can be asked now.
+    assert!(app.ask_lead(RUN_ID, "hi").is_ok());
+    wait_until("the ask", || idle(&app));
+    let audit = std::fs::read_to_string(t.home().join(".claude/vajra/audit.log")).unwrap_or_default();
+    assert!(audit.contains("ALLOW desktop-control reason=\"sandbox-settings outcome=applied blocks=sandbox,hooks"), "{audit}");
+}
+
+/// bhishma L3: a crash between the write and the doctor is finished on the next plan, by the doctor's verdict.
+#[test]
+fn an_apply_cut_short_by_a_crash_is_finished_on_the_next_plan() {
+    let t = Tmp::new();
+    let app = t.app();
+    app.set_terminals_live(Arc::new(|| false));
+    let settings = sandbox_home(&t, Some("#!/bin/sh\necho 'WARN  Vajra Desktop denyWrite not active'\nexit 0\n"));
+    std::fs::write(&settings, "{\"model\": \"a\"}").unwrap();
+    // Recreate a crash: the merged file is on disk with its journal, the backup beside it, and no verdict yet.
+    use crate::providers::install::sandbox as sbx;
+    use sha2::Digest;
+    let sbx::Offer::Plan(prep) = sbx::plan(&t.home(), &t.data(), &sbx::Pinned::BUILT) else { panic!("plan") };
+    let backups = t.data().join("sandbox-backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::write(backups.join("settings-5.json"), "{\"model\": \"a\"}").unwrap();
+    let sha = |b: &[u8]| crate::providers::install::plan::hex(&sha2::Sha256::digest(b));
+    let journal = json!({"after": sha(&prep.after), "before": sha(b"{\"model\": \"a\"}"), "backup": "settings-5.json", "blocks": ["sandbox", "hooks"]});
+    std::fs::write(backups.join("pending.json"), journal.to_string()).unwrap();
+    std::fs::write(&settings, &prep.after).unwrap();
+    // bhishma-327 L4: while something is live, or an install holds the engine exclusion, a plan never runs the
+    // recovery that may write the settings file; the journal waits.
+    app.set_terminals_live(Arc::new(|| true));
+    assert!(app.sandbox_plan().unwrap().get("recovered").is_none());
+    assert!(backups.join("pending.json").exists());
+    assert_eq!(std::fs::read(&settings).unwrap(), prep.after);
+    app.set_terminals_live(Arc::new(|| false));
+    {
+        let _held = app.engine_excl.write().unwrap();
+        assert!(app.sandbox_plan().unwrap().get("recovered").is_none());
+        assert!(backups.join("pending.json").exists());
+    }
+    // The doctor doesn't confirm it, so the next plan puts the old file back and says so.
+    let p = app.sandbox_plan().unwrap();
+    assert_eq!((p["recovered"]["outcome"].as_str(), p["recovered"]["reason"].as_str()), (Some("rolled_back"), Some("recovered")), "{p}");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{\"model\": \"a\"}");
+    assert!(!backups.join("pending.json").exists());
+    assert!(app.sandbox_plan().unwrap().get("recovered").is_none(), "once only");
+    let audit = std::fs::read_to_string(t.home().join(".claude/vajra/audit.log")).unwrap_or_default();
+    assert!(audit.contains("DENY desktop-control reason=\"sandbox-settings outcome=rolled_back reason=recovered"), "{audit}");
+}
+
+#[test]
+fn a_consent_for_an_older_file_writes_nothing() {
+    let t = Tmp::new();
+    let app = t.app();
+    app.set_terminals_live(Arc::new(|| false));
+    let settings = sandbox_home(&t, None);
+    std::fs::write(&settings, "{\"model\": \"a\"}").unwrap();
+    let token = sandbox_token(&app);
+    // The file changes after the user looked: the consent no longer matches what would be written.
+    std::fs::write(&settings, "{\"model\": \"b\"}").unwrap();
+    assert_eq!(code(&app.sandbox_apply(&token).unwrap_err()), "consent_required");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{\"model\": \"b\"}");
+    assert!(!t.data().join("sandbox-backups").exists(), "nothing was backed up, so nothing was about to be written");
+}
+
+#[test]
+fn a_doctor_that_still_fails_rolls_the_settings_back() {
+    let t = Tmp::new();
+    let app = t.app();
+    app.set_terminals_live(Arc::new(|| false));
+    let settings = sandbox_home(&t, Some("#!/bin/sh\necho 'WARN  Vajra Desktop denyWrite not active'\nexit 0\n"));
+    std::fs::write(&settings, "{\"model\": \"a\"}").unwrap();
+    let r = app.sandbox_apply(&sandbox_token(&app)).unwrap();
+    assert_eq!((r["outcome"].as_str(), r["reason"].as_str()), (Some("rolled_back"), Some("doctor_failed")), "{r}");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{\"model\": \"a\"}");
+    // The backup is kept for the user.
+    assert_eq!(std::fs::read_to_string(r["backup"].as_str().unwrap()).unwrap(), "{\"model\": \"a\"}");
+    assert_eq!(code(&app.ask_lead(RUN_ID, "hi").unwrap_err()), "lead_guard_missing");
+    let audit = std::fs::read_to_string(t.home().join(".claude/vajra/audit.log")).unwrap_or_default();
+    assert!(audit.contains("DENY desktop-control reason=\"sandbox-settings outcome=rolled_back"), "{audit}");
+}
+
+#[test]
+fn the_sandbox_change_is_refused_while_a_terminal_is_live() {
+    let t = Tmp::new();
+    let app = t.app();
+    let settings = sandbox_home(&t, None);
+    std::fs::write(&settings, "{}").unwrap();
+    app.set_terminals_live(Arc::new(|| true));
+    assert_eq!(app.sandbox_plan().unwrap()["busy"], true);
+    let token = sandbox_token(&app);
+    assert_eq!(code(&app.sandbox_apply(&token).unwrap_err()), "sandbox_in_use");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{}");
+    // The token was spent on the refusal: a later apply needs a fresh click.
+    app.set_terminals_live(Arc::new(|| false));
+    assert_eq!(code(&app.sandbox_apply(&token).unwrap_err()), "consent_required");
+}
+
+#[test]
+fn a_failing_doctor_is_a_typed_reason_not_free_text() {
+    let t = Tmp::new();
+    let app = t.app();
+    let doctor = t.home().join(".claude/skills/vajra/scripts/vajra-doctor.sh");
+    std::fs::write(&doctor, "#!/bin/sh\necho 'FAIL  settings.json: does not exist'\nexit 1\n").unwrap();
+    let e = app.ask_lead(RUN_ID, "hi").unwrap_err();
+    assert_eq!((code(&e), e["reason"].as_str()), ("lead_guard_missing", Some("doctor_failed")), "{e}");
+    assert!(e.get("action").is_none(), "turning on the sandbox alone would not fix this");
+    assert!(t.ledger().is_empty() && t.files("stdin.").is_empty(), "nothing recorded or spawned");
+}
+
+#[test]
+fn a_bad_hash_mints_nothing_and_no_engine_offers_nothing() {
+    let t = Tmp::new();
+    let app = t.app();
+    assert_eq!(code(&app.sandbox_consent("nothex").unwrap_err()), "bad_hash");
+    // No installed engine copy: no policy to merge, so no plan.
+    assert_eq!(app.sandbox_plan().unwrap()["manual"], "engine_missing");
+}
+
+/// The settings change is a main-window command only: no MCP tool, control-socket action or Lead tool names it.
+#[test]
+fn no_agent_route_reaches_the_sandbox_change() {
+    let tools = crate::control::mcp::tools_with(true).to_string();
+    assert!(!tools.contains("sandbox"), "{tools}");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/control");
+    let mut files = vec![dir.join("mcp.rs"), dir.join("service.rs"), dir.join("socket.rs")];
+    files.extend(std::fs::read_dir(dir.join("service")).unwrap().flatten().map(|e| e.path()));
+    for f in files {
+        let src = std::fs::read_to_string(&f).unwrap();
+        for name in ["sandbox_plan", "sandbox_consent", "sandbox_apply"] {
+            assert!(!src.contains(name), "{} names {name}", f.display());
+        }
+    }
 }

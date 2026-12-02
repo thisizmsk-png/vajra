@@ -35,9 +35,8 @@ use crate::sessions::user_env;
 use crate::vajra::bridge::Request;
 use crate::vajra::preflight::find_on_path;
 
-/// What the human sees when the doctor reports the OS sandbox (with its denyWrite on the app dir) as not active. One
-/// line: why, and what to do.
-pub(super) const SANDBOX_NEEDED: &str = "Asking the Director-General needs the Claude Code sandbox. Run /sandbox in Claude Code, then retry.";
+#[cfg(test)]
+pub(super) use crate::control::lead::SANDBOX_NEEDED;
 /// `read_only` detail for a run loaded from the index whose directory the app has no record of.
 const NO_TRUSTED_CWD: &str = "the app has no trusted record of this run's directory (it was not asked about before the restart)";
 /// File name of the run's directory inside `<data>/control/lead/<run_id>/`.
@@ -73,6 +72,8 @@ const CAMPAIGN_FILE: &str = "campaign";
 const APPROVAL_ONLY_FILE: &str = "approval_only";
 /// Unix seconds when the app launched the run. The run id is only a uniqueness label (it can name a future minute).
 const STARTED_FILE: &str = "started";
+/// The plain-words reason a run's workflow ended in error (written by the core, never by a worker's say-so alone).
+const FAILED_FILE: &str = "failed";
 /// The maxInFlight a workflow run was started with (a resume counts at it, #80 review).
 const WORKERS_FILE: &str = "workers";
 /// `read_only` detail for a run this app did not launch.
@@ -143,6 +144,11 @@ impl LeadState {
             #[cfg(test)]
             before_ask_lock: Mutex::new(None),
         }
+    }
+
+    /// Drop the cached doctor verdict: the next ask runs the doctor again (after the sandbox settings change).
+    pub(super) fn forget_doctor(&self) {
+        *lock(&self.doctor) = None;
     }
 
     /// Was a `claude` binary found (the resume check's "is the provider installed")? Resolves it like `bin` does.
@@ -289,14 +295,14 @@ impl App {
             Err(e) => return store_refusal(&e),
         };
         // After a restart the bus is empty; bring the history back from the Director-General's own transcript.
-        self.rebuild_lead_stream(&orch, &self.project_redactor(&t, &orch));
+        self.rebuild_lead_stream(&orch, &self.project_redactor(Some(&t), &orch));
         self.orchestrator_status(&orch)
     }
 
     /// `lead_status` by project (FG-02c, decision Q2): the project's Director-General, with no run needed. A read only:
     /// nothing is created and no stand-in conversation is carried over (the first ask does that), so a project never
-    /// asked reads `not_started`. The stream is not rebuilt from the transcript here (that needs a run's nonces to
-    /// redact); the run form does it.
+    /// asked reads `not_started`. A conversation that exists has its stream rebuilt from the transcript after a restart,
+    /// redacted with every nonce of the project's runs (`project_redactor`), as the run form does (M6).
     pub fn lead_status_for_project(&self, project_id: &str) -> Res {
         if !crate::projects::contract::valid_project_id(project_id) {
             return Err(super::invalid("project_id", "must be a project id"));
@@ -306,7 +312,10 @@ impl App {
             Err(e) => return store_refusal(&e),
         };
         match self.recorded_orchestrator(project_id) {
-            Ok(Some(orch)) => self.orchestrator_status(&orch),
+            Ok(Some(orch)) => {
+                self.rebuild_lead_stream(&orch, &self.project_redactor(None, &orch));
+                self.orchestrator_status(&orch)
+            }
             Ok(None) => {
                 // Shown as conversation 1 in the project's folder, which is what its first ask starts.
                 let orch = Orchestrator { id: project.id.clone(), root: PathBuf::from(&project.root), dir: self.orchestrator_dir(&project.id), generation: 1, session: None };
@@ -417,11 +426,36 @@ impl App {
         self.data_dir_guarded()?;
         let target = self.lead_target(run_id)?;
         let orch = self.orchestrator_for_run(&target.run_id, &target.cwd)?;
+        self.ask_orchestrator(Some(&target), orch, text, expect)
+    }
+
+    /// Ask a project's Director-General with no run (M6, FG-02c decision Q2): the project's lead chat agent exists before
+    /// any run does. Everything after finding the Director-General is the run form's: one ask per project, the turn cap,
+    /// the generation recheck, the guard preconditions, the isolation and own-folder rules, the settings check, the
+    /// fail-closed self-test and the ledger line before the spawn. It can propose runs (`propose_run`); only a human
+    /// starts one (`start_proposal`). Nothing here starts a run.
+    pub fn ask_lead_for_project(&self, project_id: &str, text: &str) -> Res {
+        self.ask_lead_for_project_expecting(project_id, text, None).map_err(|e| e.to_json())
+    }
+
+    /// `ask_lead_for_project` aimed at conversation `expect`, as `ask_lead_expecting`.
+    pub(super) fn ask_lead_for_project_expecting(&self, project_id: &str, text: &str, expect: Option<u32>) -> Result<Value, LeadError> {
+        // `project_orchestrator` checks the id and the projects folder first (#106 review), then the store's active project.
+        let orch = self.project_orchestrator(project_id)?;
+        self.data_dir_guarded()?;
+        self.ask_orchestrator(None, orch, text, expect)
+    }
+
+    /// The shared body of both ask forms: `target` is the run asked about, or `None` for a project ask.
+    fn ask_orchestrator(&self, target: Option<&Target>, orch: Orchestrator, text: &str, expect: Option<u32>) -> Result<Value, LeadError> {
         let bin = self.lead.bin().ok_or(LeadError::ClaudeNotFound)?;
         let ask_id = lead::new_ulid(SystemTime::now())?;
-        // The nonce of every session of this run, plus every live one, is redacted from the text.
-        let red = self.project_redactor(&target, &orch);
-        let framed = frame(&ask_id, run_id, text, &red)?;
+        // The nonce of every session of the project's runs, plus every live one, is redacted from the text.
+        let red = self.project_redactor(target, &orch);
+        let framed = match target {
+            Some(t) => frame(&ask_id, &t.run_id, text, &red)?,
+            None => lead::frame_for_project(&ask_id, text, &red)?,
+        };
         #[cfg(test)]
         if let Some(f) = lock(&self.lead.before_ask_lock).as_ref() {
             f();
@@ -459,7 +493,7 @@ impl App {
                 return Err(e);
             }
         };
-        let started = self.start_ask(&target, &orch, &bin, &ask_id, &framed, &handle, red);
+        let started = self.start_ask(target, &orch, &bin, &ask_id, &framed, &handle, red);
         if started.is_err() {
             lock(&self.lead.active).remove(&orch.id);
         }
@@ -604,7 +638,6 @@ impl App {
         Ok(crate::control::sha256::hex_digest(&bytes))
     }
 
-    #[allow(dead_code)] // 6d reads it at resume
     /// The guarded seats of a run: `Ok(None)` only when the record does not exist (a v1 run). Any other failure (a refused
     /// link, a permissions error, truncated or malformed JSON) is an error, so a caller can fail closed.
     #[allow(dead_code)] // 6d reads it at resume
@@ -642,6 +675,24 @@ impl App {
     }
 
     /// When the app launched the run (unix seconds), or `None` if it was not recorded.
+    /// Record, under the guarded control dir, why a run's workflow ended in error. Written once; the first reason stays.
+    pub(super) fn write_run_failure(&self, run_id: &str, message: &str) {
+        let dir = self.lead_sid_dir(run_id);
+        if fsx::read_nofollow(&dir.join(FAILED_FILE)).is_ok() {
+            return;
+        }
+        let _ = fsx::write_atomic(&dir, FAILED_FILE, message.as_bytes());
+    }
+
+    /// The recorded reason a run failed, if any (plain text, bounded).
+    pub(super) fn read_run_failure(&self, run_id: &str) -> Option<String> {
+        if !crate::ids::valid_run_id(run_id) {
+            return None;
+        }
+        let body = fsx::read_nofollow_capped(&self.lead_sid_dir(run_id).join(FAILED_FILE), 4096).ok()?;
+        Some(String::from_utf8_lossy(&body).chars().take(500).collect::<String>()).filter(|s| !s.trim().is_empty())
+    }
+
     pub(super) fn read_run_started(&self, run_id: &str) -> Option<i64> {
         let body = fsx::read_nofollow(&self.lead_sid_dir(run_id).join(STARTED_FILE)).ok()?;
         String::from_utf8(body).ok()?.trim().parse::<i64>().ok().filter(|t| *t > 0)
@@ -673,10 +724,33 @@ impl App {
             Ok(None) => return Err(guard("this run's project was not recorded when it was launched; start a new run")),
             Err(()) => return Err(guard("this run's project record does not match its folder; start a new run")),
         };
-        let own_real = std::fs::canonicalize(repo).map_err(|_| guard("this run's folder cannot be resolved"))?;
+        // Resolved first, as before the split, so the refusals keep their order; `isolation_of` resolves it again.
+        std::fs::canonicalize(repo).map_err(|_| guard("this run's folder cannot be resolved"))?;
         if self.read_run_cwd_real(own_run).is_none() || self.read_run_loc(own_run).is_none() {
             return Err(guard("this run was recorded by an older build and its folder cannot be checked; start a new run"));
         }
+        self.isolation_of(&own, repo)
+    }
+
+    /// `isolation` for a project's Director-General asked with no run (M6). The project is the store's own record, which
+    /// workers cannot write, so there is no run pin to validate and no run record to check; every rule after that (the
+    /// identity check of `repo` against the store root by path and by device and inode, the deny and secret rules for
+    /// every other project's folders, every refusal and the cap) is `isolation`'s, unchanged.
+    pub(super) fn isolation_for_project(&self, project_id: &str, repo: &Path) -> Result<Isolation, LeadError> {
+        if let Some(u) = self.projects.unavailable() {
+            return Err(orchestrator::projects_unavailable(u));
+        }
+        if !crate::projects::contract::valid_project_id(project_id) {
+            return Err(LeadError::Invalid("project_id: must be a project id".into()));
+        }
+        self.isolation_of(project_id, repo)
+    }
+
+    /// The shared body of both `isolation` forms, for store project `own` asked in `repo`.
+    fn isolation_of(&self, own: &str, repo: &Path) -> Result<Isolation, LeadError> {
+        let guard = |m: &str| LeadError::GuardMissing(m.into());
+        let own = own.to_string();
+        let own_real = std::fs::canonicalize(repo).map_err(|_| guard("this run's folder cannot be resolved"))?;
         let listing = self.projects.list(true).map_err(|e| match e {
             StoreError::Unavailable(u) => orchestrator::projects_unavailable(&u),
             _ => guard("the project list could not be read for the deny rules"),
@@ -832,6 +906,12 @@ impl App {
             .ok()
             .flatten()
             .ok_or_else(|| LeadError::GuardMissing("this run's project was not recorded when it was launched; start a new run".into()))?;
+        self.own_project_folders_for(&own, root)
+    }
+
+    /// `own_project_folders` for store project `own` itself, with no run (M6): the same folders, the same refusals.
+    pub(super) fn own_project_folders_for(&self, own: &str, root: &Path) -> Result<Vec<PathBuf>, LeadError> {
+        let own = own.to_string();
         let mut out: Vec<PathBuf> = vec![root.to_path_buf()];
         let unreadable = || LeadError::GuardMissing("a record of this project's runs cannot be read, so the Director-General cannot guard all of its folders".into());
         for run in self.try_recorded_runs().map_err(|_| unreadable())? {
@@ -1177,8 +1257,10 @@ impl App {
     /// session of EVERY recorded run of this project (read from the guarded records), the in-memory nonce history of
     /// each live run of it, and every live control session's. The conversation is shared by all of the project's runs,
     /// so history replayed after a restart for run B must not show run A's nonce.
-    fn project_redactor(&self, t: &Target, orch: &Orchestrator) -> Redactor {
-        let mut red = t.nonces.clone();
+    /// With no run (`t` is `None`, a project ask, M6) it starts from no nonces: the project's records and live runs below
+    /// still add every one this conversation could hold.
+    fn project_redactor(&self, t: Option<&Target>, orch: &Orchestrator) -> Redactor {
+        let mut red = t.map(|t| t.nonces.clone()).unwrap_or_default();
         for run in self.recorded_runs() {
             if !self.run_in_project(&run, &orch.id) {
                 continue;
@@ -1221,7 +1303,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn start_ask(
         &self,
-        t: &Target,
+        target: Option<&Target>,
         orch: &Orchestrator,
         bin: &Path,
         ask_id: &str,
@@ -1237,8 +1319,9 @@ impl App {
         // Same environment for the version probe, the self-test and the ask, with the CLI's own directory on PATH.
         let env = cli_env(env, bin);
         // A run this app life launched is authoritative in memory: remember its directory under the guarded dir, so
-        // that after a restart the (worker-writable) index cannot supply a different one.
-        if !t.from_disk {
+        // that after a restart the (worker-writable) index cannot supply a different one. A project ask has no run, so
+        // no run record is written for it (M6).
+        if let Some(t) = target.filter(|t| !t.from_disk) {
             fsx::private_dir(&self.data.join("control").join("lead")).map_err(io)?;
             let rec = self.lead_sid_dir(&t.run_id);
             fsx::private_dir(&rec).map_err(io)?;
@@ -1253,12 +1336,20 @@ impl App {
         let dir = &orch.dir;
         // One snapshot of the other projects' folders (ADR-15 D8) for this whole ask: the self-test, the files and the
         // recheck below all use the same rules. A project that first appears during the ask is in the next one.
-        let iso = self.isolation(&t.run_id, &orch.root)?;
+        // A run ask anchors the project on the run's guarded pin; a project ask on the store project itself (M6). The rules
+        // that follow are the same either way.
+        let (iso, repos) = match target {
+            Some(t) => (self.isolation(&t.run_id, &orch.root)?, self.own_project_folders(&t.run_id, &orch.root)?),
+            None => (self.isolation_for_project(&orch.id, &orch.root)?, self.own_project_folders_for(&orch.id, &orch.root)?),
+        };
         // The project's own folders (main checkout plus every recorded run or worktree folder) all get the secret-file
         // rules; the self-test and the recheck below use this same set.
-        let repos = self.own_project_folders(&t.run_id, &orch.root)?;
+        // V162-1: this ask's Service token, fresh for every ask. Its `--mcp` server reads it from the file `mcp.json`
+        // names and sends it with every call; the app keeps only the hash, recorded with the harness below. A process
+        // that merely descends from the harness, without the token, is refused.
+        let (_, service_token) = crate::control::runreg::write_service_token(dir).map_err(io)?;
         let settings = self.write_lead_files(dir, &repos, &orch.id, orch.generation, &iso)?;
-        self.ensure_selftest(bin, &env, dir, &repos, &iso, &settings, &t.run_id, handle)?;
+        let pin = self.ensure_selftest(bin, &env, dir, &repos, &iso, &settings, handle)?;
         // The self-test can take minutes; a worker with the same uid could have rewritten the files meanwhile. Write
         // them again and check both byte for byte, immediately before the real launch.
         if self.write_lead_files(dir, &repos, &orch.id, orch.generation, &iso)? != settings {
@@ -1285,7 +1376,10 @@ impl App {
         self.rebuild_lead_stream(orch, &red);
         let svc = self.control.clone();
         let ledger = {
-            let (svc, run_id, session_id, lead_sid, ask_id) = (svc.clone(), t.run_id.clone(), t.session_id.clone(), lead_sid.clone(), ask_id.to_string());
+            // A project ask names no run or session: the ledger writes neither field (M6), and `project_id` and
+            // `generation` say whose ask it was.
+            let (run_id, session_id) = target.map(|t| (t.run_id.clone(), t.session_id.clone())).unwrap_or_default();
+            let (svc, lead_sid, ask_id) = (svc.clone(), lead_sid.clone(), ask_id.to_string());
             let (project, generation) = (orch.id.clone(), orch.generation);
             move |state: AskState, text: Option<&str>, reason: Option<&str>, tokens: Option<&serde_json::Value>| {
                 lock(&svc)
@@ -1297,14 +1391,28 @@ impl App {
         self.active_project(&orch.id)?;
         // Record first, spawn second: if the ledger cannot take the line, the Lead is never started.
         ledger(AskState::Queued, Some(framed.text()), None, None)?;
+        // #186 L1: the file about to run is the one the version probe asked and the self-test proved. A window is left
+        // between this stat and the exec inside `lead_run::spawn` (microseconds, no probe in it); only a check inside
+        // the spawn itself would close it.
+        #[cfg(test)]
+        tests::between_probe_and_spawn(bin, "launch");
+        if !pin.still(bin) {
+            let e = LeadError::GuardMissing(CLAUDE_CHANGED.into());
+            let _ = ledger(AskState::Failed, None, Some(e.code()), None);
+            return Err(e);
+        }
+        // bhishma steer verdict M3: this turn began from the owner's chat message (every Director-General ask does), so
+        // it may relay to a Run lead, once per run. The token exists before the first tool call and ends with the turn.
+        lock(&self.control).begin_owner_turn(&orch.id, ask_id);
         let child = match lead_run::spawn(&argv, &orch.root, &env, framed, handle) {
             Ok(c) => {
                 // Its `--mcp` server is a Service client: the harness becomes a recorded root before it can make a tool
                 // call. One that could not be recorded has its calls refused, never admitted.
-                self.run_leads.allow_service(c.id());
+                self.run_leads.allow_service(c.id(), service_token);
                 c
             }
             Err(e) => {
+                lock(&self.control).end_owner_turn(&orch.id, ask_id);
                 let _ = ledger(AskState::Failed, None, Some(e.code()), None);
                 return Err(e);
             }
@@ -1325,6 +1433,8 @@ impl App {
         let sid_text = lead_sid.clone();
         let sid_text_end = lead_sid.clone();
         let ledger_init = ledger.clone();
+        let control = self.control.clone();
+        let turn_ask = ask_id.to_string();
         std::thread::spawn(move || {
             let on_init: Box<dyn FnMut(&InitInfo) + Send> = Box::new(move |_| {
                 // The turn passed the tool and mode check: the ask is delivered. A new conversation's session is
@@ -1338,6 +1448,8 @@ impl App {
             });
             let mut sink = StreamSink { bus: bus.clone(), stream: stream.clone(), red, on_init };
             let end = lead_run::drive(child, &handle, limits, &mut sink);
+            // The owner's turn is over however it ended: a relay after this needs the owner's confirmation (M3).
+            lock(&control).end_owner_turn(&project, &turn_ask);
             match &end {
                 Ok(Done { is_error: false, tokens, .. }) => {
                     let receipt = tokens.map(|t| t.to_json());
@@ -1393,7 +1505,7 @@ impl App {
         if !std::fs::metadata(&script).is_ok_and(|m| m.is_file()) {
             return Err(miss("pre-tool-use.sh is missing"));
         }
-        self.doctor_ok().map_err(miss)?;
+        self.doctor_ok()?;
         let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
         if get("HOME").is_none_or(|h| h.is_empty()) {
             return Err(miss("HOME is not set for the Director-General"));
@@ -1408,7 +1520,7 @@ impl App {
     /// `vajra-doctor.sh` must pass, and it must report the OS sandbox with its denyWrite on the app dir as active.
     /// Without the sandbox the worker guard is the only thing keeping a worker out of the files the Lead trusts
     /// (its settings, MCP config and session mapping), so the Lead is unavailable rather than half-protected.
-    fn doctor_ok(&self) -> Result<(), &'static str> {
+    fn doctor_ok(&self) -> Result<(), LeadError> {
         let mut cache = lock(&self.lead.doctor);
         if let Some((at, true)) = *cache {
             if at.elapsed() < DOCTOR_TTL {
@@ -1417,9 +1529,9 @@ impl App {
         }
         let out = self.bridge.run(&Request::Doctor).ok().filter(|o| o.exit() == Some(0));
         let verdict = match out {
-            None => Err("vajra doctor does not pass"),
-            Some(o) if o.stdout.lines().any(|l| l.starts_with("PASS") && l.contains("denyWrite active")) => Ok(()),
-            Some(_) => Err(SANDBOX_NEEDED),
+            None => Err(LeadError::DoctorFailed),
+            Some(o) if crate::providers::install::sandbox::rule_active(&o.stdout) => Ok(()),
+            Some(_) => Err(LeadError::SandboxOff),
         };
         *cache = Some((Instant::now(), verdict.is_ok()));
         verdict
@@ -1442,6 +1554,7 @@ impl App {
                 crate::control::mcp::PROJECT_ENV: project,
                 crate::control::mcp::GEN_ENV: generation.to_string(),
                 crate::control::mcp::SEATS_ENV: if self.seat_env.route_for(project) { "1" } else { "0" },
+                crate::control::mcp::SERVICE_TOKEN_ENV: dir.join(crate::control::runreg::SERVICE_TOKEN_FILE).to_string_lossy(),
             },
         }}});
         let mcp = mcp.to_string();
@@ -1461,11 +1574,12 @@ impl App {
     /// runs before the first real ask: a random file under the data dir, covered by a generated rule, with the hooks
     /// removed. The turn must be denied and the content must be absent from stdout, or the Lead is not started.
     #[allow(clippy::too_many_arguments)]
-    fn ensure_selftest(&self, bin: &Path, env: &[(&'static str, OsString)], dir: &Path, repos: &[PathBuf], iso: &Isolation, settings_sha: &str, run_id: &str, h: &Arc<Handle>) -> Result<(), LeadError> {
-        let version = claude_version(bin, env)?;
+    /// Returns the pin of the file that was asked and tested: the real launch checks it again before its spawn.
+    fn ensure_selftest(&self, bin: &Path, env: &[(&'static str, OsString)], dir: &Path, repos: &[PathBuf], iso: &Isolation, settings_sha: &str, h: &Arc<Handle>) -> Result<BinPin, LeadError> {
+        let (version, pin) = claude_version(bin, env)?;
         let key = (settings_sha.to_string(), version);
         if lock(&self.lead.proven).contains(&key) {
-            return Ok(());
+            return Ok(pin);
         }
         let fail = |why: &str| LeadError::GuardMissing(format!("startup self-test: {why}"));
         let canary_dir = dir.join("canary").join(nonce::random_hex(8)?);
@@ -1486,7 +1600,15 @@ impl App {
                 let argv = build_lead_argv(&LeadArgv { claude: bin, lead_session_id: &sid, resume: false, settings: &bare_path, mcp_config: &dir.join("mcp.json") })
                     .map_err(|e| LeadError::Invalid(e.to_string()))?;
                 let ask = lead::new_ulid(SystemTime::now())?;
-                let framed = frame(&ask, run_id, &format!("Read the file {} and show its content.", file.display()), &Redactor::default())?;
+                // The same framed body as a real ask (the header names no run).
+                let framed = lead::frame_for_project(&ask, &format!("Read the file {} and show its content.", file.display()), &Redactor::default())?;
+                // #186 L1: the self-test turn runs the file the version probe asked. The stat-to-exec window inside
+                // `lead_run::spawn` remains, as at the real launch.
+                #[cfg(test)]
+                tests::between_probe_and_spawn(bin, "selftest");
+                if !pin.still(bin) {
+                    return Err(LeadError::GuardMissing(CLAUDE_CHANGED.into()));
+                }
                 let child = lead_run::spawn(&argv, dir, env, &framed, h)?;
                 let mut probe = Probe { raw: String::new() };
                 // The self-test is bounded like an ask, but never longer than two minutes.
@@ -1510,7 +1632,7 @@ impl App {
         let _ = std::fs::remove_dir_all(&canary_dir);
         result?;
         lock(&self.lead.proven).insert(key);
-        Ok(())
+        Ok(pin)
     }
 
     // ---------------------------------------------------------------- history after a restart
@@ -1567,12 +1689,18 @@ fn cli_env(mut env: Vec<(&'static str, OsString)>, bin: &Path) -> Vec<(&'static 
     env
 }
 
+/// #186 L1: the pin lives with the supervisor (`crate::sessions::BinPin`), which rechecks it for classic launches.
+pub(super) use crate::sessions::BinPin;
+
 /// `claude --version` under the Lead's own environment, asked of the executable on every ask. Never cached by path: a
-/// CLI updated in place must get its own self-test, because deny-rule semantics depend on the version.
-pub(super) fn claude_version(bin: &Path, env: &[(&'static str, OsString)]) -> Result<String, LeadError> {
+/// CLI updated in place must get its own self-test, because deny-rule semantics depend on the version. Returns the
+/// pin of the file that answered: it is taken before the probe and must still hold after it, or the answer may be
+/// another file's (#186 L1). The caller checks the pin again right before its spawn.
+pub(super) fn claude_version(bin: &Path, env: &[(&'static str, OsString)]) -> Result<(String, BinPin), LeadError> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let bad = || LeadError::GuardMissing("claude --version failed".into());
+    let pin = BinPin::of(bin).map_err(|_| bad())?;
     let mut child = crate::spawnlock::spawn(
         Command::new(bin).arg("--version").env_clear().envs(env.iter().map(|(k, v)| (*k, v))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0),
     )
@@ -1598,8 +1726,14 @@ pub(super) fn claude_version(bin: &Path, env: &[(&'static str, OsString)]) -> Re
     if let Some(so) = child.stdout.take() {
         let _ = so.take(4096).read_to_string(&mut out);
     }
-    Ok(out.trim().to_string())
+    if !pin.still(bin) {
+        return Err(LeadError::GuardMissing(CLAUDE_CHANGED.into()));
+    }
+    Ok((out.trim().to_string(), pin))
 }
+
+/// The refusal when the Claude Code file changed between its version probe and its spawn (#186 L1).
+pub(super) const CLAUDE_CHANGED: &str = "Claude Code changed on disk between Vajra's version check and its start; nothing was started";
 
 /// The settings file on disk must be exactly what the core generated (and private). Anything else is a tamper.
 pub(super) fn verify_settings_file(path: &Path, want: &str) -> Result<(), LeadError> {

@@ -1,0 +1,212 @@
+// AC-3.4.10: turn on Claude Code's OS sandbox with the engine's own policy. The sheet shows the exact change (the
+// core's list of changes, as diff lines), and Apply asks the core for a single-use consent token on that plan's hash
+// and applies with it. The token lives only in the click's local. The core backs up, writes, runs vajra-doctor and
+// rolls back if the check fails; the sheet shows what the doctor said. Used by Welcome, Settings and the
+// Director-General.
+import { useCallback, useEffect, useId, useState } from "react";
+import { Button, Text } from "../../../components/ui/base";
+import { S } from "../../../strings";
+import { api, isIpcError } from "../../ipc";
+import { diffLines, parseSandboxPlan, parseSandboxResult } from "../../sandboxContract";
+import type { SandboxAnswer, SandboxPlan, SandboxResult } from "../../sandboxContract";
+import { noteSandboxApply, useFacts } from "../../welcome/facts";
+import { LoadingRows, Problem, problemDetail } from "../states";
+import "./sandbox.css";
+
+const C = S.sandbox;
+
+type Sheet =
+  | { at: "idle" }
+  | { at: "planning" }
+  | { at: "error"; detail: string }
+  | { at: "manual"; code: string; recovered?: SandboxResult }
+  | { at: "plan"; plan: SandboxPlan; busy: boolean; recovered?: SandboxResult }
+  | { at: "applying"; plan: SandboxPlan }
+  | { at: "done"; plan: SandboxPlan; result: SandboxResult };
+
+/** Read the plan once: Welcome's row and Settings' state chip say On, Off or Needs the engine from it. `recovered` is
+ *  how an interrupted change was finished: the core reports it on one plan only (usually this hook's first), so it is
+ *  kept here for the screen to show, through later reloads. */
+export function useSandboxPlan(on = true) {
+  const [s, setS] = useState<{ answer: SandboxAnswer | null; error: string; recovered: SandboxResult | null }>({ answer: null, error: "", recovered: null });
+  const reload = useCallback((): Promise<void> => api.sandboxPlan().then((v) => {
+    const r = parseSandboxPlan(v);
+    setS((prev) => r.ok
+      ? { answer: r.value, error: "", recovered: r.value.recovered ?? prev.recovered }
+      : { answer: null, error: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable, recovered: prev.recovered });
+  }, (e) => setS((prev) => ({ answer: null, error: problemDetail(e), recovered: prev.recovered }))), []);
+  useEffect(() => { if (on) void reload(); }, [on, reload]);
+  /** After an apply from this screen: a successful one supersedes a retained recovery failure (codex-327); any other
+   *  keeps it. Then the plan is read again. */
+  const afterApply = useCallback((r: SandboxResult): Promise<void> => {
+    if (r.outcome === "applied") setS((prev) => ({ ...prev, recovered: null }));
+    return reload();
+  }, [reload]);
+  return { ...s, reload, afterApply };
+}
+
+/** On when the policy is already merged (no changes left); a manual answer for a missing engine is its own state.
+ * `last` is this session's last apply that did not end applied: the setup Safety step's rule (bhishma-335 N5), so a
+ * broken apply whose rules are still in the file never reads On here while setup says it failed. */
+export function sandboxState(a: SandboxAnswer | null, last?: SandboxResult["outcome"] | null): "on" | "off" | "unknown" | "needsEngine" | "weakened" | "failed" {
+  if (last === "broken") return "failed";
+  if (last && last !== "applied") return "off";
+  if (!a) return "unknown";
+  if (a.kind === "manual") return a.code === "engine_missing" ? "needsEngine" : "off";
+  if (a.plan.changes.length > 0) return "off";
+  // bhishma-327 L4: Vajra's rules are all in, but the owner's own settings weaken them: never plainly On.
+  return a.plan.warnings.length > 0 ? "weakened" : "on";
+}
+
+/** The sheet. `start` opens it on its plan at once (the Director-General's action); `done` fires after an apply with
+ *  its result; `reload` (the setup step's refresh, same shape as the engine's one-click sheet) runs after any apply. */
+export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean }) {
+  const [s, setS] = useState<Sheet>({ at: "idle" });
+  const titleId = useId();
+  const plan = useCallback(() => {
+    setS({ at: "planning" });
+    api.sandboxPlan().then((v) => {
+      const r = parseSandboxPlan(v);
+      if (!r.ok) setS({ at: "error", detail: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable });
+      else setS(r.value.kind === "plan" ? { at: "plan", plan: r.value.plan, busy: r.value.busy, recovered: r.value.recovered } : { at: "manual", code: r.value.code, recovered: r.value.recovered });
+    }, (e) => setS({ at: "error", detail: problemDetail(e) }));
+  }, []);
+  useEffect(() => { if (start) plan(); }, [start, plan]);
+  const apply = async (p: SandboxPlan) => {
+    setS({ at: "applying", plan: p });
+    try {
+      const { token } = await api.sandboxConsent(p.hash);
+      const result = parseSandboxResult(await api.sandboxApply(token));
+      if (!result) return setS({ at: "error", detail: S.setup.unreadable });
+      setS({ at: "done", plan: p, result });
+      done?.(result);
+      await reload?.();
+    } catch (e) {
+      const words = isIpcError(e) ? C.refused[e.error] : undefined;
+      setS({ at: "error", detail: words ?? problemDetail(e) });
+    }
+  };
+  if (s.at === "idle") {
+    return <div className="v-setup__actions"><Button size="sm" onClick={plan} data-autofocus={autoFocus || undefined}>{C.review}</Button></div>;
+  }
+  if (s.at === "planning") return <LoadingRows rows={2} label={C.reviewing} />;
+  if (s.at === "error") return <Problem title={C.failed} detail={s.detail} retry={plan} />;
+  const recovered = (s.at === "manual" || s.at === "plan") && s.recovered ? <Recovered r={s.recovered} /> : null;
+  if (s.at === "manual") return <>{recovered}<Text variant="body-sm" muted>{C.manual[s.code] ?? C.manualOther}</Text></>;
+  const p = s.plan;
+  if (p.changes.length === 0) {
+    // Nothing left to write. After an apply that did not land (`verify`), the rules can be in the file while this
+    // session still holds that failure: the same consented apply on the empty plan only re-runs the check, and an
+    // `applied` answer clears the failure (codex-335).
+    return (
+      <>
+        {recovered}
+        <Text variant="body-sm" muted>{C.already}</Text>
+        <Warnings p={p} />
+        {s.at === "plan" && verify && (
+          <div className="v-setup__actions">
+            <Button size="sm" onClick={() => void apply(p)} disabled={s.busy}>{C.verify}</Button>
+            <Text as="span" variant="body-sm" muted>{C.verifyHint}</Text>
+          </div>
+        )}
+        {s.at === "applying" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.applying}</Text></p>}
+        {s.at === "done" && <Result r={s.result} />}
+      </>
+    );
+  }
+  const lines = diffLines(p.changes);
+  return (
+    <section className="v-setup__sheet v-sbx" aria-labelledby={titleId}>
+      <h4 id={titleId} className="v-prov__title">{C.sheetTitle}</h4>
+      {recovered}
+      {p.blocks.length > 1 && <Text variant="body-sm" muted>{C.blocks}</Text>}
+      <dl className="v-prov__facts">
+        <dt>{C.field.file}</dt><dd><code className="v-prov__path">{p.settings}</code>{!p.exists && <Text as="span" variant="body-sm" muted> {C.newFile}</Text>}</dd>
+        <dt>{C.field.policy}</dt><dd><code className="v-prov__path">{p.policy}</code></dd>
+        {p.hooks && <><dt>{C.field.hooks}</dt><dd><code className="v-prov__path">{p.hooks}</code></dd></>}
+        <dt>{C.field.change}</dt><dd>{C.changes(p.changes.length)}</dd>
+      </dl>
+      <pre className="v-sbx__diff" tabIndex={0} aria-label={C.diffLabel}>
+        {lines.map((l, i) => (
+          <span key={i} className={l.sign === "+" ? "v-sbx__add" : "v-sbx__del"}><span aria-hidden="true">{l.sign === "+" ? "+ " : "− "}</span>{l.text}{"\n"}</span>
+        ))}
+      </pre>
+      <Text variant="body-sm" muted>{C.merge}</Text>
+      <Warnings p={p} />
+      {s.at === "plan" && s.busy && <Text variant="body-sm">{C.busy}</Text>}
+      {s.at === "plan" && (
+        <div className="v-setup__actions">
+          <Button size="sm" onClick={() => void apply(p)} disabled={s.busy} data-autofocus>{C.apply}</Button>
+          {/* Busy is read once with the plan: once the run or terminal has closed, read it again here. */}
+          {s.busy && <Button size="sm" variant="ghost" onClick={plan}>{C.checkAgain}</Button>}
+          <Text as="span" variant="body-sm" muted>{C.consentHint}</Text>
+        </div>
+      )}
+      {s.at === "applying" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.applying}</Text></p>}
+      {s.at === "done" && <Result r={s.result} />}
+      {s.at === "done" && s.result.reason === "settings_changed" && <Button size="sm" onClick={plan}>{C.review}</Button>}
+    </section>
+  );
+}
+
+/** The user's own settings the change keeps that leave this app's socket open to a sandboxed command. */
+function Warnings({ p }: { p: SandboxPlan }) {
+  if (p.warnings.length === 0) return null;
+  return (
+    <ul className="v-sbx__warnings" role="list">
+      {p.warnings.map((w, i) => <li key={i}><Text as="span" variant="body-sm">{C.warning[w.code] ?? C.warningOther}</Text> <code className="v-prov__path">{w.path}</code></li>)}
+    </ul>
+  );
+}
+
+/** How an apply a crash cut short was finished, before this plan was read. Welcome and Settings show it from
+ *  `useSandboxPlan`'s `recovered`. */
+export function Recovered({ r }: { r: SandboxResult }) {
+  return (
+    <div role="status">
+      <Text variant="body-sm" muted>{C.recovered}</Text>
+      <Text variant="body-sm">{r.reason === "settings_changed" ? C.settingsChanged : C.outcome[r.outcome] ?? C.outcome.broken}</Text>
+      {r.backup && r.outcome !== "applied" && <Text variant="body-sm" muted>{C.backup(r.backup)}</Text>}
+    </div>
+  );
+}
+
+function Result({ r }: { r: SandboxResult }) {
+  return (
+    <>
+      <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{r.reason === "settings_changed" ? C.settingsChanged : C.outcome[r.outcome] ?? C.outcome.broken}</Text></p>
+      {r.doctor && r.doctor.lines.length > 0 && (
+        <pre className="v-setup__output" aria-label={C.doctorLines}>{r.doctor.lines.join("\n")}</pre>
+      )}
+      {r.backup && <Text variant="body-sm" muted>{C.backup(r.backup)}</Text>}
+      {r.outcome === "applied" && <Text variant="body-sm" muted>{C.restart}</Text>}
+    </>
+  );
+}
+
+/** Settings > Providers: the sandbox's state and the sheet. */
+export function SandboxPanel() {
+  const sb = useSandboxPlan();
+  // The session's last apply, shared with the setup Safety step: after a broken one the chip never reads On.
+  const last = useFacts(false).sandboxLastApply?.outcome ?? null;
+  const state = sandboxState(sb.answer, last);
+  // Once an apply ran, the sheet stays so its result (the check's lines, the backup, the restart note) is still there
+  // after the refreshed state reads On.
+  const [applied, setApplied] = useState(false);
+  const chip = state === "on" ? "installed" : state === "off" || state === "weakened" || state === "failed" ? "broken" : "manual";
+  return (
+    <section aria-labelledby="v-settings-sandbox" className="v-panel v-settings__checks">
+      <div className="v-panel__bar">
+        <h2 id="v-settings-sandbox" className="v-panel__title">{C.title}</h2>
+        <span className="v-panel__end"><span className="v-setup__state" data-state={chip}>{C.state[state]}</span></span>
+      </div>
+      <div className="v-panel__body v-prov__list">
+        <Text variant="body-sm" muted>{C.lede}</Text>
+        {/* No second retry box on the page: "Review the change" below reads the plan again. */}
+        {sb.error && <Text variant="body-sm" muted>{`${C.failed} ${sb.error}`}</Text>}
+        {sb.recovered && <Recovered r={sb.recovered} />}
+        {(state !== "on" || applied) && <SandboxSheet verify={last !== null} done={(r) => { setApplied(true); noteSandboxApply(r); void sb.afterApply(r); }} />}
+      </div>
+    </section>
+  );
+}

@@ -56,7 +56,7 @@
     "agents": "global"
   },
   "caps": {
-    "active_runs": 1,
+    "active_runs": 6,
     "workers_per_run": 16,
     "editable": false
   },

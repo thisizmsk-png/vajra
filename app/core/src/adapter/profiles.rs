@@ -136,6 +136,13 @@ pub const CLAUDE_UNPROVEN: Unsupported = Unsupported {
     detail: "Vajra hasn't verified this Claude Code version with its worker settings yet. Use a verified version, or a Codex worker.",
 };
 
+/// #186 L1: the Claude Code file changed between a worker's version check and its spawn (an update, or a swap).
+/// Nothing ran; the next dispatch asks the new file afresh.
+pub const CLAUDE_CHANGED: Unsupported = Unsupported {
+    reason: "claude_changed",
+    detail: "Claude Code changed on disk between Vajra's version check and the worker's start, so the worker wasn't started. Try again.",
+};
+
 /// What `claude_worker_flag_shape` hashes: the worker flag file and the worker argv, both built by the real builders
 /// over fixed placeholders (paths, session id, prompt, a writer's full tool list). The same on every machine and for
 /// every ticket, and changed by any change to the deny-rule tables, the hooks, the flag's fields, or the argv flags S4
@@ -340,7 +347,7 @@ pub fn codex_profile_name() -> std::io::Result<String> {
     Ok(format!("vajra-{}", crate::control::nonce::random_hex(8)?))
 }
 
-fn valid_profile_name(n: &str) -> bool {
+pub(crate) fn valid_profile_name(n: &str) -> bool {
     n.strip_prefix("vajra-").is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
 }
 
@@ -1367,6 +1374,14 @@ pub fn codex_lead_marker(data_real: &Path, profile: &str) -> PathBuf {
 /// entry, the marker with them), so ANY such file ends the Lead, even beside a marked file that passes. A marked file
 /// that fails ends it at once. With neither, the read-back waits.
 pub fn codex_lead_verdict(rollouts: &[String], want: &CodexWant, marker: &Path) -> LeadVerdict {
+    codex_lead_verdict_among(rollouts, want, marker, &[])
+}
+
+/// `codex_lead_verdict` beside other live plain Codex Leads of this app in the same project (ADR-15 D5a: a project
+/// runs many runs at once). `siblings` are their markers. A file whose first turn lists a sibling's marker is that
+/// Lead's own, with its Vajra profile in force (a sandbox flag drops every entry, the marker with it), and is judged by
+/// that Lead's own read-back: it is skipped here, never taken for an unmarked session. Every other rule is unchanged.
+pub fn codex_lead_verdict_among(rollouts: &[String], want: &CodexWant, marker: &Path, siblings: &[PathBuf]) -> LeadVerdict {
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let cwd = canon(&want.cwd);
     let (mut applied, mut unmarked) = (false, false);
@@ -1379,10 +1394,16 @@ pub fn codex_lead_verdict(rollouts: &[String], want: &CodexWant, marker: &Path) 
             continue;
         }
         let Some(tc) = first("turn_context") else { continue };
-        let marked = tc.pointer("/payload/file_system_sandbox_policy/entries").and_then(Value::as_array).is_some_and(|es| {
-            es.iter().any(|e| matches!(e["access"].as_str(), Some("none" | "deny")) && e.pointer("/path/path").and_then(Value::as_str).is_some_and(|s| Path::new(s) == marker))
-        });
-        if !marked {
+        let lists = |m: &Path| {
+            tc.pointer("/payload/file_system_sandbox_policy/entries").and_then(Value::as_array).is_some_and(|es| {
+                es.iter().any(|e| matches!(e["access"].as_str(), Some("none" | "deny")) && e.pointer("/path/path").and_then(Value::as_str).is_some_and(|s| Path::new(s) == m))
+            })
+        };
+        if !lists(marker) {
+            // Another live Lead's own session (its marker is shown, so its profile is in force): not this Lead's to judge.
+            if siblings.iter().any(|s| s.as_path() != marker && lists(s)) {
+                continue;
+            }
             unmarked = true;
             continue;
         }

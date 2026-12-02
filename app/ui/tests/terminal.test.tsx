@@ -347,3 +347,61 @@ describe("TerminalDock", () => {
     expect(screen.getByRole("status").textContent).toBe(S.terminal.busy);
   });
 });
+
+// V162-5: a hyperlink a program prints (OSC 8) never reaches xterm's own handler (the browser's confirm, then a new
+// window for any scheme). The view's handler offers only a web address, in the same dialog and core opener as Markdown.
+describe("terminal hyperlinks", () => {
+  type Handler = { activate: (e: MouseEvent, uri: string) => void; allowNonHttpProtocols?: boolean };
+  beforeEach(() => {
+    // jsdom has no modal dialog: model showModal/close the way browsers do (as base.test.tsx does).
+    HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
+    HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) { this.removeAttribute("open"); this.dispatchEvent(new Event("close")); };
+  });
+  const click = (x: FakeXterm, uri: string) => act(() => (x.options.linkHandler as Handler).activate(new MouseEvent("click"), uri));
+
+  it("sets its own link handler, http(s) only", async () => {
+    const { x } = await opened();
+    const h = x.options.linkHandler as Handler | undefined;
+    expect(h && typeof h.activate).toBe("function");
+    expect(h?.allowNonHttpProtocols).toBe(false);
+  });
+
+  it("asks before opening a web link, and only the core opens it", async () => {
+    const native = vi.spyOn(window, "confirm");
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    const { f, x } = await opened({ files_open_link: { opened: true } });
+    click(x, "https://example.com/osc8-proof");
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("https://example.com/osc8-proof");
+    expect(f.named("files_open_link")).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: S.files.md.linkOpen }));
+    await waitFor(() => expect(f.named("files_open_link")).toEqual([{ cmd: "files_open_link", args: { url: "https://example.com/osc8-proof" } }]));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(native).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    native.mockRestore();
+    open.mockRestore();
+  });
+
+  it("drops anything that is not a web address, with no dialog", async () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    const { f, x } = await opened({ files_open_link: { opened: true } });
+    for (const uri of ["file:///etc/passwd", "javascript:alert(1)", "vscode://x", "https://user:pw@example.com/", "not a url"]) {
+      click(x, uri);
+    }
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(f.named("files_open_link")).toEqual([]);
+    expect(open).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
+  it("cancel opens nothing", async () => {
+    const { f, x } = await opened({ files_open_link: { opened: true } });
+    click(x, "http://127.0.0.1:8080/admin");
+    await screen.findByRole("alertdialog");
+    expect(screen.getByText(S.files.md.linkLocal)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(f.named("files_open_link")).toEqual([]);
+  });
+});

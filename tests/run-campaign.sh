@@ -13,6 +13,10 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/vajra-campaign-XXXXXX")"
 trap '[ -s "$WORK/hang.pid" ] && kill "$(cat "$WORK/hang.pid")" 2>/dev/null; rm -rf "$WORK"' EXIT
 export HOME="$WORK"
 C() { "$BASH_BIN" "$SCRIPT" "$@"; }
+# Every holds-key call is bounded: a run that has not ended in HK_SECS is killed (SIGALRM, exit 142), so a hang fails
+# its check instead of stopping the suite. perl's alarm survives the exec, and macOS ships no timeout command.
+HK_SECS=15
+HK() { /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 127' "$HK_SECS" "$BASH_BIN" "$SCRIPT" "$@"; }
 CD="$HOME/.claude/vajra/campaigns"
 
 PASS=0; FAIL=0
@@ -326,6 +330,91 @@ for vd_case in "0:$VSIG" "3:$(printf '%064d' 0)" "2:"; do
   [ -z "$(ls -A "$VT")" ]; check "verify-digest: no vajra-digest.* temp file left after exit $want" $?
 done
 [ ! -s "$WORK/vd-err-0" ]; check "verify-digest: a valid check writes nothing to stderr (no unbound variable from the trap)" $?
+
+# --- holds-key: does this content carry the key (stdin only; exit 0 no, 3 yes, 2 misuse; prints nothing) ---
+printf 'innocent text\n' | HK holds-key >"$WORK/hk-out" 2>&1; check "holds-key: other content is exit 0" $?
+[ ! -s "$WORK/hk-out" ]; check "holds-key: prints nothing" $?
+printf '%s\n' "$KEY" | HK holds-key >"$WORK/hk-out" 2>&1; [ $? -eq 3 ]; check "holds-key: the key file's content is exit 3" $?
+! grep -qF "$KEY" "$WORK/hk-out"; check "holds-key: the key is never printed" $?
+printf 'before %s after' "$KEY" | HK holds-key >/dev/null 2>&1; [ $? -eq 3 ]; check "holds-key: the key inside other text is exit 3" $?
+printf '%s' "$KEY" | tr 'a-f' 'A-F' | HK holds-key >/dev/null 2>&1; [ $? -eq 3 ]; check "holds-key: the key in capitals is exit 3" $?
+{ printf '\0\1bin'; printf '%s' "$KEY"; } | HK holds-key >/dev/null 2>&1; [ $? -eq 3 ]; check "holds-key: the key in binary content is exit 3" $?
+printf '%s' "$KEY" | fold -w 16 | sed 's/^/  /' | HK holds-key >/dev/null 2>&1; [ $? -eq 3 ]; check "holds-key: the key broken over indented lines is exit 3" $?
+printf '%s' "${KEY%?}" | HK holds-key >/dev/null 2>&1; check "holds-key: part of the key is exit 0" $?
+printf '' | HK holds-key >/dev/null 2>&1; check "holds-key: empty input is exit 0" $?
+printf 'x' | HK holds-key extra >/dev/null 2>&1; [ $? -eq 2 ]; check "holds-key: any argument is exit 2" $?
+head -c 1048577 /dev/zero | HK holds-key >/dev/null 2>&1; [ $? -eq 2 ]; check "holds-key: over 1 MiB is exit 2" $?
+head -c 1048576 /dev/zero | HK holds-key >/dev/null 2>&1; check "holds-key: exactly 1 MiB is checked (exit 0)" $?
+HKH="$WORK/hk-home"; mkdir -p "$HKH"
+printf 'x' | HOME="$HKH" HK holds-key >/dev/null 2>&1; check "holds-key: no key file is exit 0" $?
+[ ! -e "$HKH/.claude/vajra/.hmac-key" ]; check "holds-key: never creates a key" $?
+head -c 1048577 /dev/zero | HOME="$HKH" HK holds-key >/dev/null 2>&1; [ $? -eq 2 ]; check "holds-key: over 1 MiB is exit 2 with no key file too" $?
+# bhishma M1: a key file that is there but cannot be read is a failure (exit 1), never a clean "no".
+HKK="$WORK/hk-keys"; mkdir -p "$HKK/.claude/vajra"
+cp "$HOME/.claude/vajra/.hmac-key" "$HKK/.claude/vajra/.hmac-key"; chmod 000 "$HKK/.claude/vajra/.hmac-key"
+printf 'x' | HOME="$HKK" HK holds-key >/dev/null 2>&1; [ $? -eq 1 ]; check "holds-key: an unreadable key file is exit 1" $?
+rm -f "$HKK/.claude/vajra/.hmac-key"; mkdir -p "$HKK/.claude/vajra/.hmac-key/x"
+printf 'x' | HOME="$HKK" HK holds-key >/dev/null 2>&1; [ $? -eq 1 ]; check "holds-key: a key path that is a folder is exit 1" $?
+rm -rf "$HKK/.claude/vajra/.hmac-key"; : > "$HKK/.claude/vajra/.hmac-key"
+printf 'x' | HOME="$HKK" HK holds-key >/dev/null 2>&1; [ $? -eq 1 ]; check "holds-key: an empty key file is exit 1" $?
+rm -f "$HKK/.claude/vajra/.hmac-key"; ln -s "$WORK/nowhere" "$HKK/.claude/vajra/.hmac-key"
+printf 'x' | HOME="$HKK" HK holds-key >/dev/null 2>&1; [ $? -eq 1 ]; check "holds-key: a key path that is a dangling link is exit 1" $?
+# bhishma recheck: a folder on the way that cannot be searched hides the key; that is exit 1, never "absent".
+rm -f "$HKK/.claude/vajra/.hmac-key"; cp "$HOME/.claude/vajra/.hmac-key" "$HKK/.claude/vajra/.hmac-key"
+chmod 000 "$HKK/.claude/vajra"
+printf 'x' | HOME="$HKK" HK holds-key >/dev/null 2>&1; rc=$?; chmod 700 "$HKK/.claude/vajra"
+[ "$rc" -eq 1 ]; check "holds-key: a state folder without its search bit is exit 1" $?
+chmod 000 "$HKK/.claude"
+printf 'x' | HOME="$HKK" HK holds-key >/dev/null 2>&1; rc=$?; chmod 700 "$HKK/.claude"
+[ "$rc" -eq 1 ]; check "holds-key: a .claude folder without its search bit is exit 1" $?
+HKN="$WORK/hk-noclaude"; mkdir -p "$HKN"
+printf 'x' | HOME="$HKN" HK holds-key >/dev/null 2>&1; check "holds-key: no .claude folder at all is exit 0 (truly absent)" $?
+# bhishma L1: the candidate bytes never go to the shared temp folder, and no copy is left in the key's folder.
+HKT="$WORK/hk-tmp"; mkdir -p "$HKT"
+printf '%s' "$KEY" | TMPDIR="$HKT" HK holds-key >/dev/null 2>&1
+[ -z "$(ls -A "$HKT")" ]; check "holds-key: nothing is written to the temp folder" $?
+[ -z "$(ls -A "$HOME/.claude/vajra" | grep '^\.holds-key\.')" ]; check "holds-key: no copy left in the key's folder" $?
+# A copy left by a run killed at the timeout is swept once it is over a minute old.
+: > "$HOME/.claude/vajra/.holds-key.stale1"; touch -t 202001010000 "$HOME/.claude/vajra/.holds-key.stale1"
+printf 'x' | HK holds-key >/dev/null 2>&1
+[ ! -e "$HOME/.claude/vajra/.holds-key.stale1" ]; check "holds-key: an old copy from a killed run is swept" $?
+# A copy cut short (here a file-size limit of 8 blocks, 8 KiB in bash's 1024-byte blocks, standing in for a full disk) with the key past the cut is exit 1, not 0.
+{ head -c 8192 /dev/zero | tr '\0' 'a'; printf '%s' "$KEY"; } | (trap '' XFSZ; ulimit -f 8; HK holds-key >/dev/null 2>&1); rc=$?
+[ "$rc" -eq 1 ]; check "holds-key: a copy that cannot be written in full is exit 1" $?
+[ -z "$(ls -A "$HOME/.claude/vajra" | grep '^\.holds-key\.')" ]; check "holds-key: no copy left after a failed write" $?
+# Stand-ins for a failing tr or grep. The script pins PATH, so each is a shell function, sourced and exported in a child
+# bash that runs the script (bash imports exported functions). Each touches only the exact call under test, drains its
+# input like the real tool (so the writer sees no broken pipe), and the run is bounded: a stand-in can never hang the
+# suite. hk_shim_run passes (status 0) only when holds-key exits exactly 1 within the bound.
+hk_shim_run() {
+  local shim="$1" input="$2" fn="$3"
+  bounded_cmd 10 "$BASH_BIN" -c '. "$1"; export -f "$2"; "$3" "$4" holds-key < "$5" >/dev/null 2>&1; [ $? -eq 1 ] && exit 7; exit 0' \
+    _ "$shim" "$fn" "$BASH_BIN" "$SCRIPT" "$input"
+}
+# bhishma: the whitespace-free pass (the script's tr with its literal whitespace list) stopping part way and failing,
+# with the key, spaced out, past where it stops: exit 1, never a "no".
+cat > "$WORK/hk-shim-tr.sh" <<'SHIM'
+tr() {
+  if [ "${1:-}" = -d ] && [ "${2:-}" = ' \t\r\n\v\f' ]; then command head -c 64; return 1; fi
+  command tr "$@"
+}
+SHIM
+{ head -c 4096 /dev/zero | tr '\0' 'a' | fold -w 40; printf '%s' "$KEY" | fold -w 8 | sed 's/^/ /'; } > "$WORK/hk-spaced"
+hk_shim_run "$WORK/hk-shim-tr.sh" "$WORK/hk-spaced" tr; check "holds-key: a tr that fails part way in the whitespace-free pass is exit 1" $?
+# Positive control: a grep that can never match when given the key as its pattern (broken, or swapped for one that
+# answers no) is exit 1, not a "no". Other grep calls in the script are left alone.
+cat > "$WORK/hk-shim-grep.sh" <<'SHIM'
+grep() {
+  case " $* " in *" -f - "*) command cat >/dev/null; return 1 ;; esac
+  command grep "$@"
+}
+SHIM
+printf 'innocent text\n' > "$WORK/hk-plain"
+hk_shim_run "$WORK/hk-shim-grep.sh" "$WORK/hk-plain" grep; check "holds-key: a grep that cannot find the key in the key itself is exit 1" $?
+# With no key file, an input that cannot be read in full is still an error, not a size.
+# A folder as stdin makes the read itself fail. (A closed stdin is no test: it is reopened before the script runs.)
+HOME="$HKH" HK holds-key < "$HKH" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 1 ]; check "holds-key: no key file and unreadable input is exit 1" $?
 
 # --- the active pointer is per repo: two concurrent runs in different repos never see each other's campaign ---
 if command -v git >/dev/null 2>&1; then

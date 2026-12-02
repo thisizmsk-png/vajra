@@ -81,6 +81,12 @@ impl Service {
         if ask.trim().is_empty() {
             return Err(ControlError::InvalidArgs("ask must not be blank".into()));
         }
+        // The human may type as little as they like; what reaches the engine is the ask drafted here. The engine
+        // refuses one under its minimum (`MIN_ASK_CHARS`, the workflow's own number), so a proposal that short is
+        // refused now, with what to write, and can never be started into that refusal.
+        if ask.trim().chars().count() < crate::sessions::argv::MIN_ASK_CHARS {
+            return Err(ControlError::InvalidArgs("ask is too short to start a run: draft it as a title, a Plan: and Acceptance criteria:, do not pass the human's words through unchanged".into()));
+        }
         if sanitise(&ask, &Redactor::default()) != ask {
             return Err(ControlError::InvalidArgs("ask must be plain text (no control or invisible characters)".into()));
         }

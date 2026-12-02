@@ -1,6 +1,6 @@
 # What Vajra Desktop reads, writes and sends
 
-Plain answers, checked against the code on `ao/integration/batch-3`. Each claim names the file that does it. Where a claim
+Plain answers, checked against the code on `ao/integration/batch-5`. Each claim names the file that does it. Where a claim
 is not true yet, it says so. This describes the macOS app in `app/`; the Claude Code skill is covered by
 [SECURITY.md](../../SECURITY.md).
 
@@ -11,11 +11,11 @@ is not true yet, it says so. This describes the macOS app in `app/`; the Claude 
   else that leaves your Mac is done by the tools it launches (Claude Code, Codex, `gh`) under your own sign-ins.
 - There is no telemetry, analytics, crash upload or auto-update code in the app. See "Nothing else leaves" for what that
   rests on, and what it cannot cover.
-- The guard and the Claude Code sandbox protect Claude workers that Claude Code's own campaign starts; the app's own Claude
-  worker dispatch is off at this base. **Codex seats run outside the Vajra guard today**, and the app says so on the card.
+- The guard and the Claude Code sandbox protect Claude workers. **Codex seats run outside the Vajra guard**, with your own
+  Codex setup, and the app says so on the card. Vajra makes no claim that a Codex worker is kept from reading the signing key.
 
-**Keep this page in step with the code.** It cites batch-3. Re-check it when #216 (the Codex profile) or #224 (in-app Claude
-workers, and the S4 proof) lands, because both change claims here.
+**Keep this page in step with the code.** It cites batch-5. Re-check it whenever the Codex profile, the Claude worker
+settings or the seat card text changes.
 
 ## What it reads
 
@@ -64,9 +64,9 @@ a log or this process's memory; only four usage numbers are kept. No key saved m
 do; that is the point of the app. Vajra does not add a proxy or forward your keys. Sessions see `PATH, HOME, LANG, TERM, USER,
 SHELL` (`app/core/src/sessions/mod.rs`, `ENV_ALLOW`), and a launch may add three more, from a fixed list
 (`EXTRA_ENV_ALLOW` in the same file): `CODEX_HOME` (a Vajra-owned one for a gateway seat), `CLAUDE_CONFIG_DIR`, and a
-per-ticket `TMPDIR`. None of them is a key. A Codex worker's network follows its seat's setting
-(`sandbox_workspace_write.network_access`), and the card says "Internet on for this worker" when it is on
-(`app/core/src/adapter/profiles.rs`, `app/core/src/desktop/seat_start.rs`). Three more things leave your Mac that are easy to miss:
+per-ticket `TMPDIR`. None of them is a key. A Codex worker's sandbox internet follows its seat's network switch (the
+`network` setting of its per-launch profile), and the card says "Internet on for this worker" when it is on
+(`app/core/src/adapter/profiles.rs`, `app/core/src/desktop/seat_start.rs`). Your own Codex web search setting is not changed. Three more things leave your Mac that are easy to miss:
 
 - **A Codex gateway seat sends its prompts and code to OpenRouter**, under the key you saved (`app/core/src/providers/codex_home.rs`,
   `DEFAULT_BASE_URL`).
@@ -99,15 +99,64 @@ Claude settings and credentials, the app's own data folder, `~/.ssh`, `~/.aws`, 
 `~/.docker/config.json`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, plus `.env` and SSH key files in the
 repo, and every other project's folder (`app/core/src/control/lead_settings.rs`). It will not start unless the install
 doctor passes and reports Claude Code's OS sandbox as active with its write-deny on the app's data folder; otherwise the app
-says "Asking the Director-General needs the Claude Code sandbox. Run /sandbox in Claude Code, then retry."
-(`app/core/src/desktop/lead.rs`, `doctor_ok`, `SANDBOX_NEEDED`).
+refuses the ask with `reason: "sandbox_off"`, `action: "enable_sandbox"` and a "Turn on the safety sandbox" button; a
+doctor that fails outright answers `reason: "doctor_failed"` (setup not finished) instead (`app/core/src/desktop/lead.rs`,
+`doctor_ok`; `SANDBOX_NEEDED` in `app/core/src/control/lead.rs`).
 
-**Claude workers.** Two cases, and only the first is true at this base:
+**Turning the sandbox and the guard hooks on (AC-3.4.10).** Welcome, Settings > Providers and the Director-General's
+refusal offer the same sheet: one change, one approval, for two blocks. The core reads two engine files, the `settings`
+block of `~/.claude/skills/vajra/config/sandbox.json` (the file `scripts/enable-sandbox.sh` prints) and the `hooks` block
+of `~/.claude/skills/vajra/hooks/hooks.json` (the file `scripts/install.sh` merges). Both are pinned: the installed copy
+must hold exactly the bytes compiled into the app, which its build packs into the bundled engine from the same tree, or
+nothing is offered (`policy_changed`, `hooks_changed`; install or update the engine first). The policy may name only the
+`sandbox` key and nothing that loosens it (strict mode stated, no excluded commands, no Unix sockets, no weaker nested
+sandbox, no ignored violations, no wildcard domain), and every hook must be one of the engine's own scripts. Each
+script the hooks file runs is pinned the same way: the installed copy must be this build's, byte for byte, a regular
+file with no link on its path (`hook_script_changed`). A `disableAllHooks` that turns every hook off is turned back
+off as a change of its own in the diff, and while the settings file has it on the hooks never read as confirmed.
 
-- Workers that Claude Code's own campaign starts (the Vajra skill's workflow) run with the Vajra guard.
-- **The app's own Claude worker dispatch is off at this base.** It stays off until the flag for Claude Code spike S4 passes
-  (`CLAUDE_WORKER_S4_PASSED` is `false` in `app/core/src/adapter/profiles.rs`) and #224 lands, which also changes how those
-  workers load settings and use the sandbox. This page needs updating when they do.
+The sandbox block merges into `~/.claude/settings.json` in memory: objects key by key, a list keeps every entry the user
+has and gains the policy's, a plain value the policy names takes the policy's value, and a key the policy doesn't name is
+never touched. The hooks block merges the way `install.sh` does, with one difference: a Vajra hook is one whose command
+is exactly the registered form, `bash "$HOME/.claude/skills/vajra/hooks/<name>.sh"`, so a user's own wrapper that names
+that path is theirs and is never stripped; per event, when the user's Vajra hooks already match the engine's nothing changes, otherwise the
+stale ones come out and the engine's groups are appended. Every hook of the user's own stays where it is. A value of
+another shape, a settings file that is a link or not a JSON object, or an engine file reached through a link is refused
+(the sheet says why). The sheet shows every change as a diff, and names any socket setting of the user's own that the
+merge keeps and that lets a sandboxed command reach this app's socket (`allowAllUnixSockets`, or an `allowUnixSockets`
+entry over the app data folder). It also names the user's own settings that weaken the sandbox (excluded commands,
+ignored violations, a weaker nested sandbox, Unix sockets, a wildcard domain); with any of them the state reads "Your
+settings weaken this", never On, though setup is not held back by the owner's choice.
+
+Apply mints a single-use consent token for that plan's hash (the one-click installs' consent, two minutes); the core
+recomputes the plan and needs the same hash, refuses while a run, session, Director-General ask, open campaign or
+terminal is live, copies the old file to `<data>/sandbox-backups/settings-<ms>.json` (0600), writes a journal
+(`<data>/sandbox-backups/pending.json`), writes the merge atomically, reads it back and runs `vajra-doctor.sh`. It keeps
+the change only if the doctor confirms every block it changed: the denyWrite rule active for the sandbox, every hook
+registration a PASS with the guard failing closed for the hooks. The PASS counts only if every pinned engine file still
+holds the bytes the plan was checked against once the doctor has run; otherwise the change is rolled back with reason
+`engine_changed`. On a rollback it reads the file again and, only if it is still the file the apply wrote (same
+identity and bytes), stages the old bytes in a new side file with a random name and exchanges the two in one swap
+rename, so the settings file is never missing; it then checks the file swapped out is that write, or swaps it straight
+back. With no earlier file, the move aside is itself the restore. A file edited while the doctor ran, or saved while
+the old bytes were being staged, is kept as it is and reported `broken` with reason `settings_changed` and the backup
+to restore by hand. A crash after the write leaves the journal; the next plan or apply finishes it by the doctor's
+verdict (keep, or restore from the backup checked against the journal's hash) and the sheet shows how. Like an apply,
+that recovery runs only while nothing is live and with the engine exclusion held; a busy moment leaves the journal for
+later. When the file holds the crashed apply's bytes but can't be shown to be its write (a hard link, say), recovery
+reports `broken` with reason `not_ours` and writes nothing. Setup's Safety step and the Settings chip keep an apply that
+did not land (rolled back or broken) over a later plan that reads On, and the Safety step needs the doctor's sandbox
+row too: a clear "off" there keeps the step from Ready. One audit line records the outcome, the blocks and the number of changes. The three
+commands (`sandbox_plan`, `sandbox_consent`, `sandbox_apply`) are main-window only; no MCP tool or control message
+reaches them (`app/core/src/providers/install/sandbox.rs`, `app/core/src/desktop/sandbox.rs`).
+
+**Claude workers.** They run with the Vajra guard, in Claude Code's sandbox, with `--setting-sources ""` so no settings file
+of yours can widen that sandbox (`app/core/src/adapter/profiles.rs`). From your own Claude Code settings file a worker keeps
+your default model, a fixed list of model-routing variables (a gateway or cloud-provider base URL and model names), and the
+sandbox read denies you set there.
+Keys, tokens, proxy variables, permissions, hooks and MCP servers are not carried, so your Claude Code MCP servers do not load
+for a worker (`CLAUDE_NOTE` in `app/core/src/desktop/seat_start.rs`). The same guard also runs on workers that Claude Code's
+own campaign starts (the Vajra skill's workflow).
 
 Under the guard, a worker is blocked from dangerous or self-modifying commands, writes to the
 skill's files and settings, and the ways it knows of to read the signing key. The list is in
@@ -115,30 +164,34 @@ skill's files and settings, and the ways it knows of to read the signing key. Th
 be complete, and **the OS sandbox is the enforced boundary, which is opt-in** (`/sandbox` in Claude Code, or
 `scripts/enable-sandbox.sh`). The first-run checks show whether it is on (`preflight.rs`).
 
-**Codex workers.** Codex's own `workspace-write` sandbox applies, so a worker can write in its worktree only
-(`app/core/src/sessions/argv.rs`, `app/core/src/adapter/profiles.rs`). **That is the whole of it, with two caveats:** the
-worker's network follows its seat's setting (`sandbox_workspace_write.network_access`), so it may have internet; and your own
-Codex MCP servers and `notify` hook run outside that sandbox, with the worker (`CODEX_WARNING` in
-`app/core/src/desktop/seat_start.rs`). The Vajra guard does not run on Codex workers.
+**Codex workers.** Each launch gets a fresh Codex permission profile that Vajra builds (`codex_profile_overrides` in
+`app/core/src/adapter/profiles.rs`). It lets the worker read the disk, write only in its worktree and its ticket temp folder,
+and hides the Vajra state folder and the app data folder, as defense in depth. Three things follow:
+
+- The sandbox's internet follows the seat's network switch. Your own Codex web search setting is not changed.
+- Codex keeps your own setup: your MCP servers, hooks, plugins and `notify` setting stay on and run with the worker,
+  outside that sandbox (`CODEX_WORKER_USER` in the same file, and `CODEX_WARNING` in `app/core/src/desktop/seat_start.rs`).
+- **Vajra makes no claim that a Codex worker cannot read the signing key.** Your own tools run outside the profile, so the
+  profile cannot promise it. The Vajra guard does not run on Codex workers.
 
 ## What is not guarded, and why
 
-- **Codex seats run outside the Vajra guard.** The seat card says: "Runs outside the Vajra guard. Can read your files,
-  including Vajra's signing key. With that key it could fake Vajra's records and approvals, not only test results. It can
-  write only in its worktree. Your own Codex tools (MCP servers, notify) run with it, outside its sandbox."
-  (`app/core/src/desktop/seat_start.rs`, `CODEX_WARNING`). A per-launch Codex profile that denies the Vajra folders is
-  open work (pull request #216) and is **not merged**, so do not rely on it yet.
-- **Codex on a ChatGPT login is the case where that cannot be proven.** For a Codex seat on your ChatGPT sign-in, the app
-  cannot check the settings your workspace may manage in the cloud, and `codex login status` does not say which plan you
-  are on, so a workspace login cannot be told from a personal one. The owner's decision (13 Nov 2026) is that such a seat
-  launches, is marked not guarded, and shows that reason on its card, instead of refusing every ChatGPT login. API-key
-  logins and the gateway route stay checkable. This lands with #216 (the constant `CODEX_CLOUD_REFUSES_LAUNCH` there flips
-  it to refusing). Until #216 merges, every Codex seat carries the warning above.
+- **Codex seats run outside the Vajra guard.** The seat card says: "Runs outside the Vajra guard, with your own Codex
+  settings. Your Codex tools (MCP servers, hooks, plugins, notify) run with it, outside its sandbox. Its sandbox's internet
+  follows this seat's switch. Web search and your Codex tools (MCP, hooks, notify) aren't limited by it. It isn't guarded
+  against reading Vajra's signing key, and with that key it could fake Vajra's records and approvals, not only test results."
+  (`app/core/src/desktop/seat_start.rs`, `CODEX_WARNING`). The per-launch profile hides the Vajra folders, but Vajra does not
+  count a Codex run as guarded and does not say the key is out of its reach. The owner chose this on 13 Nov 2026: Codex
+  keeps your extras, and no key claim is made.
+- **Codex on a ChatGPT login is not told apart.** For a Codex seat on your ChatGPT sign-in, the app cannot check the
+  settings your workspace may manage in the cloud, and `codex login status` does not say which plan you are on. The owner's
+  decision (13 Nov 2026) is that such a seat launches instead of being refused. **Not done yet:** the app shows no
+  ChatGPT-specific reason on the card. Every Codex seat, ChatGPT or not, gets the one generic warning above.
 - **The signing key is guarded, not yet sandboxed.** The proof record says so: "Checked by Vajra on this Mac. The signing
   key is guarded, not yet sandboxed." A record whose evidence ran outside the guard says that too, and the app does not
   call any record more than that (`app/core/src/desktop/proof.rs`, `record_note`). The skill's knowledge ledger and practice
   log are hash-chained with that key (`SECURITY.md`); the Desktop action ledger is append-only but not hash-chained.
 - **The Claude Code sandbox is opt-in.** Without it, the guard is the only layer on a Claude worker, and the guard can be
   talked around by a command it cannot see (`SECURITY.md`, "What is not guaranteed").
-- **Your own tools run with the agents.** On each seat card the app notes that your Claude Code MCP servers, or your Codex
-  MCP servers and `notify` hook, run with it (`CLAUDE_NOTE`, `CODEX_WARNING`).
+- **Your own tools run with Codex.** On a Codex seat card the app notes that your MCP servers, hooks, plugins and `notify`
+  setting run with it (`CODEX_WARNING`). A Claude worker does not load your Claude Code MCP servers (`CLAUDE_NOTE`).

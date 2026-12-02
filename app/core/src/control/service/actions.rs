@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// What inspect_run_lead says for a run whose Run lead thread the app cannot read.
+pub(super) const LEAD_THREAD_UNAVAILABLE: &str =
+    "this run's Run lead runs on Codex; the app does not read its thread, so no lines are shown";
+
 impl Service {
     // ------------------------------------------------------------ read actions
 
@@ -13,9 +17,17 @@ impl Service {
             .flat_map(|s| s.workers.iter().map(move |w| (s.id.as_str(), w)))
             .map(|(sid, w)| self.worker_json(sid, w))
             .collect();
+        // ADR-15 D5a: a project runs many runs at once, so the caller sees every live run in its scope (a
+        // Director-General: all of its project's), each by run id, in a stable order. Counts only; no agent text.
+        let mut runs: Vec<Value> = self
+            .in_scope()
+            .filter(|s| run_id.is_none_or(|r| s.run_id == r))
+            .map(|s| json!({"run_id": s.run_id, "workers": s.workers.len(), "live_workers": s.workers.iter().filter(|w| !w.finished()).count()}))
+            .collect();
+        runs.sort_by(|a, b| a["run_id"].as_str().cmp(&b["run_id"].as_str()));
         let a = self.new_action(Kind::List, actor, None, now)?;
         self.record(&a, State::Done, json!({}), now)?;
-        Ok(json!({"workers": workers}))
+        Ok(json!({"runs": runs, "workers": workers}))
     }
 
     pub(super) fn worker_json(&self, sid: &str, w: &WorkerInfo) -> Value {
@@ -51,6 +63,37 @@ impl Service {
         out["lines"] = Value::Array(tail);
         out["cwd"] = json!(w.cwd);
         let a = self.new_action(Kind::Inspect, actor, Some((&sid, &w)), now)?;
+        self.record(&a, State::Done, json!({}), now)?;
+        Ok(out)
+    }
+
+    /// One run's own Run lead: its run, session, worker count and last transcript lines, every line untrusted agent
+    /// output and redacted. Read only. Only a run in the caller's scope is found: a Director-General sees its project's.
+    pub fn inspect_run_lead(&mut self, actor: Actor, run_id: &str, lines: u64) -> Result<Value> {
+        if !(1..=MAX_LINES).contains(&lines) {
+            return Err(ControlError::InvalidArgs(format!("lines must be 1..={MAX_LINES}")));
+        }
+        let now = SystemTime::now();
+        let hits: Vec<&Session> = self.in_scope().filter(|s| s.run_id == run_id).collect();
+        // Not a live run this caller may see (or, never in practice, two sessions claiming one run id): refused alike.
+        let [s] = hits.as_slice() else { return Err(ControlError::RunNotCurrent) };
+        let red = self.redactor();
+        let skip = s.lead_lines.len().saturating_sub(lines as usize);
+        let tail: Vec<Value> = s.lead_lines[skip..].iter().map(|l| untrusted(&red.clean(l))).collect();
+        let mut out = json!({
+            "run_id": s.run_id, "session_id": s.id, "role": "run_lead",
+            "workers": s.workers.len(), "live_workers": s.workers.iter().filter(|w| !w.finished()).count(),
+            "lines": tail,
+        });
+        // Never an empty thread that looks like a quiet Run lead: one the app cannot read says so.
+        if s.lead_unreadable {
+            out["thread"] = json!("unavailable");
+            out["detail"] = json!(LEAD_THREAD_UNAVAILABLE);
+        }
+        let sid = s.id.clone();
+        let mut a = self.new_action(Kind::Inspect, actor, None, now)?;
+        a.session_id = sid;
+        a.run_id = run_id.to_string();
         self.record(&a, State::Done, json!({}), now)?;
         Ok(out)
     }

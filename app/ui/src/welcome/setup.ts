@@ -1,0 +1,79 @@
+// Setup as the facts say it is, for the project you are in. One function, used by the setup view, the shell, the
+// chat's setup line and the Start screen, so they can never disagree about what is left. Pure and small: the shell
+// imports it without loading the setup view.
+import type { Preflight } from "../ipc";
+import type { SandboxAnswer } from "../sandboxContract";
+import type { EngineRow } from "../setupContract";
+import { S } from "../../strings";
+import type { Facts } from "./facts";
+import { derive, STARTABLE, STEPS } from "./model";
+import type { AgentInfo, Model, Picked, Read, Sandbox, Tools } from "./model";
+
+/** git and Python 3 are what Apple's developer tools bring. */
+export function toolsOf(pre: Preflight | null): Tools {
+  if (!pre) return "unknown";
+  const rows = pre.rows.filter((r) => r.name === "git" || r.name === "python3");
+  return rows.length > 0 && rows.some((r) => !r.ok) ? "missing" : "ok";
+}
+
+/** Each agent CLI with its sign-in. The provider list answered: an agent with no entry in it is one the core cannot
+ *  start. It failed: trust only the fixed ids. */
+export function agentsOf(f: Facts): Read<AgentInfo[]> {
+  if (f.setupError) return "failed";
+  if (!f.setup) return "loading";
+  return f.setup.rows.map((row) => {
+    const entry = f.provs.list?.find((p) => p.id === row.id);
+    return { row, login: entry?.login.state ?? "cannot_tell", startable: f.provs.list ? !!entry : STARTABLE.includes(row.id) };
+  });
+}
+
+export const engineOf = (f: Facts): Read<EngineRow> => (f.setupError ? "failed" : f.setup ? f.setup.engine : "loading");
+
+/** On when the sandbox's plan has nothing left to change; a plan that cannot be made for want of the engine waits for it. */
+export function sandboxOf(f: Facts): Read<Sandbox> {
+  const a: SandboxAnswer | null = f.sandbox;
+  if (!a) return f.settled ? "unknown" : "loading";
+  if (a.kind === "manual") return a.code === "engine_missing" ? "needsEngine" : "off";
+  if (a.plan.changes.length > 0) return "off";
+  return a.plan.warnings.length > 0 ? "weakened" : "on";
+}
+
+/** The Start checks the five steps already cover: each of these is some step's business, never a second message. */
+const COVERED = new Set(["claude", "vajra doctor", "hooks registered", "sandbox", "git", "python3", "workflow"]);
+
+export type Setup = Model & {
+  /** The sandbox is on and Vajra's own guard is not registered: the safety step says so and stays the blocker. */
+  guardOff: boolean;
+  /** Failing Start checks that are no step's business (a refused projects folder, a missing tool). */
+  other: Preflight["rows"];
+};
+
+export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
+  const last = f.sandboxLastApply?.outcome;
+  const m0 = derive({ picked, notGit, tools: toolsOf(f.pre), agents: agentsOf(f), engine: engineOf(f), sandbox: sandboxOf(f), recovered: f.sandboxRecovered?.outcome, lastApply: last && last !== "applied" ? last : null });
+  // L9: the safety step reads On from the plan, so the doctor's sandbox row is required too: a clear "off" from it
+  // (checked, not just unread) overrides the plan. That row is the safety step's business, never a second message.
+  const sbxRow = f.pre?.rows.find((r) => r.name === "sandbox");
+  const m = m0.steps.safety.ready && sbxRow && !sbxRow.ok && sbxRow.checked !== false ? reStep(m0, { ...m0.steps.safety, kind: "warn", word: S.welcome.word.warn, summary: S.welcome.safety.doctorOff, ready: false }) : m0;
+  // Only a clear "not registered" counts; a check that was not made never does.
+  const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
+  const guardOff = m.steps.engine.ready && m.steps.safety.ready && !!hooks && !hooks.ok && hooks.checked !== false;
+  const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory && !COVERED.has(r.name));
+  if (!guardOff) return { ...m, guardOff, other };
+  const C = S.welcome;
+  const steps = { ...m.steps, safety: { ...m.steps.safety, kind: "warn" as const, word: C.word.warn, summary: C.safety.guardSummary, ready: false } };
+  return { steps, first: STEPS.find((s) => !steps[s].ready) ?? null, ready: STEPS.filter((s) => steps[s].ready).length, loading: m.loading, guardOff, other };
+}
+
+/** The model with its safety step replaced, its blocker and count worked out again. */
+function reStep(m: Model, safety: Model["steps"]["safety"]): Model {
+  const steps = { ...m.steps, safety };
+  return { ...m, steps, first: STEPS.find((s) => !steps[s].ready) ?? null, ready: STEPS.filter((s) => steps[s].ready).length };
+}
+
+/** Setup is finished: all five steps, nothing else failing, nothing unread. */
+export const setupDone = (m: Setup) => m.first === null && !m.loading && m.other.length === 0;
+
+/** A step clearly needs you (or a check outside the five clearly fails). A check that could not be read is neither
+ *  done nor this: it never sends anyone to setup, and never claims setup is unfinished. */
+export const setupNeedsYou = (m: Setup) => (m.first !== null ? m.steps[m.first].kind === "warn" : m.other.length > 0);

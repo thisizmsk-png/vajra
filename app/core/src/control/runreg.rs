@@ -272,16 +272,49 @@ impl Drop for CallSlot {
     }
 }
 
+/// Which sessions a Service-route peer may reach (`RunRegistry::service_scope`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServiceScope {
+    /// The app itself or a Director-General's tree: the request's own binding decides.
+    Any,
+    /// A classic run's harness tree: only this run, whatever the request declares.
+    Run(String),
+}
+
+/// One recorded Service root: the process, the run it is bound to (if any) and its token's sha256.
+#[derive(Clone, Debug)]
+struct ServiceRoot {
+    proc: LeadProc,
+    run: Option<String>,
+    token: [u8; 32],
+}
+
+/// The token file a Director-General's `--mcp` server reads (`SERVICE_TOKEN_ENV` names its path), in its private dir.
+pub const SERVICE_TOKEN_FILE: &str = "service.token";
+
+/// A fresh Service-root token, written 0600 as `SERVICE_TOKEN_FILE` in `dir`: its path and sha256 (the app keeps only
+/// the hash). Each spawn of a root gets its own.
+pub fn write_service_token(dir: &Path) -> io::Result<(PathBuf, [u8; 32])> {
+    fsx::private_dir(dir)?;
+    let token = nonce::random_hex(32)?;
+    let path = fsx::write_atomic(dir, SERVICE_TOKEN_FILE, token.as_bytes())?;
+    Ok((path, sha256::digest(token.as_bytes())))
+}
+
 /// The live runs the socket serves `vajra-run` calls for.
 pub struct RunRegistry {
     runs: Mutex<HashMap<String, Entry>>,
     /// Leads no longer current (cleared, replaced or their run removed) whose process may still run: their trees stay
     /// held to vajra-run tools until the process is gone. Pruned as each one goes.
     fenced: Mutex<Vec<LeadProc>>,
-    /// The processes the app started to use the Service route: the Director-General's harness for each ask and a
-    /// classic run's harness. Only they, their descendants and the app itself pass `service_allowed`; a worker the app
-    /// spawns is never one, so neither it nor anything it starts can steer another session. Pruned as each one goes.
-    service_roots: Mutex<Vec<LeadProc>>,
+    /// The processes the app started to use the Service route (the Director-General's harness for each ask), each with
+    /// the hash of the token the app gave its `--mcp` server. A peer passes `service_scope` only when it descends from a
+    /// root **and** its request carries that root's token (V162-1): descent alone proves nothing, because a tool or a
+    /// shell started under the same harness descends from it too, and a same-user process can exec the app binary as
+    /// its own `--mcp` server, so no pid, parent or executable check tells the two apart. A secret it cannot read does.
+    /// A root bound to a run id (bhishma on #300, L5) is served for that run only, whatever binding a request declares;
+    /// the Director-General's roots are unbound (`None`). Pruned as each one goes.
+    service_roots: Mutex<Vec<ServiceRoot>>,
     /// The peer check; `procid::descends_from` outside tests.
     descends: Box<dyn Fn(u32, LeadProc) -> bool + Send + Sync>,
 }
@@ -304,18 +337,37 @@ impl RunRegistry {
     /// Record `pid`, a process the app just started to use the Service route, as one of its roots. Called right after
     /// the spawn, before the process can have made a tool call; a call that came earlier is refused, never let through.
     /// A pid whose stamp cannot be read (it is already gone) records nothing. The app itself and its ancestors are
-    /// refused: they would admit everything.
-    pub fn allow_service(&self, pid: u32) -> bool {
+    /// refused: they would admit everything. `token` is the sha256 of the token the app gave this root's `--mcp` server
+    /// (`write_service_token`): a request from its tree is served only with that token.
+    pub fn allow_service(&self, pid: u32, token: [u8; 32]) -> bool {
+        self.allow_service_bound(pid, None, token)
+    }
+
+    /// `allow_service` bound to `run`: the root's tree is served for that run only (bhishma on #300, L5). A run id the
+    /// caller declares is never trusted over this. No production caller today: a classic run's harness is given no
+    /// `--mcp` server, so it is no Service root at all (V162-1).
+    pub fn allow_service_for_run(&self, pid: u32, run: &str, token: [u8; 32]) -> bool {
+        crate::ids::valid_run_id(run) && self.allow_service_bound(pid, Some(run.to_string()), token)
+    }
+
+    /// Is `pid` a recorded Service root?
+    #[cfg(test)]
+    pub fn is_service_root(&self, pid: u32) -> bool {
+        crate::lock(&self.service_roots).iter().any(|r| r.proc.pid == pid)
+    }
+
+    fn allow_service_bound(&self, pid: u32, run: Option<String>, token: [u8; 32]) -> bool {
         let me = std::process::id();
         let Some(stamp) = crate::procid::start_stamp(pid) else { return false };
         if pid == me || crate::procid::descends_from(me, pid, stamp) {
             return false;
         }
         let mut roots = crate::lock(&self.service_roots);
-        roots.retain(|r| crate::procid::same_process(r.pid, r.stamp));
-        let root = LeadProc { pid, stamp };
-        if !roots.contains(&root) {
-            roots.push(root);
+        roots.retain(|r| crate::procid::same_process(r.proc.pid, r.proc.stamp));
+        let proc = LeadProc { pid, stamp };
+        // A pid is recorded once, with the first binding and token it was given: a later call cannot widen or move it.
+        if !roots.iter().any(|r| r.proc == proc) {
+            roots.push(ServiceRoot { proc, run, token });
         }
         true
     }
@@ -404,22 +456,40 @@ impl RunRegistry {
         }
     }
 
-    /// May `peer` use the Service route? Only by positive proof, an allowlist: it is still the process that connected,
-    /// it is the app itself or descends from a recorded Service root (`allow_service`: the Director-General's and a
-    /// classic run's harness, whose `--mcp` server is its child), and it is in no lead's tree, current or fenced. Being
-    /// the app's descendant is not enough: a worker the app spawns, and anything it starts, is refused. A descendant
-    /// that outlived its root is reparented away from it, so it can never prove it, on any connection.
-    pub fn service_allowed(&self, peer: Option<Peer>) -> bool {
-        let Some(p) = peer else { return false };
+    /// May `peer`, sending `token`, use the Service route? Only by positive proof, an allowlist: it is still the process
+    /// that connected, it is in no lead's tree (current or fenced), and it is the app itself, or it descends from a
+    /// recorded Service root (`allow_service`: the Director-General's harness, whose `--mcp` server is its child) **and**
+    /// sends that root's token. Being the app's descendant is not enough: a worker the app spawns, and anything it
+    /// starts, is refused. Descending from a root is not enough either (V162-1): a shell or script under the same
+    /// harness does too. A descendant that outlived its root is reparented away from it, so it can never prove it.
+    pub fn service_allowed(&self, peer: Option<Peer>, token: Option<&str>) -> bool {
+        self.service_scope(peer, token).is_some()
+    }
+
+    /// `service_allowed`, and which sessions the peer may reach: `None` when it may not use the Service route at all.
+    /// The app itself, or a peer proving an unbound root (the Director-General's), is `Any`: its request's binding
+    /// decides. A peer proving a run-bound root is `Run`: that run alone (L5). Only the root whose token the request
+    /// carries counts; with no token, or a token no root of this peer holds, it is refused.
+    pub fn service_scope(&self, peer: Option<Peer>, token: Option<&str>) -> Option<ServiceScope> {
+        let p = peer?;
         if !crate::procid::same_process(p.pid, p.stamp) || self.in_lead_tree(peer) {
-            return false;
+            return None;
         }
         let me = std::process::id();
         if p.pid == me {
-            return crate::procid::start_stamp(me) == Some(p.stamp);
+            return (crate::procid::start_stamp(me) == Some(p.stamp)).then_some(ServiceScope::Any);
         }
-        let roots: Vec<LeadProc> = crate::lock(&self.service_roots).clone();
-        roots.into_iter().any(|r| crate::procid::descends_from(p.pid, r.pid, r.stamp))
+        let sent = sha256::digest(token?.as_bytes());
+        let roots: Vec<ServiceRoot> = crate::lock(&self.service_roots).clone();
+        // Every root is compared (constant time each), so the answer's timing never says which token matched.
+        let proven = roots.into_iter().fold(None, |found, r| {
+            let ok = same_hash(&sent, &r.token);
+            if ok && found.is_none() && crate::procid::descends_from(p.pid, r.proc.pid, r.proc.stamp) { Some(r) } else { found }
+        })?;
+        Some(match proven.run {
+            None => ServiceScope::Any,
+            Some(run) => ServiceScope::Run(run),
+        })
     }
 
     /// Resume: only the new token's hash is kept.

@@ -1,10 +1,12 @@
-//! Run caps (ADR-15 2.6 step 5, owner decision D5): they replace the old "one run in the whole app" guard.
+//! Run caps (ADR-15 2.6 step 5, owner decision D5, revised by D5a on 1 Dec 2026): app-wide only.
 //!
-//! - **1 active run per project.** Two workflows on one repo fight over its branches, worktrees and base. A project
-//!   is identified by its git common dir, so a repo and its worktrees are one project (ADR-15 1.2).
-//! - **At most `max_runs` active runs in the app**: 2 by default, a setting from 1 to 4.
-//! - **A worker ceiling of 8 across concurrent runs**, on top of each run's own `maxInFlight`. A run started while no
-//!   other run is active is never held by the ceiling, so one run keeps today's 1 to 16 range.
+//! - **No per-project cap (D5a).** A project runs any number of runs at once. Each run is isolated by its run id:
+//!   its branches (`vajra/<run>/...`), worktrees, campaign, run log, lead folder and control session are its own, so
+//!   two runs in one repo never write the same file (ADR-15 D5a lists each resource).
+//! - **At most `max_runs` active runs in the app**: 6 by default, a setting from 1 to 16.
+//! - **A worker ceiling of 24 across concurrent runs**, on top of each run's own `maxInFlight`: six default runs (4
+//!   workers each) fit. A run started while no other run is active is never held by the ceiling, so one run keeps
+//!   today's 1 to 16 range.
 //!
 //! A start over a cap is **held with a reason**: it is refused with `run_held`, a reason code and plain words. It is
 //! never queued behind the user's back and nothing that is running is stopped.
@@ -13,11 +15,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-/// Default and maximum for the app-wide run cap.
-pub const DEFAULT_MAX_RUNS: u32 = 2;
-pub const MAX_MAX_RUNS: u32 = 4;
-/// Workers across all concurrent runs.
-pub const WORKER_CEILING: u32 = 8;
+/// Default and maximum for the app-wide run cap (D5a: high enough that it never feels like the old one-per-project hold).
+pub const DEFAULT_MAX_RUNS: u32 = 6;
+pub const MAX_MAX_RUNS: u32 = 16;
+/// Workers across all concurrent runs: `DEFAULT_MAX_RUNS` runs at `DEFAULT_RUN_WORKERS` each.
+pub const WORKER_CEILING: u32 = 24;
 /// What a resumed run counts against the ceiling: the workflow's own `maxInFlight` default.
 pub const DEFAULT_RUN_WORKERS: u32 = 4;
 /// The `.git` file and `commondir` are tiny; anything bigger is not git's.
@@ -44,15 +46,19 @@ impl RunLimits {
         }
     }
     pub fn to_json(self) -> Value {
-        json!({"max_runs": self.max_runs, "max_max_runs": MAX_MAX_RUNS, "runs_per_project": 1, "worker_ceiling": WORKER_CEILING})
+        // No `runs_per_project`: D5a removed that cap, and a reader that still looks for it finds none rather than a 1.
+        json!({"max_runs": self.max_runs, "max_max_runs": MAX_MAX_RUNS, "worker_ceiling": WORKER_CEILING})
     }
 }
 
-/// One active run, as the caps see it.
+/// One active run, as the caps see it. `project` is the store id pinned at launch: the caps no longer compare it
+/// (D5a), but every live run must still have one (`within_caps` refuses a start next to a run without its record).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Active {
     pub project: PathBuf,
     pub workers: u32,
+    /// The run's id when it is a classic run that `stop_run` can end; `None` for a core run under a lead.
+    pub run_id: Option<String>,
 }
 
 /// Why a start is held. `code` is stable for the UI; `detail` is shown as is.
@@ -68,14 +74,9 @@ impl Held {
     }
 }
 
-/// May a run on `project` with `workers` start next to `active`? Checked in order: the project, the app, the ceiling.
-pub fn check(limits: RunLimits, active: &[Active], project: &Path, workers: u32) -> Result<(), Held> {
-    if active.iter().any(|a| a.project == project) {
-        return Err(Held {
-            code: "project_busy",
-            detail: "This project already has a run going. It can start when that run finishes or is stopped.".into(),
-        });
-    }
+/// May a run with `workers` start next to `active`? Checked in order: the app's run count, then the worker ceiling.
+/// Which project the runs are in plays no part (D5a): another run in the same project never holds a start.
+pub fn check(limits: RunLimits, active: &[Active], workers: u32) -> Result<(), Held> {
     let n = active.len() as u32;
     if n >= limits.max_runs {
         return Err(Held {
@@ -159,7 +160,7 @@ pub fn project_key(cwd: &Path) -> PathBuf {
 /// The project key of the `.git` entry directly in `dir` (one look, no walking up): `Ok(None)` if `dir` holds none,
 /// `fallback` for a `.git` file that names no git dir. A `.git` that exists but cannot be read as what it claims to be
 /// (oversized, a FIFO or other special file, a link, an unreadable `commondir`) is `Err(())`, never a guess: reading it as
-/// "a separate project" would skip the one-run-per-project cap for a worktree of a live project.
+/// "a separate project" would key a worktree of a project as a project of its own.
 pub fn try_key_of_entry(dir: &Path, fallback: &Path) -> Result<Option<PathBuf>, ()> {
     let dot = dir.join(".git");
     match std::fs::symlink_metadata(&dot) {
@@ -219,38 +220,63 @@ mod tests {
     }
 
     fn act(p: &str, w: u32) -> Active {
-        Active { project: PathBuf::from(p), workers: w }
+        Active { project: PathBuf::from(p), workers: w, run_id: Some(format!("run-{p}")) }
+    }
+
+    /// `n` live runs, all in project `p`, `w` workers each.
+    fn same(p: &str, n: usize, w: u32) -> Vec<Active> {
+        (0..n).map(|i| Active { project: PathBuf::from(p), workers: w, run_id: Some(format!("run-{i}")) }).collect()
     }
 
     #[test]
-    fn one_run_per_project() {
-        let e = check(RunLimits::default(), &[act("/r/a/.git", 4)], Path::new("/r/a/.git"), 1).unwrap_err();
-        assert_eq!(e.code, "project_busy");
-        assert_eq!(e.to_json()["error"], "run_held");
-        assert!(check(RunLimits::default(), &[act("/r/a/.git", 4)], Path::new("/r/b/.git"), 4).is_ok(), "another project may start");
+    fn a_hold_names_no_holder_run() {
+        // D5a: no hold is about one project's run any more, so none names a run to stop.
+        let full = check(RunLimits::with_max_runs(1).unwrap(), &[act("/r/a/.git", 4)], 1).unwrap_err().to_json();
+        assert_eq!((full["error"].as_str(), full["reason"].as_str()), (Some("run_held"), Some("app_runs_full")));
+        assert!(full.get("holder_run_id").is_none(), "{full}");
+        let workers = check(RunLimits::default(), &same("/r/a/.git", 1, WORKER_CEILING), 1).unwrap_err().to_json();
+        assert!(workers.get("holder_run_id").is_none(), "{workers}");
     }
 
     #[test]
-    fn two_runs_by_default_and_the_setting_goes_up_to_four() {
-        let two = [act("/r/a/.git", 1), act("/r/b/.git", 1)];
-        assert_eq!(check(RunLimits::default(), &two, Path::new("/r/c/.git"), 1).unwrap_err().code, "app_runs_full");
-        let four = RunLimits::with_max_runs(4).unwrap();
-        assert!(check(four, &two, Path::new("/r/c/.git"), 1).is_ok());
-        let full = [act("/r/a/.git", 1), act("/r/b/.git", 1), act("/r/c/.git", 1), act("/r/d/.git", 1)];
-        assert_eq!(check(four, &full, Path::new("/r/e/.git"), 1).unwrap_err().code, "app_runs_full");
-        for bad in [0, 5, 99] {
+    fn many_runs_in_one_project_start_up_to_the_app_cap() {
+        // D5a (owner, 1 Dec 2026): another run in the same project never holds a start; only the app-wide caps do.
+        for n in 1..DEFAULT_MAX_RUNS as usize {
+            assert!(check(RunLimits::default(), &same("/r/a/.git", n, 1), 1).is_ok(), "{n} live runs in the project");
+        }
+        let e = check(RunLimits::default(), &same("/r/a/.git", DEFAULT_MAX_RUNS as usize, 1), 1).unwrap_err();
+        assert_eq!(e.code, "app_runs_full", "the app cap, never a project hold");
+        assert!(!e.detail.contains("project"), "{}", e.detail);
+    }
+
+    #[test]
+    fn six_runs_by_default_and_the_setting_goes_up_to_sixteen() {
+        assert_eq!((DEFAULT_MAX_RUNS, MAX_MAX_RUNS), (6, 16));
+        let six = same("/r/a/.git", 6, 1);
+        assert_eq!(check(RunLimits::default(), &six, 1).unwrap_err().code, "app_runs_full");
+        let top = RunLimits::with_max_runs(MAX_MAX_RUNS).unwrap();
+        assert!(check(top, &six, 1).is_ok());
+        let full = same("/r/a/.git", MAX_MAX_RUNS as usize, 1);
+        assert_eq!(check(top, &full, 1).unwrap_err().code, "app_runs_full");
+        for bad in [0, MAX_MAX_RUNS + 1, 99] {
             assert!(RunLimits::with_max_runs(bad).is_err(), "{bad}");
         }
         assert_eq!(RunLimits::with_max_runs(1).unwrap().max_runs, 1);
+        let j = RunLimits::default().to_json();
+        assert!(j.get("runs_per_project").is_none(), "no per-project cap is reported: {j}");
+        assert_eq!((j["max_runs"].as_u64(), j["worker_ceiling"].as_u64()), (Some(6), Some(24)));
     }
 
     #[test]
     fn the_worker_ceiling_holds_a_second_run_but_never_a_lone_one() {
-        assert!(check(RunLimits::default(), &[], Path::new("/r/a/.git"), 16).is_ok(), "a run alone keeps today's range");
-        let e = check(RunLimits::default(), &[act("/r/a/.git", 6)], Path::new("/r/b/.git"), 4).unwrap_err();
+        assert!(check(RunLimits::default(), &[], 16).is_ok(), "a run alone keeps today's range");
+        let used = WORKER_CEILING - 2;
+        let e = check(RunLimits::default(), &[act("/r/a/.git", used)], 4).unwrap_err();
         assert_eq!(e.code, "workers_full");
         assert!(e.detail.contains("to 2 or less"), "{}", e.detail);
-        assert!(check(RunLimits::default(), &[act("/r/a/.git", 6)], Path::new("/r/b/.git"), 2).is_ok());
+        assert!(check(RunLimits::default(), &[act("/r/a/.git", used)], 2).is_ok());
+        // The same in one project: the ceiling counts every run, whatever its project.
+        assert_eq!(check(RunLimits::default(), &same("/r/a/.git", 2, used / 2), 4).unwrap_err().code, "workers_full");
     }
 
     #[test]
@@ -261,9 +287,10 @@ mod tests {
         let w = dispatch_check(&["codex", "codex"], "codex", &caps).unwrap_err();
         assert_eq!((w.code(), w.clone()), ("account_busy", Wait::Account { account: "codex".into(), cap: 2 }));
         assert!(dispatch_check(&["codex", "codex"], "claude", &caps).is_ok(), "a cap is per account");
-        assert!(dispatch_check(&["codex"; 7], "codex", &none).is_ok(), "no default account cap");
+        let below = vec!["codex"; WORKER_CEILING as usize - 1];
+        assert!(dispatch_check(&below, "codex", &none).is_ok(), "no default account cap");
         // Caps hold across mixed providers: the ceiling counts every live worker.
-        let mixed = ["codex", "claude", "gateway-a", "codex", "claude", "gateway-a", "claude", "codex"];
+        let mixed: Vec<&str> = ["codex", "claude", "gateway-a"].iter().copied().cycle().take(WORKER_CEILING as usize).collect();
         assert_eq!(dispatch_check(&mixed, "gateway-b", &none).unwrap_err().code(), "workers_busy");
         for w in [Wait::Ceiling, Wait::Account { account: "codex".into(), cap: 2 }] {
             assert!(w.detail().starts_with("Waiting for") && !w.detail().contains("can start"), "{}", w.detail());
@@ -271,10 +298,10 @@ mod tests {
     }
 
     #[test]
-    fn two_default_runs_fit_because_leads_are_outside_the_ceiling() {
-        // Two runs of 4 workers each, each with its lead: the second start is not held.
-        assert!(check(RunLimits::default(), &[act("/r/a/.git", 4)], Path::new("/r/b/.git"), 4).is_ok());
-        let e = check(RunLimits::default(), &[act("/r/a/.git", 8)], Path::new("/r/b/.git"), 1).unwrap_err();
+    fn six_default_runs_fit_because_leads_are_outside_the_ceiling() {
+        // Six runs of 4 workers each, each with its lead: the sixth start is not held.
+        assert!(check(RunLimits::default(), &same("/r/a/.git", 5, DEFAULT_RUN_WORKERS), DEFAULT_RUN_WORKERS).is_ok());
+        let e = check(RunLimits::default(), &[act("/r/a/.git", WORKER_CEILING)], 1).unwrap_err();
         assert!(e.detail.contains("workers") && !e.detail.contains("lead"), "the held words name only workers: {}", e.detail);
     }
 

@@ -148,23 +148,23 @@ fn a_proposal_with_bad_seat_arguments_is_refused_and_writes_nothing() {
     let mut extra = w("w1", "docs");
     extra["admin"] = json!(true);
     let cases = [
-        ("empty", json!({"ask": "a", "workers": []})),
-        ("17 seats", json!({"ask": "a", "workers": sixteen})),
-        ("duplicate slot", json!({"ask": "a", "workers": [w("w1", "docs"), w("w1", "tests")]})),
-        ("slot w0", json!({"ask": "a", "workers": [w("w0", "docs")]})),
-        ("slot w01", json!({"ask": "a", "workers": [w("w01", "docs")]})),
-        ("unknown role", json!({"ask": "a", "workers": [w("w1", "architect")]})),
-        ("source from the DG", json!({"ask": "a", "workers": [src]})),
-        ("lead source", json!({"ask": "a", "lead": {"account": "claude", "source": "dg"}, "workers": [w("w1", "docs")]})),
-        ("network on lead", json!({"ask": "a", "lead": {"account": "claude", "network": true}, "workers": [w("w1", "docs")]})),
-        ("hidden char", json!({"ask": "a", "workers": [hidden]})),
-        ("model", json!({"ask": "a", "workers": [bad_model]})),
-        ("effort", json!({"ask": "a", "workers": [bad_effort]})),
-        ("long task", json!({"ask": "a", "workers": [long]})),
-        ("extra key", json!({"ask": "a", "workers": [extra]})),
-        ("max_in_flight 0", json!({"ask": "a", "max_in_flight": 0, "workers": [w("w1", "docs")]})),
-        ("max_in_flight 17", json!({"ask": "a", "max_in_flight": 17, "workers": [w("w1", "docs")]})),
-        ("lead without workers", json!({"ask": "a", "lead": {"account": "claude"}})),
+        ("empty", json!({"ask": "add a health check", "workers": []})),
+        ("17 seats", json!({"ask": "add a health check", "workers": sixteen})),
+        ("duplicate slot", json!({"ask": "add a health check", "workers": [w("w1", "docs"), w("w1", "tests")]})),
+        ("slot w0", json!({"ask": "add a health check", "workers": [w("w0", "docs")]})),
+        ("slot w01", json!({"ask": "add a health check", "workers": [w("w01", "docs")]})),
+        ("unknown role", json!({"ask": "add a health check", "workers": [w("w1", "architect")]})),
+        ("source from the DG", json!({"ask": "add a health check", "workers": [src]})),
+        ("lead source", json!({"ask": "add a health check", "lead": {"account": "claude", "source": "dg"}, "workers": [w("w1", "docs")]})),
+        ("network on lead", json!({"ask": "add a health check", "lead": {"account": "claude", "network": true}, "workers": [w("w1", "docs")]})),
+        ("hidden char", json!({"ask": "add a health check", "workers": [hidden]})),
+        ("model", json!({"ask": "add a health check", "workers": [bad_model]})),
+        ("effort", json!({"ask": "add a health check", "workers": [bad_effort]})),
+        ("long task", json!({"ask": "add a health check", "workers": [long]})),
+        ("extra key", json!({"ask": "add a health check", "workers": [extra]})),
+        ("max_in_flight 0", json!({"ask": "add a health check", "max_in_flight": 0, "workers": [w("w1", "docs")]})),
+        ("max_in_flight 17", json!({"ask": "add a health check", "max_in_flight": 17, "workers": [w("w1", "docs")]})),
+        ("lead without workers", json!({"ask": "add a health check", "lead": {"account": "claude"}})),
     ];
     for (label, args) in cases {
         invalid(&mut s, args);
@@ -178,7 +178,7 @@ fn a_dg_cannot_send_seats_while_the_core_route_is_off() {
     let (mut s, dir) = service(Some(Policy { refuse: vec![] }));
     s.set_seats_enabled(false);
     for k in ["workers", "lead", "max_in_flight"] {
-        let m = invalid(&mut s, json!({"ask": "a", k: 1}));
+        let m = invalid(&mut s, json!({"ask": "add a health check", k: 1}));
         assert!(m.contains("unknown property"), "{m}");
     }
     let names = |t: &Value| t.as_array().unwrap().iter().find(|x| x["name"] == "propose_run").unwrap()["inputSchema"]["properties"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
@@ -205,7 +205,7 @@ fn with_the_core_route_off_seats_follow_the_projects_labs_switch() {
     let (mut s, dir) = service(None);
     s.set_seats_enabled(false);
     s.set_seat_policy(Arc::new(LabsFor("k_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")));
-    let m = invalid(&mut s, json!({"ask": "a", "workers": [w("w1", "docs")]}));
+    let m = invalid(&mut s, json!({"ask": "add a health check", "workers": [w("w1", "docs")]}));
     assert!(m.contains("unknown property"), "Labs off for this project: no workers field: {m}");
     s.set_seat_policy(Arc::new(LabsFor(PA)));
     propose(&mut s, json!({"ask": "tidy the README", "workers": [w("w1", "docs")]})).unwrap();
@@ -257,11 +257,11 @@ fn an_ask_that_names_security_work_adds_a_security_reviewer_and_prefers_a_marked
 #[test]
 fn a_missing_verifier_with_no_default_is_refused() {
     let (mut s, dir) = service(None);
-    let m = invalid(&mut s, json!({"ask": "a", "lead": {"account": "claude"}, "workers": [w("w1", "docs")]}));
+    let m = invalid(&mut s, json!({"ask": "add a health check", "lead": {"account": "claude"}, "workers": [w("w1", "docs")]}));
     assert!(m.contains("verifier"), "{m}");
     assert!(open(&s).is_empty());
     // With every required seat sent, no default is needed.
-    propose(&mut s, json!({"ask": "a", "lead": {"account": "claude"}, "workers": [w("w1", "verifier"), w("w2", "reviewer")]})).unwrap();
+    propose(&mut s, json!({"ask": "add a health check", "lead": {"account": "claude"}, "workers": [w("w1", "verifier"), w("w2", "reviewer")]})).unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -269,7 +269,7 @@ fn a_missing_verifier_with_no_default_is_refused() {
 fn a_full_roster_cannot_take_the_required_seat() {
     let (mut s, dir) = service(Some(Policy { refuse: vec![] }));
     let sixteen: Vec<Value> = (1..=16).map(|n| w(&format!("w{n}"), "docs")).collect();
-    let m = invalid(&mut s, json!({"ask": "a", "workers": sixteen}));
+    let m = invalid(&mut s, json!({"ask": "add a health check", "workers": sixteen}));
     assert!(m.contains("free slot"), "{m}");
     let _ = fs::remove_dir_all(&dir);
 }
@@ -283,7 +283,7 @@ fn every_failing_seat_is_listed_in_one_answer_and_nothing_is_written() {
     a["account"] = json!("openrouter");
     let mut b = w("w2", "tests");
     b["account"] = json!("codex");
-    let r = propose(&mut s, json!({"ask": "a", "lead": {"account": "codex"}, "workers": [a, b, w("w3", "backend")]}));
+    let r = propose(&mut s, json!({"ask": "add a health check", "lead": {"account": "codex"}, "workers": [a, b, w("w3", "backend")]}));
     let Err(ControlError::Refusals(list)) = r else { panic!("{r:?}") };
     let got: Vec<(String, String)> = list.iter().map(|x| (x["seat"].as_str().unwrap().into(), x["code"].as_str().unwrap().into())).collect();
     // The default verifier seat (the role default is codex here) fails too, and the lead.

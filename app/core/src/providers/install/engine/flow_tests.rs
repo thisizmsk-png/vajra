@@ -57,6 +57,12 @@ impl World {
             ("scripts/vajra_kb.py", b"# kb".to_vec(), 0o644),
             ("hooks/session-start.sh", check.as_bytes().to_vec(), 0o755),
             ("workflows/vajra-deliver.js", format!("// deliver {version}").into_bytes(), 0o644),
+            // The agents and skills the workflows call, as the real engine bundles them.
+            ("bundled-agents/arjuna.md", b"# arjuna".to_vec(), 0o644),
+            ("bundled-agents/bhima.md", b"# bhima".to_vec(), 0o644),
+            ("bundled-skills/spec/SKILL.md", b"# spec".to_vec(), 0o644),
+            ("bundled-skills/spec/scripts/run.sh", b"#!/bin/bash\necho spec\n".to_vec(), 0o755),
+            ("bundled-skills/testing/SKILL.md", b"# testing".to_vec(), 0o644),
         ];
         let manifest: serde_json::Map<String, serde_json::Value> = files.iter().map(|(n, b, _)| (n.to_string(), sha256_hex(b).into())).collect();
         let mut all: Vec<(String, Vec<u8>, u32)> = files.into_iter().map(|(n, b, m)| (n.to_string(), b, m)).collect();
@@ -269,6 +275,36 @@ fn a_second_install_while_one_holds_the_lock_is_refused() {
     assert_eq!(d.report.reason, Some("setup_running"));
     drop(held);
     assert_eq!(w.run(&p).report.outcome, Outcome::Installed);
+}
+
+/// A child another thread forks while the lock is held shares the lock's open file description until it execs (the
+/// close-on-exec flag acts only at exec). Dropping the lock must release it anyway: otherwise check 6 reads
+/// `engine_installing` and the next install is refused with `setup_running` for as long as that child waits to exec.
+#[test]
+fn dropping_the_lock_releases_it_while_a_forked_child_still_has_its_fd() {
+    let w = World::new("lock-fork", GOOD, "0.6.2");
+    let place = Place::open(&w.home, &w.data, place::uid()).unwrap();
+    let held = lock(&place).unwrap();
+    // SAFETY: the child only sleeps and exits (both async-signal-safe), as a child between fork and exec would.
+    let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        unsafe {
+            libc::sleep(30);
+            libc::_exit(0);
+        }
+    }
+    assert!(pid > 0, "fork");
+    assert!(installing(&w.home), "held");
+    drop(held);
+    let free = !installing(&w.home);
+    let again = lock(&place).map(drop).is_ok();
+    // SAFETY: the child forked above.
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+        libc::waitpid(pid, std::ptr::null_mut(), 0);
+    }
+    assert!(free, "a dropped lock is not seen as an install running");
+    assert!(again, "and the next install can take it");
 }
 
 #[test]
@@ -507,7 +543,7 @@ fn a_crash_after_signing_then_a_failed_retry_leaves_the_old_engine_whole() {
     let place = Place::open(&w.home, &w.data, place::uid()).unwrap();
     let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
     let j = place.swap_in(&staged, &p.found).unwrap();
-    let before = place::Before { workflows: [("vajra-deliver.js".to_string(), Some(std::fs::read(&wf).unwrap()))].into(), sig: Some(sig.clone()), flag: false };
+    let before = place::Before { workflows: [("vajra-deliver.js".to_string(), Some(std::fs::read(&wf).unwrap()))].into(), sig: Some(sig.clone()), flag: false, added: Default::default() };
     place.save_before(&j, before).unwrap();
     std::fs::write(&wf, "// deliver 0.6.3").unwrap();
     std::fs::write(w.vajra().join("manifest.sig"), "signed-by-the-interrupted-install").unwrap();

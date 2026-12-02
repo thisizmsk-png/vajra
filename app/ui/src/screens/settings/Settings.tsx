@@ -1,7 +1,9 @@
 // Settings in the project shell: explicit global defaults and per-project overrides.
 // Provider availability remains a separate check; preferences never grant execution permissions.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Kbd, Text } from "../../../components/ui/base";
+import { Button, Kbd, PageHeader } from "../../../components/ui/base";
+import { manageable, useProjectActions } from "../../projects/manage";
+import { useProjects } from "../../projects/store";
 import { ActionBar } from "../../../components/ui/desktop";
 import { S } from "../../../strings";
 import { api } from "../../ipc";
@@ -18,6 +20,7 @@ import { AccountsPanel } from "../Accounts";
 import { useAccounts } from "../../providerData";
 import { ProjectAgents } from "../ProjectAgents";
 import { SetupPanel, useSetup } from "./SetupPanel";
+import { SandboxPanel } from "./SandboxSheet";
 import { onSignInEnded } from "../../terminal/TerminalDock";
 import type { ProviderInfo } from "../../providerContract";
 import { useCurrentProject } from "../../projects/current";
@@ -26,7 +29,7 @@ import { preferenceScope, usePreferences } from "../../preferences";
 
 // Only sections that do something are listed. Mobile, Notifications and Diagnostics come back when they are built;
 // an old link to one of them lands on Providers.
-export const SECTIONS = ["providers", "general", "models", "appearance", "keyboard"] as const;
+export const SECTIONS = ["providers", "general", "models", "appearance", "keyboard", "projects"] as const;
 type Section = (typeof SECTIONS)[number];
 const isSection = (s: string | undefined): s is Section => !!s && (SECTIONS as readonly string[]).includes(s);
 
@@ -36,6 +39,8 @@ export const SHORTCUTS: ReadonlyArray<{ label: string; keys: string[] }> = [
   { label: S.settings.keys.project, keys: ["⌘", "1"] },
   { label: S.settings.keys.column, keys: ["⌘", "B"] },
   { label: S.settings.keys.inspector, keys: ["⌘", "I"] },
+  { label: S.settings.keys.files, keys: ["⌘", "E"] },
+  { label: S.settings.keys.openFile, keys: ["⌘", "P"] },
   { label: S.settings.keys.settings, keys: ["⌘", ","] },
   { label: S.settings.keys.start, keys: ["⌘", "↵"] },
 ];
@@ -87,13 +92,13 @@ export function Settings() {
         </div>
         <div className="v-screen__body">
           <div className="v-settings__col">
-            <Text as="h1" variant="headline-lg">{meta.title}</Text>
-            <Text variant="body" muted className="v-home__lede">{meta.lede}</Text>
+            <PageHeader title={meta.title} lede={meta.lede} />
             {prefs.connected && ["providers", "general", "appearance", "models", "keyboard"].includes(section) && <ScopedPreferences key={project?.id ?? "global"} section={section} agents={agentChoices(providers.list)} />}
             {section === "general" && <WorkerCopies />}
             {section === "providers" && <AccountsPanel accounts={accounts} />}
             {section === "providers" && accounts.list && project && preferenceScope(project) && <ProjectAgents key={`agents-${project.id}`} projectId={project.id} projectName={project.name} accounts={accounts.list} />}
             {section === "providers" && <SetupPanel setup={setup} />}
+            {section === "providers" && setup.settled && <SandboxPanel />}
             {section === "providers" && (
               <section aria-labelledby="v-settings-agents" className="v-panel v-settings__checks">
                 <div className="v-panel__bar">
@@ -119,6 +124,7 @@ export function Settings() {
                 </div>
               </section>
             )}
+            {section === "projects" && <ProjectsSection />}
             {section === "keyboard" && (
               <section className="v-panel" aria-label={meta.title}>
                 <ul className="v-settings__keys">
@@ -134,6 +140,34 @@ export function Settings() {
   );
 }
 
+/** Rename or remove a project. Remove forgets it in Vajra's project store; the folder is never touched. */
+function ProjectsSection() {
+  const P = useProjects();
+  const { ask, dialogs } = useProjectActions(P);
+  const rows = P.projects.filter(manageable);
+  return (
+    <section className="v-panel" aria-label={S.settings.sections.projects.title}>
+      <div className="v-panel__body">
+        {rows.length === 0 ? <p>{S.projects.settingsNone}</p> : (
+          <ul className="v-projrows">
+            {rows.map((p) => (
+              <li key={p.id} className="v-projrow">
+                <span className="v-projrow__t" title={S.projects.settingsRow(p.name, p.root)}>
+                  <span className="v-projrow__name">{p.name}</span>
+                  <span className="v-projrow__path">{p.root}</span>
+                </span>
+                <Button size="sm" variant="secondary" aria-label={S.projects.settingsRename(p.name)} onClick={() => ask({ kind: "rename", project: p })}>{S.projects.rename}</Button>
+                <Button size="sm" variant="danger" aria-label={S.projects.settingsRemove(p.name)} onClick={() => ask({ kind: "remove", project: p })}>{S.projects.remove}</Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {dialogs}
+    </section>
+  );
+}
+
 /** One choice per provider: not installed is shown but cannot be chosen; untested stays selectable (providers.md G2, G5).
  * Before the check answers (or if it cannot), the two adapters this build knows are offered; Start still refuses one that is missing. */
 function agentChoices(list: ProviderInfo[] | null): AgentChoice[] {
@@ -144,8 +178,9 @@ function agentChoices(list: ProviderInfo[] | null): AgentChoice[] {
 function ScopedPreferences({ section, agents }: { section: string; agents: AgentChoice[] }) {
   const { project } = useCurrentProject(); const available = preferenceScope(project) ? project : null;
   const [global, setGlobal] = useState(!available); const [dirty, setDirty] = useState(false);
-  return <><div className="v-pref-scope"><label>{S.preferences.scope}<select aria-label={S.preferences.scope} disabled={dirty} value={global ? "global" : "project"} onChange={e => setGlobal(e.target.value === "global")}>
-    <option value="global">{S.preferences.global}</option>{available && <option value="project">{available.name}</option>}
-  </select></label>{dirty && <p>{S.preferences.scopeHint}</p>}</div>
+  // With no project there is one scope: nothing to choose, so no picker.
+  return <>{available && <div className="v-pref-scope"><label>{S.preferences.scope}<select aria-label={S.preferences.scope} disabled={dirty} value={global ? "global" : "project"} onChange={e => setGlobal(e.target.value === "global")}>
+    <option value="global">{S.preferences.global}</option><option value="project">{available.name}</option>
+  </select></label>{dirty && <p>{S.preferences.scopeHint}</p>}</div>}
   <PreferenceForm projectId={global ? null : available?.id ?? null} projectName={available?.name} section={section} onDirty={setDirty} agents={agents} /></>;
 }

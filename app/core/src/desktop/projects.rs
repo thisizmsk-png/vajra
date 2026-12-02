@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 
-use super::{App, Res, fail, invalid, runindex};
+use super::{App, Res, fail, invalid, lock, runindex};
 use crate::projects::migrate::{self, Launch, MigrateError};
 use crate::projects::contract::{self, ContractError, Project};
 use crate::projects::identity::IdentityError;
@@ -84,6 +84,21 @@ impl App {
         Ok(json!({"project_id": id}))
     }
 
+    /// Whether a folder is a git repository, by the store's own rule (`identity::git_common_dir`: the folder's own `.git`,
+    /// or a linked worktree whose back-link holds). A run needs one: it has a HEAD to start from and branches to work on.
+    /// Read only, and nothing is run. `{git: bool}`; a folder that does not exist or is not a folder is `invalid_args`.
+    pub fn folder_is_git(&self, path: &str) -> Res {
+        let p = std::path::Path::new(path);
+        if !p.is_absolute() {
+            return Err(invalid("path", "must be an absolute folder path"));
+        }
+        let canon = std::fs::canonicalize(p).map_err(|_| invalid("path", "folder not found"))?;
+        if !canon.is_dir() {
+            return Err(invalid("path", "not a folder"));
+        }
+        Ok(json!({"git": crate::projects::identity::git_common_dir(&canon).is_some()}))
+    }
+
     pub fn project_add(&self, path: &str, confirm_nested: bool) -> Res {
         let p = std::path::Path::new(path);
         if !p.is_absolute() {
@@ -97,8 +112,25 @@ impl App {
         self.projects.rename(id, name, expect_rev).map(|p| json!({"project": project_json(&p)})).map_err(refusal)
     }
 
+    /// Whether a run of this app is live in the project: a classic run whose pinned project is `id`, or a core run under a
+    /// lead that the run caps count for it. Read from the runs themselves, never from the window.
+    fn project_has_live_run(&self, id: &str) -> bool {
+        self.reap_runs();
+        let classic: Vec<String> = lock(&self.runs).iter().filter(|(s, _)| self.sup.is_running(s).unwrap_or(false)).map(|(_, r)| r.run_id.clone()).collect();
+        classic.iter().any(|run| self.pinned_project(run).as_deref() == Some(id))
+            || self.lead_runs.active().iter().any(|a| a.project == std::path::Path::new(id))
+    }
+
+    /// Hide the project. A project with a live run is refused (`project_has_live_run`): archiving it would also retire the
+    /// relays its Run lead is waiting on, with the run still going. Stop the run first.
     pub fn project_archive(&self, id: &str, expect_rev: Option<u64>) -> Res {
-        self.projects.archive(id, expect_rev).map(|p| json!({"project": project_json(&p)})).map_err(refusal)
+        if self.project_has_live_run(id) {
+            return Err(fail("project_has_live_run", "this project has a run in progress; stop the run, then remove the project"));
+        }
+        let p = self.projects.archive(id, expect_rev).map_err(refusal)?;
+        // bhishma steer verdict M6: no Director-General message reaches a Run lead after its project is put away.
+        lock(&self.control).retire_project_relays(id);
+        Ok(json!({"project": project_json(&p)}))
     }
 
     /// Git repositories already on this Mac that are not projects yet (`found`: root, name, worktrees), looked for in the

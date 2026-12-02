@@ -18,7 +18,7 @@
 .v-launch { border: 1px solid var(--c-border-strong); border-radius: var(--radius-lg); background: var(--c-panel); box-shadow: 0 1px 2px var(--c-shadow-soft); transition: border-color var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease-out); }
 .v-launch__ask { padding: var(--space-lg) var(--space-lg) 0; }
 .v-launch__ask .v-field__label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.v-launch__ask textarea.v-input { min-height: 72px; padding: 0; border: 0; background: transparent; font-size: 16px; line-height: 25px; resize: none; }
+.v-launch__ask textarea.v-input { min-height: 72px; padding: 0; border: 0; background: transparent; font-size: var(--text-lg); line-height: 22px; resize: none; }
 .v-launch__ask textarea.v-input:focus-visible { outline: none; }
 /* The ask has no edge of its own, so while it has focus the launcher draws a 2 px ring (WCAG 2.4.7); the other fields ring themselves. */
 .v-launch:has(.v-launch__ask textarea:focus) { border-color: var(--c-focus-ring); box-shadow: 0 0 0 1px var(--c-focus-ring); }
@@ -36,6 +36,10 @@
 
 .v-home__checks { margin: 10px 2px 0; }
 .v-checked { display: block; min-height: 16px; margin-top: var(--space-xs); color: var(--c-text-muted); font: 400 12px/16px var(--font-ui); font-variant-numeric: tabular-nums; }
+/* Ready, or the one thing in the way with its button. Every check is behind Details. */
+.v-home__state { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm) var(--space-md); min-height: var(--ctl-sm); }
+.v-home__state .v-status-dot { font-size: var(--text-md); }
+.v-home__checksum:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
 .v-home__checksum { display: flex; align-items: center; gap: 10px; min-height: var(--ctl-sm); list-style: none; cursor: default; }
 .v-home__checksum::-webkit-details-marker { display: none; }
 .v-home__checksum .v-status-dot { font-size: 12px; }
@@ -50,19 +54,52 @@
 .v-launch .v-button--primary .v-kbd-group { display: none; }
 .v-launch:focus-within .v-button--primary .v-kbd-group { display: inline-flex; }
 .v-home__form { display: flex; flex-direction: column; gap: var(--space-md); }
-/* The page title stands clear of the first section heading; flush, the two read as one two-line title. */
-h1.v-run__name { margin-bottom: var(--space-lg); }
+/* Run header: the goal as the title, then one quiet meta line ("Run" and the slug). Its margin keeps the header clear of
+   the first section heading; flush, the two read as one two-line title. */
+.v-run__head { margin-bottom: var(--space-xl); }
+.v-run__head h1.v-run__name { margin-bottom: var(--space-xs); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; white-space: normal; }
+.v-run__meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); color: var(--c-text-muted); font-size: var(--text-sm); }
+.v-run__meta code { color: var(--c-text-secondary); }
+/* Progress as a stepper: one segment per phase, the bar above each word says done, current or not yet. */
+.v-run__phases { display: flex; gap: var(--space-xs); margin: var(--space-sm) 0 0; padding: 0; list-style: none; max-width: 640px; }
+.v-run__phases li { flex: 1; min-width: 0; padding-top: var(--space-sm); border-top: 2px solid var(--c-border); font-size: var(--text-sm); }
+.v-run__phases li[data-state="done"] { border-top-color: var(--c-text-muted); }
+.v-run__phases li[aria-current="step"] { border-top-color: var(--c-primary); font-weight: 500; }
+.v-run__phases li .v-text { display: block; }
 /* The one-time line on the Run screen after the first run from the welcome */
 .v-run__first { display: flex; align-items: center; gap: var(--space-md); margin-bottom: var(--space-lg); padding: var(--space-sm) var(--space-md); border-left: 2px solid var(--c-border-strong); background: var(--c-surface); border-radius: 0 var(--radius-md) var(--radius-md) 0; }
 .v-run__first > :first-child { flex: 1; min-width: 0; }
-.v-run__row { display: flex; align-items: center; gap: var(--space-md); height: 100%; border-bottom: 1px solid var(--c-border); }
-.v-run__row > span { flex: 1; }
-.v-run__row > .v-badge { flex: none; }
+.v-run__row { display: flex; flex-direction: column; justify-content: center; gap: 2px; height: 100%; min-width: 0; border-bottom: 1px solid var(--c-border); }
+.v-run__count { margin-bottom: var(--space-sm); }
+/* A short list is plain, so a row grows to hold its detail; a long one is virtual and its rows keep a fixed height. */
+.v-run__plain .v-run__row { height: auto; padding: 6px 0; }
+.v-run__plain .v-run__row > .v-crew__facts { margin: var(--space-sm) 0 var(--space-xs) var(--space-sm); padding: var(--space-sm) var(--space-md); border-left: 2px solid var(--c-border); }
+.v-run__record > summary { cursor: pointer; padding: var(--space-sm) 0; color: var(--c-text-secondary); font: 500 var(--text-sm)/20px var(--font-ui); }
+.v-run__record > summary:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 2px; }
+.v-run__line { display: flex; align-items: center; gap: var(--space-md); }
+.v-run__line > span { flex: 1; }
+.v-run__line > .v-badge { flex: none; }
+/* The proof under the criterion: command, exit, evidence file, commit; one line, each part clips, the commit never does. */
+.v-run__proof { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; padding-left: var(--space-sm); color: var(--c-text-secondary); font: 400 var(--text-xs)/16px var(--font-ui); }
+.v-run__proof code { font: 12px/16px var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v-run__row > * { min-width: 0; }
+.v-run__proof { overflow: hidden; }
+.v-run__proofcmd { flex: 0 1 auto; min-width: 8ch; max-width: 45%; }
+.v-run__proofpath { flex: 1 1 auto; min-width: 10ch; color: var(--c-text-muted); }
+.v-run__proofhead { flex: none; }
+.v-run__exit { flex: none; font-variant-numeric: tabular-nums; }
+.v-run__muted { flex: none; color: var(--c-text-muted); }
 /* The task list is a table in all but name: fixed tracks, so wave, task, who, status and "waits for" line up down the list. */
 .v-run__task { display: grid; grid-template-columns: 64px minmax(0, 3fr) minmax(0, 3fr) 96px minmax(0, 2fr) auto; column-gap: var(--space-md); }
 /* A list row is as wide as its content by default; a task row is as wide as the list, or each row would size its own tracks. */
-.v-vrow:has(> .v-run__task) { width: 100%; }
+.v-vrow:has(> :is(.v-run__task, .v-run__row)) { width: 100%; }
 .v-run__task > * { min-width: 0; }
+/* A task's title opens its worker's chat; a working one's newest line sits under it, muted. */
+.v-run__task .v-run__title { display: flex; flex-direction: column; justify-content: center; min-width: 0; }
+.v-run__open { all: unset; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: var(--radius-sm); }
+.v-run__open:hover { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--c-border-strong); }
+.v-run__open:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 2px; }
+.v-run__doing { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text-muted); font: 400 var(--text-xs)/16px var(--font-ui); }
 .v-run__task > .v-badge { justify-self: start; }
 .v-run__title, .v-run__who, .v-run__deps { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .v-run__who .v-wp__ran, .v-run__who .v-wp__err { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -121,6 +158,8 @@ h1.v-run__name { margin-bottom: var(--space-lg); }
 .v-crew__title::after { content: "/"; margin-left: 10px; color: var(--c-text-muted); }
 .v-crew__run { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .v-crew__id { margin-left: auto; font: 12px/16px var(--font-mono); color: var(--c-text-muted); }
+/* ADR-15 D5a: the live runs of this project, in place of the lone run id; sized like the Files panel's root select. */
+.v-crew__pick { margin-left: auto; flex: 0 1 auto; min-width: 0; max-width: 220px; height: var(--row-h); padding: 0 var(--space-sm); font: 12px/16px var(--font-mono); }
 .v-crew__err { padding: var(--space-sm) var(--space-lg); border-bottom: 1px solid var(--c-border); }
 .v-crew__body { flex: 1; min-height: 0; display: grid; grid-template-columns: 320px minmax(0, 1fr) 280px; }
 .v-crew__body:not(:has(.v-crew__aside)) { grid-template-columns: 320px minmax(0, 1fr); }
@@ -147,11 +186,11 @@ h1.v-run__name { margin-bottom: var(--space-lg); }
 .v-crew__aside .v-section__head { margin-bottom: var(--space-sm); }
 /* A core worker's pane (16.7): its changed files, and Message, Redirect and Stop with the harness's reason when off. */
 .v-crew__pane > .v-crew__changes { margin: 0; padding: var(--space-md) var(--space-lg); }
-.v-crew__files { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; font-size: var(--text-body-sm, 13px); }
+.v-crew__files { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; font-size: var(--text-sm); }
 .v-crew__files code { overflow-wrap: anywhere; }
 .v-crew__controls { display: grid; gap: var(--space-sm); }
 .v-crew__controlrow { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
-.v-crew__reason { margin: 0; color: var(--c-text-muted); font-size: var(--text-body-sm, 13px); }
+.v-crew__reason { margin: 0; color: var(--c-text-muted); font-size: var(--text-sm); }
 .v-crew__facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px var(--space-md); margin: 0; font-size: 12px; line-height: 17px; }
 .v-crew__facts dt { color: var(--c-text-muted); }
 .v-crew__facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--c-text-secondary); }
@@ -160,8 +199,8 @@ h1.v-run__name { margin-bottom: var(--space-lg); }
 
 /* Shared screen frame: a 48 px head (title, then quiet meta), a scrolling body, the action bar at the foot. */
 .v-screen__head { display: flex; align-items: center; gap: 10px; height: 48px; flex: none; padding: 0 var(--space-lg); border-bottom: 1px solid var(--c-border); white-space: nowrap; }
-.v-screen__head > h1 { font-size: 14px; font-weight: 600; }
-.v-screen__meta { color: var(--c-text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.v-screen__head > h1 { font-size: var(--text-lg); font-weight: 600; }
+.v-screen__meta { color: var(--c-text-muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 
 /* History: the campaigns and the search in one scrolling column; a report opens in a pane on the right. */
 .v-history__body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
@@ -175,6 +214,7 @@ h1.v-run__name { margin-bottom: var(--space-lg); }
 .v-history .v-table th:nth-child(5) { width: 168px; }
 .v-history .v-table th:nth-child(6) { width: 140px; }
 .v-history__camp { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
+.v-history__runid { color: var(--c-text-muted); font: 400 12px/16px var(--font-ui); font-variant-numeric: tabular-nums; }
 .v-history__goal { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-weight: 500; color: var(--c-text); }
 .v-history__slug { max-width: 100%; padding: 0; border: 0; background: transparent; color: var(--c-text-muted); font: 400 12px/16px var(--font-ui); font-variant-numeric: tabular-nums; text-align: left; overflow: hidden; text-overflow: ellipsis; cursor: default; }
 .v-history__slug:hover { color: var(--c-text); text-decoration: underline; text-underline-offset: 3px; }
@@ -184,6 +224,9 @@ h1.v-run__name { margin-bottom: var(--space-lg); }
 .v-history__meter > span { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--c-text-secondary); }
 /* With the report open, Status and Updated give their room to the campaign (the report names its status). */
 .v-history__body--open .v-table :is(th, td):is(:nth-child(2), :nth-child(4)) { display: none; }
+.v-history__meta { display: none; flex-wrap: wrap; align-items: center; gap: 0 var(--space-sm); color: var(--c-text-secondary); font: 400 12px/16px var(--font-ui); }
+.v-history__sort { display: none; align-items: center; gap: var(--space-sm); padding: var(--space-sm) var(--space-md); border-bottom: 1px solid var(--c-border); color: var(--c-text-secondary); font: 400 var(--text-sm)/16px var(--font-ui); }
+.v-history__body--open .v-history__meta, .v-history__body--open .v-history__sort { display: flex; }
 /* With a report open the list has about 560 px at 1280. The run name gets what is left, so the count loses its
    meter and its column shrinks to the count. 64 px holds the sortable "Passing" header and a three-digit count beside
    16 px of cell padding. Integrity (168) and Actions (140) keep their full widths: they hold "Integrity check failed"
@@ -214,7 +257,9 @@ h1.v-run__name { margin-bottom: var(--space-lg); }
 .v-settings__checks .v-home__checks li { display: flex; align-items: center; gap: var(--space-sm); min-height: var(--row-h); }
 
 /* States: a problem (alert, plain title, the detail small, Try again), an empty place with its next step, loading rows. */
-.v-problem { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-xs); padding: var(--space-md); border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-surface); max-width: 560px; }
+/* A problem is a note in the flow, not a card: it often sits inside a card or panel already, and a box in a box read as
+   three separate failures when the core was down. The rule on its left carries the weight. */
+.v-problem { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-xs); padding: var(--space-xs) 0 var(--space-xs) var(--space-md); border-left: 2px solid var(--c-danger); max-width: 560px; }
 .v-problem__detail { overflow-wrap: anywhere; }
 .v-problem .v-button { margin-top: var(--space-xs); }
 /* The "tried at" line is a live region, so it exists before the first retry. Until it has words it is out of the
@@ -222,6 +267,9 @@ h1.v-run__name { margin-bottom: var(--space-lg); }
 .v-problem .v-checked:empty { position: absolute; min-height: 0; margin: 0; }
 .v-empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-xs); max-width: 480px; }
 .v-empty__act { display: flex; gap: var(--space-sm); margin-top: var(--space-sm); }
+/* An empty view (nothing chosen yet) sits in the middle of the pane, not pinned to its top-left corner. */
+.v-empty--pane { align-items: center; margin: 18vh auto 0; text-align: center; }
+.v-empty--panel { align-items: center; margin: var(--space-lg) auto; text-align: center; }
 .v-loading { display: flex; flex-direction: column; gap: 10px; padding: var(--space-xs) 0; }
 .v-loading .v-skeleton { height: 12px; max-width: 420px; }
 .v-loading .v-skeleton:nth-child(2n) { max-width: 300px; }
@@ -229,6 +277,72 @@ h1.v-run__name { margin-bottom: var(--space-lg); }
 .v-loading { visibility: hidden; animation: v-loading-show 0s linear 100ms forwards; }
 @keyframes v-loading-show { to { visibility: visible; } }
 .v-crew__state { padding: 48px var(--space-xl); }
+.v-crew__choices { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-sm); margin: 0; padding: 0; list-style: none; }
+
+/* A worker's live activity: its messages read as prose, its tool steps as quiet rows under them. The scroll box is
+   capped to the window so the tabs above stay put while it follows the newest line. */
+/* In a worker's pane the tabs take the height left under the header, and the Live tab's feed fills its panel, so the
+   newest line sits at the window's bottom edge, never below it. */
+.v-crew__pane > .v-tabs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.v-crew__pane > .v-tabs > .v-tabpanel { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+.v-feed { display: flex; flex-direction: column; gap: var(--space-sm); min-width: 0; flex: 1; min-height: 0; }
+.v-feed__scroll { flex: 1; display: flex; flex-direction: column; gap: var(--space-md); min-height: 160px; overflow-y: auto; padding: 2px var(--space-xs) var(--space-md) 0; }
+/* Under the run summary the feed is one section among others: capped, so the facts above stay in view. */
+.v-crew__summary .v-feed__scroll { flex: none; max-height: 40vh; }
+.v-feed__scroll > * { flex: none; }
+.v-feed__scroll:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
+.v-feed__empty { margin: 0; color: var(--c-text-muted); font: 400 var(--text-md)/20px var(--font-ui); }
+.v-feed__say { margin: 0; max-width: 72ch; color: var(--c-text); font: 400 var(--text-md)/20px var(--font-ui); white-space: pre-wrap; overflow-wrap: anywhere; contain: layout; }
+.v-feed__step { display: flex; flex-direction: column; gap: var(--space-xs); padding-left: var(--space-sm); border-left: 1px solid var(--c-border); contain: layout; }
+.v-feed__steprow { display: flex; align-items: baseline; gap: var(--space-sm); margin: 0; min-width: 0; font: 400 var(--text-sm)/18px var(--font-ui); }
+.v-feed__tool { flex: none; color: var(--c-text-secondary); font-weight: 500; }
+.v-feed__detail { min-width: 0; color: var(--c-text-muted); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v-feed__result { margin: 0; color: var(--c-text-muted); font: 400 var(--text-sm)/18px var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.v-feed__aside { display: flex; flex-direction: column; gap: 2px; max-width: 72ch; padding: var(--space-sm) var(--space-md); border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-panel); }
+.v-feed__who { margin: 0; color: var(--c-text-muted); font: 500 var(--text-xs)/16px var(--font-ui); }
+.v-feed__text { margin: 0; color: var(--c-text-secondary); font: 400 var(--text-sm)/18px var(--font-ui); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.v-feed__paused { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
+/* The Run lead's pane: how to reach it (through the Director-General), then its run and workers. */
+.v-crew__lead-note { display: flex; align-items: center; gap: var(--space-md); justify-content: space-between; padding: var(--space-sm) var(--space-md); border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-panel); }
+.v-crew__lead-note > .v-button { flex: none; }
+.v-crew__summary .v-subagents { margin-top: var(--space-md); }
+/* The Run lead's own thread, read only, under its workers. */
+.v-crew__lead-thread { display: flex; flex-direction: column; gap: var(--space-sm); margin-top: var(--space-md); min-height: 240px; }
+.v-crew__lead-msgs { display: flex; flex-direction: column; gap: var(--space-sm); margin-top: var(--space-md); }
+.v-crew__relays { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-sm); }
+.v-crew__relay { padding: 10px 12px; border-radius: var(--radius-md); background: var(--c-surface); }
+.v-crew__relay-text { margin: 0 0 2px; color: var(--c-text); font: 400 var(--text-md)/20px var(--font-ui); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The worker's chat: the thread over its message box. A step folds; its row is the summary, so it is a keyboard stop. */
+.v-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: var(--space-sm); }
+.v-chat .v-dgv__composer { padding: 0; }
+.v-chat .v-dgv__box { max-width: none; }
+summary.v-feed__steprow { cursor: pointer; list-style: none; border-radius: var(--radius-sm); }
+summary.v-feed__steprow::-webkit-details-marker { display: none; }
+summary.v-feed__steprow:hover .v-feed__tool { color: var(--c-text); }
+summary.v-feed__steprow:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 2px; }
+.v-feed__path { text-decoration: underline; text-decoration-color: var(--c-border-strong); text-underline-offset: 3px; }
+.v-feed__steprow .v-badge { flex: none; }
+.v-feed__step[open] > .v-feed__steprow .v-feed__detail { white-space: normal; overflow-wrap: anywhere; }
+.v-feed__stepacts { display: flex; gap: var(--space-xs); }
+/* A step's own diff is one file: its name over its lines, at the thread's width. */
+.v-feed__step .v-diff { grid-template-columns: minmax(0, 1fr); gap: var(--space-xs); }
+.v-chat__msg { display: flex; flex-direction: column; gap: 2px; max-width: 72ch; padding: var(--space-sm) var(--space-md); border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-panel); contain: layout; }
+.v-chat__msg--you { align-self: flex-end; box-shadow: inset 2px 0 0 var(--c-info); }
+.v-chat__msg .v-feed__text { display: block; overflow: visible; -webkit-line-clamp: unset; color: var(--c-text); }
+.v-chat__state { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); margin-top: var(--space-xs); color: var(--c-text-muted); font: 400 var(--text-xs)/16px var(--font-ui); }
+
+/* The plain-words summary for the Lead, the run and the other groups, with the active worker's activity under it. */
+.v-crew__summary { display: flex; flex-direction: column; gap: var(--space-lg); padding: var(--space-lg) var(--space-xl); min-width: 0; }
+.v-crew__summary > .v-section { margin: 0; }
+.v-crew__summary > .v-crew__panehead { padding: 0; }
+.v-crew__now { margin: 0 0 var(--space-sm); color: var(--c-text); font: 400 var(--text-md)/20px var(--font-ui); }
+/* A stall: a quiet notice with its one action, not an alarm. */
+.v-crew__stall { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm) var(--space-md); padding: var(--space-sm) var(--space-md); border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-panel); box-shadow: inset 2px 0 0 var(--c-warning); }
+.v-crew__stall > div { flex: 1; min-width: 240px; display: flex; flex-direction: column; gap: 2px; }
+.v-crew__stall p { margin: 0; }
+.v-crew__stall-t { color: var(--c-text); font: 500 var(--text-md)/20px var(--font-ui); }
+.v-crew__stall-why { color: var(--c-text-secondary); font: 400 var(--text-sm)/18px var(--font-ui); }
+.v-crew__pane:not(.v-crew__summary) > .v-crew__stall { margin: var(--space-md) var(--space-lg) 0; }
 .v-crew__tree--loading { border: 0; padding: 0; max-width: 320px; }
 
 /* Under 1200 px (UX.md section 3): Crew narrows its columns; History hides Status and Updated, and an open report takes the screen. */
@@ -246,6 +360,9 @@ h1.v-run__name { margin-bottom: var(--space-lg); }
   .v-crew__aside .v-crew__facts dd { margin-bottom: var(--space-sm); }
   .v-crew__head { padding: 0 var(--space-md); }
   .v-history .v-table :is(th, td):is(:nth-child(2), :nth-child(4)) { display: none; }
+  /* Their state and time move under the goal, and the hidden headers' sort moves to "Sort by". */
+  .v-history__meta { display: flex; }
+  .v-history__sort { display: flex; }
   .v-history__body--open { grid-template-columns: minmax(0, 1fr); }
   .v-history__body--open .v-history__main { display: none; }
   .v-history__pane { border-left: 0; }

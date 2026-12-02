@@ -171,15 +171,19 @@ impl App {
             return Err(quitting());
         }
         self.projects_usable()?;
-        // ADR-15 D5, as for a classic start (`launch_kind`): one launch at a time, and the caps checked (one run per
-        // project, `max_runs`, the worker ceiling) over classic and core runs together. Held until this run is counted.
+        // ADR-15 D5 and D5a, as for a classic start (`launch_kind`): one launch at a time, and the app-wide caps checked
+        // (`max_runs`, the worker ceiling) over classic and core runs together. Held until this run is counted. Other runs
+        // in the same project never hold it: each run's worktrees, branches and log are keyed by its own run id.
         let _one = lock(&self.launching);
         let _quiet = self.engine_quiet()?;
-        self.within_caps(project, input.max_in_flight)?;
+        self.within_caps(input.max_in_flight)?;
         let repo = super::repo_dir(cwd)?;
         let base = self.resolve_base(&repo, &input.base)?;
         let doc = self.read_run_seats(run).ok().flatten().ok_or_else(|| fail("io", "the run's seats were not recorded"))?;
         let (lead_seat, seats) = seats_of(&doc)?;
+        // bhishma on #337 (L1, L2): the Start checks this run's harnesses need, under the launching lock with the spawn.
+        let harnesses: Vec<crate::adapter::Engine> = std::iter::once(&lead_seat.account).chain(seats.iter().map(|s| &s.account)).filter_map(|a| crate::providers::launch::harness_of(a)).collect();
+        self.start_gate(super::GateKind::Seated(&harnesses))?;
         let engine = crate::providers::launch::harness_of(&lead_seat.account).ok_or_else(|| fail("harness_unsupported", "the lead's account has no harness"))?;
         if let Err(u) = profiles::profile(engine, RoleKind::Lead).supported {
             return Err(json!({"error": "harness_unsupported", "reason": u.reason, "detail": u.detail}));
@@ -210,7 +214,10 @@ impl App {
         };
         let (data, id) = (self.data.clone(), run.to_string());
         let store: super::runproto::PlanStore = Arc::new(move |plan| super::recover::record_plan(&data, &id, plan));
-        let proto = RunProtocol::new(cfg, Arc::new(CoreWorkers { rt, gw }), gate, Arc::new(SystemClock::default())).with_record(record).with_plan_store(store);
+        // The run's hash-chained log, anchored into the record; attached before the protocol is shared. An open failure
+        // refuses the launch, so no run goes without the log its receipts are written to.
+        let log = self.run_log(run).map_err(|e| fail("io", e))?;
+        let proto = RunProtocol::new(cfg, Arc::new(CoreWorkers { rt, gw }), gate, Arc::new(SystemClock::default())).with_record(record).with_log(log, None).with_plan_store(store);
         // The first launch writes the run's token and rotates this placeholder, which no client holds.
         self.run_leads.register(run, proto.clone(), crate::control::sha256::digest(crate::control::nonce::random_hex(32).map_err(|e| fail("io", e))?.as_bytes()));
         let env = self.lead_env(project, &repo)?;
@@ -231,7 +238,7 @@ impl App {
                 return Err(quitting());
             }
             l.runs.insert(run.to_string(), lead.clone());
-            l.held.insert(run.to_string(), super::caps::Active { project: PathBuf::from(project), workers: input.max_in_flight });
+            l.held.insert(run.to_string(), super::caps::Active { project: PathBuf::from(project), workers: input.max_in_flight, run_id: None });
         }
         let (reg, id, runs, w, data) = (self.run_leads.clone(), run.to_string(), self.lead_runs_handle(), lead.clone(), self.data.clone());
         let watching = std::thread::Builder::new().name(format!("lead-{run}")).spawn(move || {
@@ -332,7 +339,7 @@ impl App {
     /// Test hook: a live core run for `project` with `workers`, as the run caps count it, until `end_core_run`.
     #[cfg(test)]
     pub(super) fn hold_core_run(&self, run: &str, project: &str, workers: u32) {
-        lock(&self.lead_runs.0).held.insert(run.to_string(), super::caps::Active { project: PathBuf::from(project), workers });
+        lock(&self.lead_runs.0).held.insert(run.to_string(), super::caps::Active { project: PathBuf::from(project), workers, run_id: None });
     }
 
     /// Test hook: the core run ended, as its watch thread forgets it.

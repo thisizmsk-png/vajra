@@ -18,6 +18,7 @@
 mod actions; // list, inspect, message, redirect, stop, confirm, cancel, resume
 mod asks; // the Lead-ask and plan-decision records
 mod proposals; // ADR-15 2.4: run proposals from a Director-General, started or dismissed by a human
+mod relay; // the Director-General's relay of the owner's words to a run's Run lead (bhishma steer verdict M1 to M6)
 mod seats; // proposal seats: the lead and worker picks of a proposal, their hash and their launch checks
 mod session; // start, resume and end a session; the nonce, redactor and worker list
 mod tools; // the Lead's tool surface (socket calls and their dispatch)
@@ -63,8 +64,18 @@ struct Session {
     dir: SessionDir,
     nonce: String,
     workers: Vec<WorkerInfo>,
+    /// The newest lines of the run's own Run lead transcript, already redacted by discovery (redacted again on read).
+    lead_lines: Vec<String>,
+    /// The app cannot read this run's Run lead thread: it runs on a provider whose session file the app does not tail
+    /// (Codex writes its own rollout, not the app-made session id). Inspect then says so instead of an empty thread.
+    lead_unreadable: bool,
     /// The project the run belongs to (ADR-15 2.3), set by the app at launch. Its Director-General sees this session.
     project: Option<String>,
+    /// The app launched this session's Run lead on the Claude route, with the relay framing (bhishma steer verdict M6,
+    /// M7): only then can `message_run_lead` reach it. Codex and core-route leads have no such channel.
+    steerable: bool,
+    /// A plan of this run waits for the owner's approval, as the app last saw it (M2): no relay lands meanwhile.
+    plan_waiting: bool,
 }
 
 /// See `Service::set_project_gate`.
@@ -114,6 +125,17 @@ pub struct Service {
     seq: u64,
     /// The id of the newest ledger record `record` wrote: how `call_tool` names the action in its audit line.
     last_recorded: Option<String>,
+    /// Each project's Director-General turn that began from an owner's chat message, while it runs (bhishma steer
+    /// verdict M3): its ask id, and the runs it already relayed to in that turn (one relay per run per owner turn).
+    owner_turns: HashMap<String, relay::OwnerTurn>,
+    /// The same for a run's own Lead (V162-1), keyed by run id: its own budget, apart from the project's
+    /// Director-General. Without an open turn here, a run-bound steer is refused.
+    run_turns: HashMap<String, relay::OwnerTurn>,
+    /// The run a run-bound call (`call_tool_for_run`) is for, while it runs: whose turn gates its steers.
+    bound_run: Option<String>,
+    /// Every Run-lead relay this app life saw, newest last, at most `relay::MAX_RELAYS`: what the owner's relay cards
+    /// show (M4). A held relay's text is here too, for the owner to read before confirming it.
+    relays: std::collections::VecDeque<relay::RelayView>,
     pub ttl: Duration,
 }
 
@@ -156,11 +178,16 @@ impl Service {
             last_stop: HashMap::new(),
             seq: 0,
             last_recorded: None,
+            owner_turns: HashMap::new(),
+            run_turns: HashMap::new(),
+            bound_run: None,
+            relays: Default::default(),
             ttl: DEFAULT_TTL,
         };
         svc.rebuild(&records);
         if settle {
             svc.settle_core_after_restart(SystemTime::now());
+            svc.settle_relays_after_restart(SystemTime::now());
         }
         Ok(svc)
     }
@@ -362,6 +389,30 @@ impl Service {
             .collect()
     }
 
+    /// The Director-General's stop requests still waiting on the human's `confirm_stop` or `cancel_stop`, oldest first,
+    /// for the inbox. Read only: listing one records nothing and never changes its state.
+    pub fn held_stops(&self) -> Vec<Value> {
+        let mut held: Vec<&Action> = self
+            .pending
+            .values()
+            .filter(|a| a.kind == Kind::Stop && a.state == State::AwaitingHumanConfirm && self.sessions.contains_key(&a.session_id))
+            .collect();
+        held.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        held.into_iter()
+            .map(|a| {
+                json!({
+                    "action_id": a.id,
+                    "session_id": a.session_id,
+                    "run_id": a.run_id,
+                    "worker": a.worker,
+                    "role": ui_name(&a.engine_id),
+                    "task_id": a.task_id,
+                    "reason": a.reason.as_deref().map(|r| self.redact(r)),
+                })
+            })
+            .collect()
+    }
+
     /// The one worker `arg` names among the sessions in scope, with its session id. A name that matches live workers
     /// in two sessions (each run has a `t1`) is ambiguous: the caller must use the agent id.
     fn resolve(&self, arg: &str) -> Result<(String, WorkerInfo)> {
@@ -485,6 +536,7 @@ impl Service {
         if let Some(m) = &a.stop_match {
             r.insert("match".into(), m.clone());
         }
+        let why = extra.get("reason").and_then(Value::as_str).map(str::to_string);
         if let Value::Object(x) = extra {
             r.extend(x);
         }
@@ -492,6 +544,9 @@ impl Service {
         self.last_recorded = Some(a.id.clone());
         if a.kind == Kind::Stop {
             self.last_stop.insert(a.worker.clone(), (a.id.clone(), state));
+        }
+        if a.kind == Kind::Relay {
+            self.relay_seen(a, state, why);
         }
         self.log("control_ledger", &[]);
         Ok(())
@@ -514,3 +569,7 @@ mod tests;
 #[cfg(test)]
 #[path = "service_sessions_tests.rs"]
 mod sessions_tests;
+
+#[cfg(test)]
+#[path = "service_relay_tests.rs"]
+mod relay_tests;

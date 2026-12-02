@@ -21,18 +21,22 @@ impl Service {
     /// A Lead asked about a finished run, or one that outlives its run, can never see or steer another run's workers.
     /// An unbound call is served only while exactly one session is live: with two it could not say which run it means.
     pub fn call_tool_for_run(&mut self, run: Option<&str>, tool: &str, args: &Value) -> Result<Value> {
-        let bound = match run {
+        let (bound, run) = match run {
             Some(r) => {
                 if !crate::ids::valid_run_id(r) {
                     return Err(ControlError::InvalidArgs("run".into()));
                 }
                 let s = self.sessions.values().find(|s| s.run_id == r).ok_or(ControlError::RunNotCurrent)?;
-                Some(vec![s.id.clone()])
+                (Some(vec![s.id.clone()]), Some(r.to_string()))
             }
             None if self.sessions.len() > 1 => return Err(ControlError::RunNotCurrent),
-            None => None,
+            // Unbound with one live session: that session's run is the one whose owner turn gates a steer.
+            None => (None, self.sessions.values().next().map(|s| s.run_id.clone())),
         };
-        self.call_scoped(bound, tool, args)
+        let prev = std::mem::replace(&mut self.bound_run, run);
+        let out = self.call_scoped(bound, tool, args);
+        self.bound_run = prev;
+        out
     }
 
     /// `call_tool` for a project's Director-General (ADR-15 2.3): `VAJRA_LEAD_PROJECT` and `VAJRA_LEAD_GEN` in its MCP
@@ -81,7 +85,10 @@ impl Service {
         let allowed: &[&str] = match tool {
             "list_workers" => &["run_id"],
             "inspect_worker" => &["worker", "lines"],
+            "inspect_run_lead" => &["run_id", "lines"],
             "message_worker" | "redirect_worker" => &["worker", "text"],
+            // Served only to a project's Director-General: a run's own Lead (call_tool_for_run) has no Run lead above it.
+            "message_run_lead" if self.bound_project.is_some() => &["run_id", "text"],
             "stop_worker" => &["worker", "reason"],
             "propose_run" if self.seats_for_bound() => &["ask", "base", "rounds", "lead", "workers", "max_in_flight"],
             "propose_run" => &["ask", "base", "rounds"],
@@ -115,8 +122,25 @@ impl Service {
                 };
                 self.inspect_worker(lead, s("worker", true)?.unwrap_or(""), lines)
             }
-            "message_worker" => self.message_worker(lead, s("worker", true)?.unwrap_or(""), s("text", true)?.unwrap_or("")),
-            "redirect_worker" => self.redirect_worker(lead, s("worker", true)?.unwrap_or(""), s("text", true)?.unwrap_or("")),
+            "inspect_run_lead" => {
+                let run = s("run_id", true)?.unwrap_or("");
+                if !crate::ids::valid_run_id(run) {
+                    return Err(ControlError::InvalidArgs("run_id".into()));
+                }
+                let lines = match args.get("lines") {
+                    None => 50,
+                    Some(v) => v.as_u64().ok_or_else(|| ControlError::InvalidArgs("lines must be an integer".into()))?,
+                };
+                self.inspect_run_lead(lead, run, lines)
+            }
+            "message_worker" | "redirect_worker" => {
+                let (worker, text) = (s("worker", true)?.unwrap_or(""), s("text", true)?.unwrap_or(""));
+                let redirect = tool == "redirect_worker";
+                self.owner_turn_steer(worker, |svc| {
+                    if redirect { svc.redirect_worker(lead, worker, text) } else { svc.message_worker(lead, worker, text) }
+                })
+            }
+            "message_run_lead" => self.message_run_lead(lead, s("run_id", true)?.unwrap_or(""), s("text", true)?.unwrap_or("")),
             "propose_run" => {
                 let rounds = match args.get("rounds") {
                     None => None,

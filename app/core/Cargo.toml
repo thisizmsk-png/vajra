@@ -21,7 +21,9 @@ sha2 = "0.10"
 serde_json = "1"
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
+# Already in Cargo.lock through the Tauri build: decodes the one-colour menu bar mark (icons/menubar) at startup.
+png = "0.18"
 libc = "0.2"
 portable-pty = "0.9"
 serde = { version = "1", features = ["derive"] }
@@ -35,6 +37,16 @@ tauri-plugin-dialog = "2"
 # Already in Cargo.lock through the Tauri build (url, idna): the Unicode general category, so an approved check
 # command can't carry an unassigned code point (bhishma L1 on the approval wiring). Its compiled data, no provider.
 icu_properties = "=2.1.2"
+
+[features]
+# Bench only (#337): the profile harness (examples/profile_run.rs) launches a stand-in agent in a temp home with no engine
+# installed, so the core's Start checks read all-passing rows under this feature. Off by default; no release build
+# (`tauri build`, the CI bundles) enables it. Only the example requires it and only its test builds with it.
+bench = []
+
+[[example]]
+name = "profile_run"
+required-features = ["bench"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

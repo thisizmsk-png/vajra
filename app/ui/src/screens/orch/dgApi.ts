@@ -17,16 +17,18 @@ import { useEffect, useRef } from "react";
 import { S } from "../../../strings";
 import { api, errorText, isIpcError } from "../../ipc";
 import { onChangedPaced } from "../../projects/poll";
-import type { AskStarted, InboxItem, LeadStatus, NewConversation } from "../../ipc";
+import type { AskStarted, InboxItem, LeadStatus, NewConversation, Relay } from "../../ipc";
 import { normRoot } from "../../projects/adapter";
 import type { ProposalOverride } from "../../accountsContract";
 
-/** Who the commands are for. `projectId` is the core's id (from its own answers); `runId` serves the interim calls. */
+/** Who the commands are for. `projectId` is the core's project id (a registered project's, or from the core's own
+ *  answers); `runId` serves only a folder the core has no project for yet. */
 export type Target = { projectId: string | null; runId: string | null };
 /** FG-11's envelope (ADR-15 §3.1). */
 export type Envelope = { action_id: string; project_id: string | null; expect_generation: number | null };
 export type Outcome = { kind: "pending" | "done" | "refused" | "unknown"; text: string };
-export type Result<T> = { ok: true; value: T } | { ok: false; outcome: Outcome; code: string | null };
+/** `action`: what the window can offer for this refusal. `enable_sandbox` (AC-3.4.10) opens the reviewed sandbox change. */
+export type Result<T> = { ok: true; value: T } | { ok: false; outcome: Outcome; code: string | null; action?: "enable_sandbox" };
 
 /** `provider_error` (H9): a worker's failure, typed by the core, which also owns the retry policy. The message arrives
  *  already redacted. Nothing here switches an account or a provider; moving a worker is a new pick the user confirms. */
@@ -62,8 +64,11 @@ export function actionId(): string {
 export const envelope = (t: Target, id: string, expect: number | null): Envelope => ({ action_id: id, project_id: t.projectId, expect_generation: expect });
 
 /** A failure as the receipt would say it: a core refusal with its reason, or unknown when no answer came back. */
-export function failure(e: unknown, changed = S.dg.receipt.changed): { outcome: Outcome; code: string | null } {
+export function failure(e: unknown, changed = S.dg.receipt.changed): { outcome: Outcome; code: string | null; action?: "enable_sandbox" } {
   if (!isIpcError(e)) return { outcome: { kind: "unknown", text: S.dg.receipt.unknown }, code: null };
+  if (e.error === "lead_guard_missing" && e.action === "enable_sandbox") {
+    return { outcome: { kind: "refused", text: S.dg.receipt.refused(errorText(e)) }, code: e.error, action: "enable_sandbox" };
+  }
   if (e.error === "proposal_changed" || e.error === "stale_generation") return { outcome: { kind: "refused", text: changed }, code: e.error };
   if (e.error === "lead_busy") return { outcome: { kind: "refused", text: S.dg.busy }, code: e.error };
   return { outcome: { kind: "refused", text: S.dg.receipt.refused(errorText(e)) }, code: e.error };
@@ -72,14 +77,21 @@ export function failure(e: unknown, changed = S.dg.receipt.changed): { outcome: 
 async function run<T>(f: () => Promise<T>): Promise<Result<T>> {
   try { return { ok: true, value: await f() }; } catch (e) { return { ok: false, ...failure(e) }; }
 }
-const noRun = () => Promise.reject({ error: "no_run", detail: S.dg.noRun });
+const noProject = () => Promise.reject({ error: "no_project", detail: S.dg.noProject });
 
+// M6: the Director-General is the project's, so a registered project is addressed by its id, run or none. A folder the
+// core has no project for yet falls back to a run of it, if there is one.
 export const dg = {
   /** The tail of a conversation's stream (a read; not keyed by run, unchanged by FG-02c). */
   window: (stream: string, rows: number) => api.streamWindow(stream, null, rows),
-  status: (t: Target): Promise<LeadStatus> => (t.runId ? api.leadStatus(t.runId) : noRun()),
-  ask: (t: Target, env: Envelope, text: string): Promise<Result<AskStarted>> => run(() => (t.runId ? api.askLead(t.runId, text) : noRun())),
-  newConversation: (t: Target, env: Envelope): Promise<Result<NewConversation>> => run(() => (t.runId ? api.newConversation(t.runId) : noRun())),
+  /** `rows` rows starting exactly at seq `from`: an older page of the conversation (V07). */
+  windowFrom: (stream: string, from: number, rows: number) => api.streamWindow(stream, from, rows),
+  status: (t: Target): Promise<LeadStatus> =>
+    t.projectId ? api.leadStatusForProject(t.projectId) : t.runId ? api.leadStatus(t.runId) : noProject(),
+  ask: (t: Target, env: Envelope, text: string): Promise<Result<AskStarted>> =>
+    run(() => (t.projectId ? api.askLeadForProject(t.projectId, text) : t.runId ? api.askLead(t.runId, text) : noProject())),
+  newConversation: (t: Target, env: Envelope): Promise<Result<NewConversation>> =>
+    run(() => (t.projectId ? api.newConversationForProject(t.projectId) : t.runId ? api.newConversation(t.runId) : noProject())),
   cancel: (t: Target, env: Envelope, askId: string): Promise<Result<unknown>> => run(() => api.cancelAsk(askId)),
   startProposal: async (t: Target, env: Envelope, item: InboxItem, overrides: ProposalOverride[] = []): Promise<Outcome> => {
     if (!item.proposal_sha256) return { kind: "refused", text: S.dg.receipt.changed };
@@ -89,6 +101,16 @@ export const dg = {
   dismissProposal: async (t: Target, env: Envelope, item: InboxItem): Promise<Outcome> => {
     const r = await run(() => api.dismissProposal(item.id));
     return r.ok ? { kind: "done", text: S.dg.receipt.dismissed } : r.outcome;
+  },
+  /** The project's Director-General messages to Run leads (a read). None for a folder that is not a project. */
+  relays: async (t: Target): Promise<Relay[]> => (t.projectId ? (await api.relays(t.projectId)).relays ?? [] : []),
+  confirmRelay: async (id: string): Promise<Outcome> => {
+    const r = await run(() => api.confirmRelay(id));
+    return r.ok ? { kind: "done", text: S.dg.relay.sent } : r.outcome;
+  },
+  cancelRelay: async (id: string): Promise<Outcome> => {
+    const r = await run(() => api.cancelRelay(id));
+    return r.ok ? { kind: "done", text: S.dg.relay.dropped } : r.outcome;
   },
 };
 

@@ -68,15 +68,48 @@ beforeEach(() => {
 afterEach(() => { cleanup(); setTransport(); window.location.hash = ""; });
 
 describe("Shell B frame (FG-03)", () => {
+  it("says a down core once, on Home, not again in the title bar; another screen keeps the title bar's line", async () => {
+    const down = () => new Error("no answer");
+    const over = { preflight: down, list_campaigns: down, resume_targets: down, active_runs: down, inbox: down, preferences_read: down };
+    boot("", over);
+    expect(await screen.findByText(S.home.coreDown)).toBeTruthy();
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(screen.queryByText(S.frame.loadFailed)).toBeNull();
+    expect(screen.getAllByRole("button", { name: S.states.retry })).toHaveLength(1);
+    cleanup();
+    boot("#/settings", over);
+    expect(await screen.findByText(S.frame.loadFailed)).toBeTruthy();
+  });
+
+  it("keeps the title bar's line and retry on Home when the core answers the project list with an error and the checks pass", async () => {
+    const fail = () => { throw { error: "io_error", detail: "the project index is unreadable" }; };
+    boot("", { list_campaigns: fail });
+    expect(await screen.findByText(S.frame.loadFailed)).toBeTruthy();
+    expect(screen.queryByText(S.home.coreDown)).toBeNull();
+    const retry = screen.getAllByRole("button", { name: S.states.retry }).find((b) => b.classList.contains("v-sb-btn"));
+    expect(retry).toBeTruthy();
+    const before = ipc.calls.filter((c) => c.cmd === "list_campaigns").length;
+    fireEvent.click(retry!);
+    await waitFor(() => expect(ipc.calls.filter((c) => c.cmd === "list_campaigns").length).toBeGreaterThan(before));
+  });
+
+  it("when only the project list gets no answer, Home still says the core is down, so the quiet title bar never hides it", async () => {
+    boot("", { list_campaigns: () => new Error("no answer") });
+    expect(await screen.findByText(S.home.coreDown)).toBeTruthy();
+    expect(screen.queryByText(S.frame.loadFailed)).toBeNull();
+  });
+
   it("has no static list of screens: the title bar lists projects, Unsorted last", async () => {
     boot();
     await waitFor(() => expect(tabs().getAllByRole("link")).toHaveLength(3));
     expect(tabs().getAllByRole("link").map((l) => l.textContent)).toEqual([
       expect.stringContaining("api"), expect.stringContaining("web"), expect.stringContaining(S.projects.unsorted),
     ]);
-    for (const old of [S.nav.home, S.nav.run, S.nav.crew, S.nav.chat, S.nav.history]) {
+    for (const old of [S.nav.home, S.nav.run, S.nav.crew, S.nav.chat]) {
       expect(screen.queryByRole("link", { name: old })).toBeNull();
     }
+    // History is a project view tab beside Inbox (walkthrough F7), never a global screen in the title bar.
+    expect(tabs().queryByRole("link", { name: S.nav.history })).toBeNull();
   });
 
   it("keeps urgent states visible on the tabs: needs-you count, stopped", async () => {
@@ -137,6 +170,12 @@ describe("Shell B frame (FG-03)", () => {
     expect(window.location.hash.startsWith(`#/p/${WEB}/`)).toBe(true);
     key("1");
     expect(window.location.hash.startsWith(`#/p/${API}/`)).toBe(true);
+  });
+
+  it("from the Files view, the project tabs keep the Files view", async () => {
+    boot(`#/p/${API}/files`);
+    await waitFor(() => expect(tabs().getAllByRole("link")).toHaveLength(3));
+    for (const a of tabs().getAllByRole("link")) expect(a.getAttribute("href")).toMatch(/\/files$/);
   });
 
   it("Cmd+B folds the project column away and back, and remembers it", async () => {
@@ -229,6 +268,22 @@ describe("Shell B frame (FG-03)", () => {
     expect(window.location.hash).toMatch(/\/settings$/);
   });
 
+  it("Settings hides the project column, keeps the way back, and the column returns on leaving", async () => {
+    boot();
+    const col = { name: S.column.label("api") };
+    await screen.findByRole("complementary", col);
+    fireEvent.click(within(screen.getByRole("contentinfo", { name: S.frame.status })).getByRole("button", { name: S.views.settings }));
+    const title = await screen.findByRole("heading", { level: 1, name: S.settings.sections.providers.title });
+    expect(title.closest(".v-pagehead")).toBeTruthy();
+    expect(screen.queryByRole("complementary", col)).toBeNull();
+    // Nothing can flip the stored fold choice from here: no status bar button, and ⌘B does nothing.
+    expect(within(screen.getByRole("contentinfo", { name: S.frame.status })).queryByRole("button", { name: S.frame.column })).toBeNull();
+    key("b");
+    const back = screen.getByRole("link", { name: S.settings.backTo("api") });
+    fireEvent.click(back);
+    expect(await screen.findByRole("complementary", col)).toBeTruthy();
+  });
+
   it("with no projects yet: no column, the welcome checklist, and Add project", async () => {
     boot("", { list_campaigns: { campaigns: [] }, resume_targets: { targets: {} }, active_runs: { count: 0, runs: [] }, inbox: { count: 0, items: [] } });
     expect(await screen.findByRole("heading", { name: S.welcome.title })).toBeTruthy();
@@ -271,6 +326,19 @@ describe("Shell B frame (FG-03)", () => {
     await waitFor(() => expect(ipc.calls.filter((c) => c.cmd === "project_list").length).toBeGreaterThan(1));
   });
 
+  it("offers Import existing worktrees beside Add project and in the palette, and scans only when chosen (US-1.4)", async () => {
+    const scan = { repos: [], layout: { git: "recognised", transcripts: "recognised" }, truncated: false };
+    boot("#/orch?new=1", { list_campaigns: { campaigns: [] }, resume_targets: { targets: {} }, active_runs: { count: 0, runs: [] }, inbox: { count: 0, items: [] }, project_discover: { found: [], truncated: false }, import_scan: scan });
+    const btn = await screen.findByRole("button", { name: S.frame.importer.open });
+    expect(btn.previousElementSibling?.textContent).toBe(S.frame.addProject);
+    expect(ipc.calls.some((c) => c.cmd === "import_scan")).toBe(false);
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: S.palette.title });
+    fireEvent.click(within(dialog).getByRole("option", { name: new RegExp(S.frame.importer.open) }));
+    expect(await screen.findByRole("dialog", { name: S.frame.importer.title })).toBeTruthy();
+    await waitFor(() => expect(ipc.calls.filter((c) => c.cmd === "import_scan")).toHaveLength(1));
+  });
+
   it("shows no offer when nothing is found", async () => {
     boot("#/orch?new=1", { list_campaigns: { campaigns: [] }, resume_targets: { targets: {} }, active_runs: { count: 0, runs: [] }, inbox: { count: 0, items: [] }, project_discover: { found: [], truncated: false } });
     await screen.findByRole("heading", { name: S.home.start });
@@ -300,6 +368,64 @@ describe("Shell B frame (FG-03)", () => {
     expect(ipc.calls.some((c) => c.cmd === "plugin:dialog|open")).toBe(true);
   });
 
+  // F-G2-1: the picked folder was only typed into the field, so the core refused the run: "This folder is not a project".
+  it("Add project registers the picked folder as a project, and a run then starts in it", async () => {
+    const ID = "p_01JC3H0000000000000000000B";
+    const root = "/Users/me/code/app";
+    const added: { id: string; root: string }[] = [];
+    const project = () => ({ schema: "vajra.project/1", id: ID, name: "app", root, root_key: {}, created: "2026-11-01T09:00:00Z", archived: null, rev: 1 });
+    const prefs = { schema: "vajra.preferences/1", rev: 0, project_id: null, caps: { active_runs: 1, workers_per_run: 16, editable: false }, global: { ...DEFAULT_PREFERENCES }, overrides: {}, effective: { ...DEFAULT_PREFERENCES }, sources: Object.fromEntries(Object.keys(DEFAULT_PREFERENCES).map((k) => [k, "global"])) };
+    boot("#/orch?new=1", {
+      ...EMPTY,
+      preferences_read: (a?: Record<string, unknown>) => (a?.projectId ? Promise.reject(new Error("invalid_project")) : prefs),
+      preflight: { rows: [], start_enabled: true },
+      "plugin:dialog|open": root,
+      project_list: () => ({ projects: added.map(project), skipped: 0, truncated: false }),
+      project_add: (a?: Record<string, unknown>) => { added.push({ id: ID, root: String(a?.path) }); return { outcome: "created", project: project() }; },
+      project_for_folder: (a?: Record<string, unknown>) => ({ project_id: added.some((p) => p.root === a?.path) ? ID : "p_unsorted" }),
+      // The core's own rule: a run in a folder that is not a project is refused.
+      act_start_run: (a?: Record<string, unknown>) => {
+        if (!added.some((p) => p.root === a?.cwd)) throw { error: "not_a_project", detail: "This folder is not a project. Add it as a project first.", action: "add_project", path: a?.cwd };
+        return { receipt: { state: "done" }, result: { campaign: "deliver-1", run_id: "r1", stream: "s1" } };
+      },
+    });
+    await screen.findByRole("heading", { name: S.home.start });
+    fireEvent.click(screen.getByRole("button", { name: S.frame.addProject }));
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "project_add" && c.args?.path === root)).toBe(true));
+    await waitFor(() => expect((screen.getByLabelText(S.home.repo) as HTMLInputElement).value).toBe(root));
+    fireEvent.change(screen.getByLabelText(S.home.ask), { target: { value: "fix the bug" } });
+    await waitFor(() => expect((screen.getByRole("button", { name: S.home.startButton }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: S.home.startButton }));
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "act_start_run")).toBe(true));
+    const start = ipc.calls.find((c) => c.cmd === "act_start_run")!.args as { envelope: { project_id: string }; cwd: string };
+    expect(start.envelope.project_id).toBe(ID);
+    expect(start.cwd).toBe(root);
+    await waitFor(() => expect(window.location.hash).toContain("slug=deliver-1"));
+    expect(screen.queryByText("This folder is not a project. Add it as a project first.")).toBeNull();
+  });
+
+  it("a folder the core refuses still fills the field, and Add project does not break", async () => {
+    boot("#/orch?new=1", { ...EMPTY, "plugin:dialog|open": "/Users/me", project_add: () => { throw { error: "refused_folder", detail: "that folder cannot be a project" }; } });
+    await screen.findByRole("heading", { name: S.home.start });
+    fireEvent.click(screen.getByRole("button", { name: S.frame.addProject }));
+    await waitFor(() => expect((screen.getByLabelText(S.home.repo) as HTMLInputElement).value).toBe("/Users/me"));
+    // V09: the core's refusal is said beside the path at once, not held back until Start.
+    const field = screen.getByLabelText(S.home.repo) as HTMLInputElement;
+    await waitFor(() => expect(field.getAttribute("aria-invalid")).toBe("true"));
+    expect(document.getElementById(field.getAttribute("aria-describedby")!.split(" ").pop()!)?.textContent).toContain("that folder cannot be a project");
+    // A different path is a new question: the old refusal goes.
+    fireEvent.change(field, { target: { value: "/Users/me/other" } });
+    expect(field.getAttribute("aria-invalid")).not.toBe("true");
+  });
+
+  it("the folder picker beside the path returns focus to the path", async () => {
+    boot("#/orch?new=1", { ...EMPTY, "plugin:dialog|open": "/Users/me/again" });
+    await screen.findByRole("heading", { name: S.home.start });
+    fireEvent.click(screen.getByRole("button", { name: S.folder.chooseLabel }));
+    await waitFor(() => expect((screen.getByLabelText(S.home.repo) as HTMLInputElement).value).toBe("/Users/me/again"));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(S.home.repo)));
+  });
+
   it("cancelling the picker leaves everything as it was", async () => {
     boot("#/orch?new=1", { ...EMPTY, "plugin:dialog|open": null });
     await screen.findByRole("heading", { name: S.home.start });
@@ -315,6 +441,15 @@ describe("Shell B frame (FG-03)", () => {
   it("when the picker cannot open, Add project still puts the cursor in the Repository folder field", async () => {
     boot("#/orch?new=1", { ...EMPTY, "plugin:dialog|open": () => { throw { error: "unavailable" }; } });
     await screen.findByRole("heading", { name: S.home.start });
+    fireEvent.click(screen.getByRole("button", { name: S.frame.addProject }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(S.home.repo)));
+  });
+
+  // The launcher is a lazy chunk: from setup, Add project mounts it after the shell's focus request. The request waits
+  // for the field to mount instead of giving up on the first look.
+  it("from setup, Add project still focuses the Repository folder field once the launcher has loaded", async () => {
+    boot("", { ...EMPTY, project_discover: { found: [], truncated: false }, "plugin:dialog|open": () => { throw { error: "unavailable" }; } });
+    await screen.findByRole("heading", { name: S.welcome.title });
     fireEvent.click(screen.getByRole("button", { name: S.frame.addProject }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(S.home.repo)));
   });
@@ -385,6 +520,16 @@ describe("Shell B frame (FG-03)", () => {
     expect(screen.getByText("review b")).toBeTruthy();
     REGISTRY.review = orig;
     err.mockRestore();
+  });
+});
+
+describe("History has a visible way in (walkthrough F7)", () => {
+  it("shows a History tab beside Inbox that opens the project's History, not only the palette", async () => {
+    boot(`#/p/${API}/orch`);
+    const tab = await screen.findByRole("link", { name: S.views.history });
+    expect(tab.getAttribute("href")).toBe(`#/p/${API}/history`);
+    fireEvent.click(tab);
+    await waitFor(() => expect(location.hash).toBe(`#/p/${API}/history`));
   });
 });
 
@@ -493,6 +638,106 @@ describe("The usage chip comes from the project state (#120 review)", () => {
     boot(`#/p/${T}/orch`, { ...registered, project_state: state({ ...usage, usage: [{ ...usage.usage[0], windows: [{ kind: "weekly", used_pct: 10, resets_at: null, warn: false }] }] }) });
     await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "project_state")).toBe(true));
     expect(within(screen.getByLabelText(S.frame.status)).queryByRole("status")).toBeNull();
+  });
+});
+
+describe("Files: the side panel (⌘E), Open file (⌘P) and the Files view", () => {
+  const T = "p_01JC3H0000000000000000000A";
+  const registered = { project_list: { projects: [{ schema: "vajra.project/1", id: T, name: "Harbor API", root: "/src/api", root_key: {}, created: "2026-11-01T09:00:00Z", archived: null, rev: 2 }], skipped: 0, truncated: false } };
+  const files = {
+    ...registered,
+    files_roots: { project_id: T, name: "Harbor API", root: "/src/api", worktrees: [] },
+    files_list: { path: "", entries: [{ name: "README.md", path: "README.md", kind: "file", link: false, size: 9, ignored: false }], truncated: false, skipped: 0 },
+    files_changed: { base: "abc", files: [], truncated: false },
+    files_index: { paths: ["README.md", "src/main.ts"], truncated: false },
+    files_read: (a?: Record<string, unknown>) => ({ path: a?.path, size: 9, kind: "text", text: "hello\n" }),
+  };
+  beforeEach(async () => { (await import("../src/files/open")).resetFiles(); (await import("../src/files/open")).setFilesPanel(false); });
+
+  it("⌘E opens the side panel next to the view and closes it again; the palette offers it with its key", async () => {
+    boot(`#/p/${T}/board`, files);
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "project_list")).toBe(true));
+    await act(async () => {});
+    expect(screen.queryByRole("tree", { name: S.files.tree })).toBeNull();
+    key("e");
+    const tree = await screen.findByRole("tree", { name: S.files.tree });
+    expect(tree.closest("aside")?.getAttribute("aria-label")).toBe(S.files.panel);
+    key("e");
+    await waitFor(() => expect(screen.queryByRole("tree", { name: S.files.tree })).toBeNull());
+    key("k");
+    const dialog = await screen.findByRole("dialog", { name: S.palette.title });
+    const option = within(dialog).getByRole("option", { name: new RegExp(S.frame.showFiles) });
+    expect(option.getAttribute("aria-keyshortcuts")).toBe("Meta+E");
+  });
+
+  it("the side panel takes the inspector's place while open; ⌘I swaps them back", async () => {
+    boot(`#/p/${T}/board`, files);
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "project_list")).toBe(true));
+    await act(async () => {});
+    const insp = () => screen.queryByRole("button", { name: S.frame.inspector });
+    expect(insp()?.getAttribute("aria-pressed")).toBe("true");
+    key("e");
+    await screen.findByRole("tree", { name: S.files.tree });
+    expect(insp()?.getAttribute("aria-pressed")).toBe("false");
+    key("i");
+    await waitFor(() => expect(screen.queryByRole("tree", { name: S.files.tree })).toBeNull());
+    expect(insp()?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("⌘P opens Open file; Enter opens the match in the panel", async () => {
+    boot(`#/p/${T}/orch`, files);
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "project_list")).toBe(true));
+    await act(async () => {});
+    key("p");
+    const search = await screen.findByRole("combobox", { name: S.files.openFileSearch });
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "files_index" && c.args?.projectId === T)).toBe(true));
+    fireEvent.change(search, { target: { value: "main" } });
+    await screen.findByRole("option", { name: /main\.ts/ });
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "files_read" && c.args?.path === "src/main.ts")).toBe(true));
+    expect(await screen.findByRole("button", { name: "main.ts", current: true })).toBeTruthy();
+  });
+
+  it("⌘P from Settings, where the side panel cannot show, goes to the Files view with the file open", async () => {
+    boot(`#/p/${T}/settings`, files);
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "project_list")).toBe(true));
+    await act(async () => {});
+    key("p");
+    const search = await screen.findByRole("combobox", { name: S.files.openFileSearch });
+    fireEvent.change(search, { target: { value: "main" } });
+    await screen.findByRole("option", { name: /main\.ts/ });
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(window.location.hash).toBe(`#/p/${T}/files`));
+    expect(await screen.findByRole("tree", { name: S.files.tree })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "main.ts", current: true })).toBeTruthy();
+  });
+
+  it("Open file lists files deleted since the base and opens one to its changes", async () => {
+    boot(`#/p/${T}/orch`, {
+      ...files,
+      files_changed: { base: "abc", files: [{ path: "src/gone.ts", status: "D", from: null }], truncated: false },
+      files_diff: { path: "src/gone.ts", kind: "deleted", base: "abc", base_hidden: true, base_text: null, notice: "unchecked" },
+    });
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "project_list")).toBe(true));
+    await act(async () => {});
+    key("p");
+    const search = await screen.findByRole("combobox", { name: S.files.openFileSearch });
+    fireEvent.change(search, { target: { value: "gone" } });
+    await screen.findByRole("option", { name: /gone\.ts/ });
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(ipc.calls.some((c) => c.cmd === "files_diff" && c.args?.path === "src/gone.ts")).toBe(true));
+  });
+
+  it("the Files view tab shows the full panel; a project the core has not registered gets no ⌘P and an explanation", async () => {
+    boot(`#/p/${T}/files`, files);
+    expect(await screen.findByRole("link", { name: S.views.files, current: "page" })).toBeTruthy();
+    expect(await screen.findByRole("tree", { name: S.files.tree })).toBeTruthy();
+    cleanup();
+    boot(`#/p/${API}/files`, {});
+    expect(await screen.findByText(S.files.notRegistered)).toBeTruthy();
+    key("p");
+    expect(screen.queryByRole("combobox", { name: S.files.openFileSearch })).toBeNull();
+    expect(ipc.calls.some((c) => c.cmd.startsWith("files_"))).toBe(false);
   });
 });
 

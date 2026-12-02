@@ -46,7 +46,7 @@ const rows = () => within(screen.getByRole("list", { name: L.entries })).getAllB
 
 describe("what each entry says", () => {
   it("names who wrote it and what happened, for every kind the core writes", () => {
-    expect([who("core"), who("verifier"), who("lead"), who("human"), who({ worker: "k3" })]).toEqual(["Vajra", "Verifier", "Lead", "You", "Worker k3"]);
+    expect([who("core"), who("verifier"), who("lead"), who("human"), who({ worker: "k3" })]).toEqual(["Vajra", "Verifier", "Run lead", "You", "Worker k3"]);
     const say = (kind: string, body: unknown) => what(entry(1, kind, body));
     expect(say("run_started", { resumed_from: null })).toBe("Run started");
     expect(say("run_started", { resumed_from: "20261113-2100" })).toBe("Run resumed after 20261113-2100");
@@ -203,11 +203,30 @@ describe("RunLog, live", () => {
 });
 
 describe("Run view", () => {
+  it("a 100-entry log renders rows once the record is opened, not a blank list", async () => {
+    window.location.hash = "#/run?slug=camp";
+    const overview = { slug: "camp", run_id: RUN, stale: false, timeline: { phases: [], current: "Execute", status: "active" }, graph: { tasks: [], waves: 0 } };
+    core(100, { run_overview: overview, evidence_list: { slug: "camp", stale: false, rows: [] } });
+    render(<Run />);
+    const summary = await screen.findByText(S.run.recordSummary);
+    expect(screen.queryByText(L.count(100))).toBeNull(); // closed: not mounted, so no list has been laid out in a hidden box
+    fireEvent.click(summary);
+    summary.closest("details")!.dispatchEvent(new Event("toggle")); // jsdom does not fire toggle on its own
+    await screen.findByText(L.count(100));
+    await tick();
+    const rows = within(screen.getByRole("list", { name: L.entries })).getAllByRole("listitem");
+    expect(rows.length).toBeGreaterThan(0);
+  });
+
   it("shows the run's log under its tasks, read by the run's id", async () => {
     window.location.hash = "#/run?slug=camp";
     const overview = { slug: "camp", run_id: RUN, stale: false, timeline: { phases: [], current: "Execute", status: "active" }, graph: { tasks: [], waves: 0 } };
     const c = core(2, { run_overview: overview, evidence_list: { slug: "camp", stale: false, rows: [] } });
     render(<Run />);
+    // The log sits in a closed record section and is read once that is opened.
+    const summary = await screen.findByText(S.run.recordSummary);
+    fireEvent.click(summary);
+    summary.closest("details")!.dispatchEvent(new Event("toggle")); // jsdom does not fire toggle on its own
     expect(await screen.findByRole("heading", { name: L.title })).toBeTruthy();
     await screen.findByText(L.count(2));
     expect(c.calls()[0].args).toMatchObject({ runId: RUN, afterSeq: 0 });

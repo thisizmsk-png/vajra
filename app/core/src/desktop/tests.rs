@@ -9,8 +9,18 @@ struct Tmp(PathBuf);
 
 impl Tmp {
     fn new() -> Self {
-        let d = std::env::temp_dir()
-            .join(format!("vajra-main-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        Self::under(&std::env::temp_dir())
+    }
+    /// A home outside the system temp dir, for a plain Codex Lead: its profile may write the temp dir, and the gate
+    /// refuses a write on a folder that holds the Vajra state folder (bhishma #303 M1). A real home is never inside it.
+    fn outside_temp() -> Self {
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let tmp = Path::new("/tmp");
+        let base = if real(tmp).starts_with(real(&std::env::temp_dir())) { Path::new(env!("CARGO_MANIFEST_DIR")).join("target") } else { tmp.to_path_buf() };
+        Self::under(&base)
+    }
+    fn under(base: &Path) -> Self {
+        let d = base.join(format!("vajra-main-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(d.join("home/.claude/vajra/campaigns")).unwrap();
         // FG-02c: a run starts only in a project's folder; `repo` is this test's project.
@@ -89,36 +99,237 @@ fn pages_are_capped_at_64_kib() {
     assert_eq!(MAX_PAGE, 64 * 1024);
 }
 
-#[test]
-fn one_active_run_per_project() {
-    // ADR-15 D5: a second run in the same project is held (two workflows would fight over its branches and
-    // worktrees), with a reason; it is never queued.
-    let t = Tmp::new();
-    let app = t.app();
-    let sid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+/// A live classic run in `repo`, as `launch` leaves it: a session, a run entry and its recorded project.
+fn live_run(t: &Tmp, app: &App, sid: &str, run_id: &str, argv: &[&str]) -> String {
     let stream = format!("run-{sid}");
     app.sup
-        .spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: t.0.join("repo"), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() })
+        .spawn(&stream, SpawnSpec { argv: argv.iter().map(|a| a.to_string()).collect(), cwd: t.0.join("repo"), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() })
         .unwrap();
-    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: t.0.join("repo"), nonces: Redactor::default() });
-    app.record_run("20261105-1230", &t.0.join("repo"), sid, "c", true, 1).unwrap(); // a launched run is always recorded with its project
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: run_id.into(), campaign: "c".into(), cwd: t.0.join("repo"), nonces: Redactor::default() });
+    app.record_run(run_id, &t.0.join("repo"), sid, "c", true, 1).unwrap();
+    stream
+}
+
+#[test]
+fn a_live_run_can_be_stopped_and_then_stops_holding_its_project() {
+    // The owner's G2 block: a live run held the project, the Runs list showed nothing, and there was no way to stop it.
+    let t = Tmp::new();
+    let app = t.app();
+    let stream = live_run(&t, &app, "0f8fad5b-d9cb-469f-a165-70867728950e", "20261116-1840", &["sleep", "30"]);
+    // ADR-15 D5a: the live run never holds its project; another start there passes the caps.
+    app.within_caps(1).expect("a live run does not hold its project");
+    assert_eq!(app.active_runs().unwrap()["count"], 1);
+    let r = app.stop_run("20261116-1840").unwrap();
+    assert_eq!(r["stopped"], 1);
+    app.sup.wait(&stream, Duration::from_secs(5)).unwrap();
+    assert_eq!(app.active_runs().unwrap()["count"], 0, "a stopped run is no longer active");
+    app.within_caps(1).expect("and nothing is counted after it stopped");
+}
+
+#[test]
+fn stop_returns_only_once_a_run_that_ignores_hangup_is_really_gone() {
+    // A silent run that ignores SIGHUP is only ended by the forced kill after the grace; Stop must not report success
+    // while the run is still live, with no extra wait from the caller (a silent exit emits no changed event).
+    let t = Tmp::new();
+    let app = t.app();
+    live_run(&t, &app, "2c4a7e11-9f3b-4d5a-8b6c-1a2b3c4d5e6f", "20261116-1900", &["sh", "-c", "trap '' HUP; sleep 30"]);
+    assert_eq!(app.active_runs().unwrap()["count"], 1);
+    assert_eq!(app.stop_run("20261116-1900").unwrap()["stopped"], 1);
+    assert_eq!(app.active_runs().unwrap()["count"], 0, "the stopped run is already gone when Stop returns");
+}
+
+#[test]
+fn a_run_that_exited_holds_nothing_and_cannot_be_stopped() {
+    // A crash or a quit leaves a stale record, not a hold: only a live session counts, and Stop refuses a dead run.
+    let t = Tmp::new();
+    let app = t.app();
+    let stream = live_run(&t, &app, "1b4e28ba-2fa1-41d2-883f-0016d3cca427", "20261116-1818", &["true"]);
+    app.sup.wait(&stream, Duration::from_secs(5)).unwrap();
+    assert_eq!(app.active_runs().unwrap()["count"], 0);
     let cwd = t.0.join("repo").to_string_lossy().to_string();
-    let input = RunInput { ask: "x".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
-    let held = app.start_run(input, &cwd).unwrap_err();
-    assert_eq!((code(&held), held["reason"].as_str()), ("run_held", Some("project_busy")), "{held}");
-    assert!(held["detail"].as_str().is_some_and(|d| !d.is_empty()));
-    // bhishma #216 Low 2: a second Codex Lead is held the same way, under the launching lock and before its proof runs,
-    // so a running Lead can't write the project's `.codex` between a second Lead's proof and its launch.
-    let codex = RunInput { ask: "x".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some("codex".into()) };
-    let held = app.start_run(codex, &cwd).unwrap_err();
-    assert_eq!((code(&held), held["reason"].as_str()), ("run_held", Some("project_busy")), "{held}");
-    let other = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
-    assert_eq!(app.resume_run(other, "c2", &cwd, None).unwrap_err()["reason"], "project_busy");
+    let input = RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
+    assert_ne!(app.start_run(input, &cwd).err().map(|e| code(&e).to_string()).as_deref(), Some("run_held"), "a dead run is not counted");
+    assert_eq!(app.stop_run("20261116-1818").unwrap_err()["error"], "not_found");
+}
+
+#[test]
+fn stop_run_refuses_an_empty_malformed_or_unknown_run_id() {
+    // An empty run id (a run still at its first phase has none in the overview) or any other string never reaches a process.
+    let t = Tmp::new();
+    let app = t.app();
+    live_run(&t, &app, "0f8fad5b-d9cb-469f-a165-70867728950e", "20261116-1840", &["sleep", "30"]);
+    for bad in ["", "x", "../../etc", "20261116-18400", "2026111-1840"] {
+        assert_eq!(app.stop_run(bad).unwrap_err()["error"], "invalid_args", "{bad:?}");
+    }
+    assert_eq!(app.stop_run("20250101-0000").unwrap_err()["error"], "not_found", "a well-formed id that is not live");
+    assert_eq!(app.active_runs().unwrap()["count"], 1, "nothing was stopped");
+    app.stop_run("20261116-1840").unwrap();
+}
+
+/// Three session ids and run ids for the runs of one project (ADR-15 D5a tests).
+const PSIDS: [&str; 3] = ["3d6f0a1e-5b7c-4e8d-9f01-2a3b4c5d6e7f", "4e7a1b2f-6c8d-4f9e-a012-3b4c5d6e7f80", "5f8b2c30-7d9e-4a0f-b123-4c5d6e7f8091"];
+const PRUNS: [&str; 3] = ["20261201-0900", "20261201-0901", "20261201-0902"];
+
+/// Launch run `i` of `PRUNS` in the test's own project folder, as `start_run` does after it picked the run id.
+fn launch_in_repo(t: &Tmp, app: &App, i: usize) -> Res {
+    let long = |_: &str| -> Result<Vec<String>, Value> { Ok(vec!["sleep".into(), "30".into()]) };
+    app.launch_kind(PSIDS[i], PRUNS[i], &format!("deliver-{}", PRUNS[i]), &t.0.join("repo"), long, false, true, Engine::Claude, 2)
+}
+
+fn running(app: &App, i: usize) -> bool {
+    app.sup.is_running(&format!("run-{}", PSIDS[i])).unwrap_or(false)
+}
+
+/// ADR-15 D5a (owner, 1 Dec 2026): two, then three runs start at once in ONE project; each has its own control
+/// session and nonce, all are pinned to the same project, and none is held by the others.
+#[test]
+fn two_and_three_runs_in_one_project_start_and_run_at_once() {
+    let t = Tmp::new();
+    let app = t.app();
+    launch_in_repo(&t, &app, 0).unwrap();
+    launch_in_repo(&t, &app, 1).expect("a second run in the same project starts");
+    assert_eq!(app.active_run_count(), 2);
+    launch_in_repo(&t, &app, 2).expect("and a third");
+    assert_eq!(app.active_run_count(), 3);
+    assert!((0..3).all(|i| running(&app, i)), "all three run");
+    {
+        let svc = lock(&app.control);
+        let nonces: std::collections::HashSet<String> = PSIDS.iter().map(|s| svc.nonce(s).expect("its own session").to_string()).collect();
+        assert_eq!(nonces.len(), 3, "each run has its own steering nonce");
+    }
+    let projects: Vec<Option<String>> = PRUNS.iter().map(|r| app.pinned_project(r)).collect();
+    assert!(projects[0].is_some() && projects.iter().all(|p| *p == projects[0]), "all pinned to the one project: {projects:?}");
+    let listed = app.active_runs().unwrap();
+    let mut ids: Vec<&str> = listed["runs"].as_array().unwrap().iter().map(|r| r["run_id"].as_str().unwrap()).collect();
+    ids.sort();
+    assert_eq!(ids, PRUNS.to_vec(), "the Runs list shows every live run of the project: {listed}");
+    assert!(listed["runs"].as_array().unwrap().iter().all(|r| r["project"].as_str() == projects[0].as_deref()));
     // A past run's crew view never retargets the control service.
-    let before = lock(&app.control).nonce(sid).map(str::to_string);
+    let before = lock(&app.control).nonce(PSIDS[0]).map(str::to_string);
     let _ = app.crew("c-old", "20261101-0000");
-    assert_eq!(lock(&app.control).nonce(sid).map(str::to_string), before);
-    app.sup.kill(&stream).unwrap();
+    assert_eq!(lock(&app.control).nonce(PSIDS[0]).map(str::to_string), before);
+    for sid in PSIDS {
+        app.sup.kill(&format!("run-{sid}")).unwrap();
+    }
+}
+
+/// ADR-15 D5a: stopping one run of a project leaves its sibling runs running, with their control sessions intact.
+#[test]
+fn stopping_one_run_of_a_project_leaves_the_others_untouched() {
+    let t = Tmp::new();
+    let app = t.app();
+    for i in 0..3 {
+        launch_in_repo(&t, &app, i).unwrap();
+    }
+    let nonce = |i: usize| lock(&app.control).nonce(PSIDS[i]).map(str::to_string);
+    let (n0, n2) = (nonce(0), nonce(2));
+    assert_eq!(app.stop_run(PRUNS[1]).unwrap()["stopped"], 1, "exactly the one run's session");
+    assert!(!running(&app, 1));
+    assert!(running(&app, 0) && running(&app, 2), "its siblings run on");
+    app.reap_runs();
+    assert!(!lock(&app.control).has_session(PSIDS[1]), "the stopped run's control session ended");
+    assert_eq!((nonce(0), nonce(2)), (n0, n2), "the others keep their sessions and nonces");
+    assert_eq!(app.active_run_count(), 2);
+    // The stopped run can no longer be stopped; the others still can, one by one.
+    assert_eq!(app.stop_run(PRUNS[1]).unwrap_err()["error"], "not_found");
+    app.stop_run(PRUNS[0]).unwrap();
+    assert!(running(&app, 2), "the last one still runs");
+    app.stop_run(PRUNS[2]).unwrap();
+    assert_eq!(app.active_run_count(), 0);
+}
+
+/// ADR-15 D5a: no two runs of one project share a path. Run ids picked in the same minute are distinct, and every path
+/// a run writes is keyed by its run id: its branches (`vajra/<run>/`), campaign (`deliver-<run>`), guarded lead record,
+/// core run folder and Run lead folder, and hash-chained run log. None is inside another run's.
+#[test]
+fn runs_of_one_project_never_share_a_worktree_branch_log_or_lead_folder() {
+    let t = Tmp::new();
+    let app = t.app();
+    // Three starts in the same minute get three run ids (the id names every branch and the default campaign).
+    let now = 1_796_115_600; // 2026-12-01 09:00 UTC
+    let ids: Vec<String> = (0..3).map(|_| app.fresh_run_id(now).unwrap().1).collect();
+    let unique: std::collections::HashSet<&String> = ids.iter().collect();
+    assert_eq!(unique.len(), 3, "{ids:?}");
+    for i in 0..3 {
+        launch_in_repo(&t, &app, i).unwrap();
+    }
+    let data = t.0.join("data");
+    let mut paths: Vec<(String, PathBuf)> = Vec::new();
+    for r in PRUNS {
+        let lead = data.join("control/lead").join(r);
+        assert!(lead.is_dir(), "each run has its guarded record: {}", lead.display());
+        paths.push((format!("branches of {r}"), PathBuf::from(format!("vajra/{r}/"))));
+        paths.push((format!("campaign of {r}"), PathBuf::from(format!("deliver-{r}"))));
+        paths.push((format!("record of {r}"), lead));
+        paths.push((format!("run log of {r}"), app.run_log_dir(r).unwrap()));
+        paths.push((format!("core run of {r}"), data.join("runs").join(r)));
+        paths.push((format!("lead folder of {r}"), super::run_lead::lead_dir(&data, r)));
+    }
+    // Pairwise: no path of one run equals, or sits inside, a path of another run (same kind or not).
+    for (i, (a, pa)) in paths.iter().enumerate() {
+        for (b, pb) in &paths[i + 1..] {
+            let (ra, rb) = (&a[a.len() - 13..], &b[b.len() - 13..]);
+            if ra == rb {
+                continue;
+            }
+            assert!(!pa.starts_with(pb) && !pb.starts_with(pa), "{a} ({}) and {b} ({}) collide", pa.display(), pb.display());
+        }
+    }
+    // The run log is its own per run: opening one never touches another's folder.
+    for r in PRUNS {
+        let log = app.run_log(r).unwrap();
+        drop(log);
+    }
+    let logs: Vec<PathBuf> = fs::read_dir(data.join("runlog")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(logs.len(), 3, "one log folder per run: {logs:?}");
+    for sid in PSIDS {
+        app.sup.kill(&format!("run-{sid}")).unwrap();
+    }
+}
+
+/// ADR-15 D5a with PRs 300 and 308: the project's Director-General lists every live run of its project, can read each
+/// run's Run lead, and sees no run of another project. After one run stops, it lists the rest.
+#[test]
+fn the_director_general_lists_and_reads_every_live_run_of_its_project() {
+    use crate::control::service::ControlError;
+    let t = Tmp::new();
+    let app = t.app();
+    for i in 0..3 {
+        launch_in_repo(&t, &app, i).unwrap();
+    }
+    let other = repos(&t, &["elsewhere"]);
+    app.launch_kind(SIDS[0], RUNS[0], "c-else", &other[0], sleeper, false, true, Engine::Claude, 1).unwrap();
+    let p = app.pinned_project(PRUNS[0]).unwrap();
+    let q = app.pinned_project(RUNS[0]).unwrap();
+    assert_ne!(p, q);
+    let listed = |app: &App, proj: &str| -> Vec<String> {
+        let out = lock(&app.control).call_tool_for_project(proj, 1, "list_workers", &json!({})).unwrap();
+        out["runs"].as_array().unwrap().iter().map(|r| r["run_id"].as_str().unwrap().to_string()).collect()
+    };
+    {
+        let mut svc = lock(&app.control);
+        svc.set_generation(&p, 1).unwrap();
+        svc.set_generation(&q, 1).unwrap();
+    }
+    assert_eq!(listed(&app, &p), PRUNS.to_vec(), "every live run of the project, in order");
+    assert_eq!(listed(&app, &q), vec![RUNS[0].to_string()], "another project's Director-General sees only its own");
+    {
+        let mut svc = lock(&app.control);
+        for r in PRUNS {
+            let got = svc.call_tool_for_project(&p, 1, "inspect_run_lead", &json!({"run_id": r})).unwrap();
+            assert_eq!(got["run_id"], r, "it reads this run's Run lead: {got}");
+        }
+        assert!(matches!(svc.call_tool_for_project(&q, 1, "inspect_run_lead", &json!({"run_id": PRUNS[1]})), Err(ControlError::RunNotCurrent)));
+        // One run by id.
+        let one = svc.call_tool_for_project(&p, 1, "list_workers", &json!({"run_id": PRUNS[2]})).unwrap();
+        assert_eq!(one["runs"].as_array().unwrap().len(), 1, "{one}");
+    }
+    app.stop_run(PRUNS[1]).unwrap();
+    app.reap_runs();
+    assert_eq!(listed(&app, &p), vec![PRUNS[0].to_string(), PRUNS[2].to_string()], "the stopped run drops out, the rest stay");
+    for s in [PSIDS[0], PSIDS[2], SIDS[0]] {
+        app.sup.kill(&format!("run-{s}")).unwrap();
+    }
 }
 
 
@@ -299,6 +510,7 @@ fn missing_claude_dir_is_a_first_launch_not_an_error() {
     let t = Tmp::new();
     fs::remove_dir_all(t.home().join(".claude")).unwrap();
     let app = t.app();
+    *lock(&app.test_check_rows) = None;
     assert!(app.list_campaigns().is_ok());
     let pre = app.preflight().unwrap();
     assert_eq!(pre["start_enabled"], false, "nothing is installed, so Start stays off");
@@ -367,9 +579,10 @@ fn node_json_is_recursive() {
         provider: None,
         controls: None,
         diff: None,
+        tokens: None,
         children: vec![],
     };
-    let root = Node { id: "r".into(), kind: tree::NodeKind::Run, title: "Run".into(), engine_id: None, status: Status::InProgress, overlays: vec![], provider: None, controls: None, diff: None, children: vec![leaf] };
+    let root = Node { id: "r".into(), kind: tree::NodeKind::Run, title: "Run".into(), engine_id: None, status: Status::InProgress, overlays: vec![], provider: None, controls: None, diff: None, tokens: None, children: vec![leaf] };
     let v = node_json(&root, &|_| None);
     assert_eq!(v["kind"], "run");
     assert_eq!(v["children"][0]["kind"], "worker");
@@ -382,7 +595,7 @@ fn node_json_is_recursive() {
 fn a_core_node_carries_its_controls_and_its_own_diff() {
     let leaf = Node {
         id: "core:r1.t1.r1".into(), kind: tree::NodeKind::Round, title: "round 1".into(), engine_id: None, status: Status::InProgress, overlays: vec![], provider: None,
-        controls: Some(json!({"message": {"enabled": false}})), diff: Some(json!({"added": 2})), children: vec![],
+        controls: Some(json!({"message": {"enabled": false}})), diff: Some(json!({"added": 2})), tokens: None, children: vec![],
     };
     let v = node_json(&leaf, &|_| Some(json!({"added": 99})));
     assert_eq!((v["controls"]["message"]["enabled"].as_bool(), v["diff"]["added"].as_u64()), (Some(false), Some(2)));
@@ -392,7 +605,7 @@ fn a_core_node_carries_its_controls_and_its_own_diff() {
 fn a_node_carries_the_provider_the_worker_reported() {
     use crate::providers::effective::ProviderTag;
     let tag = ProviderTag::new("openrouter", "vendor/model-a", "gateway", None);
-    let leaf = Node { id: "w".into(), kind: tree::NodeKind::Worker, title: "Bhima".into(), engine_id: Some("bhima".into()), status: Status::Done, overlays: vec![], provider: Some(tag), controls: None, diff: None, children: vec![] };
+    let leaf = Node { id: "w".into(), kind: tree::NodeKind::Worker, title: "Bhima".into(), engine_id: Some("bhima".into()), status: Status::Done, overlays: vec![], provider: Some(tag), controls: None, diff: None, tokens: None, children: vec![] };
     assert_eq!(node_json(&leaf, &|_| None)["provider"], json!({"account": "openrouter", "label": "OpenRouter", "family": "vendor", "model": "vendor/model-a", "model_name": null, "billing": "gateway", "requested": null, "error": null}));
 }
 
@@ -723,7 +936,7 @@ fn a_campaign_folder_made_before_a_run_never_becomes_that_runs() {
     let cwd = t.0.join("repo");
     fs::create_dir_all(&cwd).unwrap();
     git_in(&cwd, &["init", "-q"]);
-    let input = RunInput { ask: "x".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
+    let input = RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
     let e = app.start_run_as(input, cwd.to_str().unwrap(), Some((t3, id.clone()))).unwrap_err();
     assert_eq!(code(&e), "run_id_taken", "{e}");
     assert!(lock(&app.runs).values().all(|r| r.run_id != id), "nothing launched under it");
@@ -745,11 +958,11 @@ fn the_claude_launch_argv_carries_the_run_id_the_core_picked() {
     let (minute, run_id) = app.fresh_run_id(now).unwrap();
     assert_eq!(run_id, "20261105-1231", "the pick skipped the taken minute");
     let campaign = format!("deliver-{run_id}");
-    let input = RunInput { ask: "x".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
+    let input = RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
     let sid = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
     let argv = argv::build_run_argv_at(&input, &"a".repeat(32), minute, sid).unwrap();
     assert_eq!(argv[..3], ["claude", "--session-id", sid]);
-    let json: Value = serde_json::from_str(argv[3].strip_prefix("/vajra-deliver ").unwrap()).unwrap();
+    let json: Value = serde_json::from_str(argv.last().unwrap().strip_prefix("/vajra-deliver ").unwrap()).unwrap();
     assert_eq!(json["run_id"], run_id.as_str(), "the argv's run id is the picked one, not the clock's");
     assert_eq!(format!("deliver-{}", json["run_id"].as_str().unwrap()), campaign, "and names the same campaign");
     assert!(json.get("campaign").is_none(), "a fresh run lets the workflow name it deliver-<run_id>");
@@ -821,6 +1034,155 @@ fn the_core_refreshes_workers_and_transcripts_without_a_crew_view() {
     app.refresh_workers();
     let i = lock(&app.control).inspect_worker(Actor::Lead, "aa870dd40540481f0", 50).unwrap();
     assert!(i.to_string().contains("FRESH-MARKER"), "{i}");
+    app.sup.kill(&stream).unwrap();
+}
+
+/// #300 review: a run started on Codex has no Claude session file under the app-made id. Its Run lead thread is
+/// reported unavailable: the crew tree names no stream (the pane says so instead of waiting), inspect_run_lead says
+/// `thread: unavailable` with no lines, and nothing is tailed, even when a file sits at the Claude path.
+#[test]
+fn a_codex_runs_run_lead_thread_is_reported_unavailable_not_empty() {
+    let t = Tmp::new();
+    let app = t.app();
+    let sid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let cwd = t.0.join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    let (_, first) = seed_worker(&t, &cwd, sid);
+    let lead = t.home().join(".claude/projects").join(project_slug(&cwd)).join(format!("{sid}.jsonl"));
+    fs::write(&lead, format!("{}\n", first.replace("Run these Bash commands", "LEAD-MARKER run these Bash commands"))).unwrap();
+    app.record_run_provider("20261105-1230", Engine::Codex).unwrap();
+    let stream = format!("run-{sid}");
+    app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: cwd.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: cwd.clone(), nonces: Redactor::default() });
+    lock(&app.control).start_session(sid, "20261105-1230").unwrap();
+    app.refresh_workers();
+    let i = lock(&app.control).inspect_run_lead(Actor::Lead, "20261105-1230", 50).unwrap();
+    assert_eq!(i["thread"], "unavailable", "{i}");
+    assert!(i["lines"].as_array().unwrap().is_empty() && !i.to_string().contains("LEAD-MARKER"), "{i}");
+    assert!(app.bus.tail(&format!("rl-{sid}"), 0, MAX_PAGE).lines.is_empty());
+    let tree = app.crew("c", "20261105-1230").unwrap();
+    assert!(tree.get("lead_stream").is_none(), "{tree}");
+    // The same run recorded on Claude is read as before.
+    app.record_run_provider("20261105-1230", Engine::Claude).unwrap();
+    app.refresh_workers();
+    let i = lock(&app.control).inspect_run_lead(Actor::Lead, "20261105-1230", 50).unwrap();
+    assert!(i.get("thread").is_none() && i.to_string().contains("LEAD-MARKER"), "{i}");
+    assert_eq!(app.crew("c", "20261105-1230").unwrap()["lead_stream"], format!("rl-{sid}"));
+    app.sup.kill(&stream).unwrap();
+}
+
+#[test]
+fn the_core_tails_a_runs_own_run_lead_redacted_and_apart_from_its_workers() {
+    // Part 2: the Director-General reads each run's Run lead. Its transcript (the main session's, beside `subagents`)
+    // is tailed into `rl-<session_id>`, with the run's nonces and its control nonce redacted, and no worker lookup
+    // ever finds it.
+    let t = Tmp::new();
+    let app = t.app();
+    let sid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let cwd = t.0.join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    let (_, first) = seed_worker(&t, &cwd, sid);
+    let lead = t.home().join(".claude/projects").join(project_slug(&cwd)).join(format!("{sid}.jsonl"));
+    fs::write(&lead, format!("{}\n", first.replace("Run these Bash commands", "LEAD-MARKER run these Bash commands"))).unwrap();
+    let launch = "ab".repeat(16);
+    let stream = format!("run-{sid}");
+    app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: cwd.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
+    let mut nonces = Redactor::default();
+    nonces.add(Some(&launch));
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: cwd.clone(), nonces });
+    lock(&app.control).start_session(sid, "20261105-1230").unwrap();
+    let control = lock(&app.control).nonce(sid).unwrap().to_string();
+    append_echo(&lead, &first, &format!("{launch} {control}"));
+    app.refresh_workers();
+    let i = lock(&app.control).inspect_run_lead(Actor::Lead, "20261105-1230", 50).unwrap();
+    let text = i.to_string();
+    assert!(text.contains("LEAD-MARKER"), "{i}");
+    assert!(text.contains("steer"), "the echo line is there: {i}");
+    assert!(!text.contains(&launch) && !text.contains(&control), "{i}");
+    let rl = app.bus.tail(&format!("rl-{sid}"), 0, MAX_PAGE);
+    assert!(rl.lines.iter().any(|l| l.text.contains("LEAD-MARKER")));
+    assert!(rl.lines.iter().all(|l| !l.text.contains(&launch) && !l.text.contains(&control)));
+    // The stream carries only new bytes on the next refresh.
+    let n = rl.lines.len();
+    app.refresh_workers();
+    assert_eq!(app.bus.tail(&format!("rl-{sid}"), 0, MAX_PAGE).lines.len(), n);
+    // The lead is not a worker: not in the workers map, the worktree lookup, or the Lead's inspect.
+    assert!(app.crew_worktree(sid).is_err() && app.crew_worktree(&format!("rl-{sid}")).is_err());
+    assert!(lock(&app.control).inspect_worker(Actor::Lead, sid, 10).is_err());
+    // The crew tree names the stream, so the UI never builds it.
+    let tree = app.crew("c", "20261105-1230").unwrap();
+    assert_eq!(tree["lead_stream"], format!("rl-{sid}"), "{tree}");
+    app.sup.kill(&stream).unwrap();
+}
+
+/// bhishma on #300, L2: after an app restart the run's own redactor is empty, and the session's control nonce comes back
+/// from its nonce file only. A resume then rotates it; the rotated-out nonce is still in the Run lead's transcript (its
+/// slash command and every workflow input before the resume), so it stays redacted in the rl- stream and in the
+/// Director-General's view of the Run lead.
+#[test]
+fn a_run_lead_keeps_its_pre_resume_nonce_redacted_after_a_restart() {
+    let t = Tmp::new();
+    let app = t.app();
+    let sid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let cwd = t.0.join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    let (_, first) = seed_worker(&t, &cwd, sid);
+    let lead = t.home().join(".claude/projects").join(project_slug(&cwd)).join(format!("{sid}.jsonl"));
+    fs::write(&lead, format!("{}\n", first.replace("Run these Bash commands", "LEAD-MARKER run these Bash commands"))).unwrap();
+    // The app restarted: the session comes back from its nonce file, and nothing else remembers that nonce.
+    let old = lock(&app.control).start_session(sid, "20261105-1230").unwrap().to_string();
+    let new = lock(&app.control).resume_session(sid).unwrap().to_string();
+    assert_ne!(old, new);
+    let stream = format!("run-{sid}");
+    app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: cwd.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: cwd.clone(), nonces: Redactor::default() });
+    append_echo(&lead, &first, &format!("{old} {new}"));
+    app.refresh_workers();
+    let text = lock(&app.control).inspect_run_lead(Actor::Lead, "20261105-1230", 50).unwrap().to_string();
+    assert!(text.contains("LEAD-MARKER"), "{text}");
+    assert!(!text.contains(&old) && !text.contains(&new), "{text}");
+    let rl = app.bus.tail(&format!("rl-{sid}"), 0, MAX_PAGE);
+    assert!(rl.lines.iter().any(|l| l.text.contains("LEAD-MARKER")));
+    assert!(rl.lines.iter().all(|l| !l.text.contains(&old) && !l.text.contains(&new)), "{:?}", rl.lines);
+    app.sup.kill(&stream).unwrap();
+}
+
+/// bhishma on #300, L1: a Run lead transcript replaced by a symlink is never followed, even to a file the general
+/// allowlist permits (the app data folder holds every session's nonce file). Nothing from it reaches the rl- stream or
+/// the Director-General's view.
+#[test]
+fn a_run_lead_transcript_that_is_a_symlink_into_app_data_is_refused() {
+    let t = Tmp::new();
+    let app = t.app();
+    let sid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let cwd = t.0.join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    let (_, _) = seed_worker(&t, &cwd, sid);
+    // A secret-looking file under the app data folder, which the general allowlist permits.
+    let secret = app.data.join("control").join("planted-secret.txt");
+    fs::create_dir_all(secret.parent().unwrap()).unwrap();
+    fs::write(&secret, "SECRET-TOKEN-0123456789abcdef\n").unwrap();
+    let lead = t.home().join(".claude/projects").join(project_slug(&cwd)).join(format!("{sid}.jsonl"));
+    let _ = fs::remove_file(&lead);
+    std::os::unix::fs::symlink(&secret, &lead).unwrap();
+    let stream = format!("run-{sid}");
+    app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: cwd.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: cwd.clone(), nonces: Redactor::default() });
+    lock(&app.control).start_session(sid, "20261105-1230").unwrap();
+    app.refresh_workers();
+    let rl = app.bus.tail(&format!("rl-{sid}"), 0, MAX_PAGE);
+    assert!(rl.lines.iter().all(|l| !l.text.contains("SECRET-TOKEN")), "{:?}", rl.lines);
+    let i = lock(&app.control).inspect_run_lead(Actor::Lead, "20261105-1230", 50).unwrap();
+    assert!(!i.to_string().contains("SECRET-TOKEN"), "{i}");
+    // The narrow open refuses it directly too; a symlink to a projects-subtree file is refused the same way.
+    let allow = app.allow().unwrap();
+    assert!(allow.open_transcript(&lead).is_err());
+    let other = t.home().join(".claude/projects").join(project_slug(&cwd)).join("other.jsonl");
+    fs::write(&other, "{}\n").unwrap();
+    let link2 = t.home().join(".claude/projects").join(project_slug(&cwd)).join("link2.jsonl");
+    std::os::unix::fs::symlink(&other, &link2).unwrap();
+    assert!(allow.open_transcript(&link2).is_err());
+    assert!(allow.open_transcript(&other).is_ok(), "a plain transcript still opens");
     app.sup.kill(&stream).unwrap();
 }
 
@@ -1238,6 +1600,21 @@ fn a_launch_is_recorded_and_resume_targets_names_its_session_and_cwd() {
     assert_eq!(r["targets"]["camp-a"]["cwd"], cwd.to_string_lossy().as_ref(), "{r}");
     assert_eq!(r["targets"]["camp-a"]["run_id"], "20261106-1000");
     app.sup.kill(&format!("run-{SID}")).unwrap();
+}
+
+/// V162-1: a classic run's harness is no Service root. Its workers run in its own process, so their shells (and any
+/// script a hostile repo talks one into running) descend from it; as a root it served them the steering surface.
+#[test]
+fn a_classic_launch_records_no_service_root_for_its_harness() {
+    let t = Tmp::new();
+    let app = t.app();
+    let cwd = t.0.join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    launch_sleep(&app, SID, "20261106-1000", "camp-a", &cwd, false);
+    let stream = format!("run-{SID}");
+    let pid = app.sup.pid(&stream).unwrap();
+    assert!(!app.run_leads.is_service_root(pid), "the classic harness was recorded as a Service root");
+    app.sup.kill(&stream).unwrap();
 }
 
 #[test]
@@ -1864,7 +2241,9 @@ fn a_slow_filter_probe_does_not_give_the_tree_a_fresh_budget() {
     let (mut app, _slug, repo, _head) = live_evidence_repo(&t, true, false);
     let real = String::from_utf8(std::process::Command::new("which").arg("git").output().unwrap().stdout).unwrap().trim().to_string();
     let p = t.home().join("slow-config-git.sh");
-    fs::write(&p, format!("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = config ] && sleep 2; done\nexec {real} \"$@\"\n")).unwrap();
+    // Only the filter probe's config read (`--show-scope`) is slow: the isolated HEAD read's own config read is not
+    // the probe this test is about.
+    fs::write(&p, format!("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --show-scope ] && sleep 2; done\nexec {real} \"$@\"\n")).unwrap();
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
     app.bridge.git = p;
@@ -2231,7 +2610,7 @@ fn evidence_outside_the_campaign_or_with_a_dotdot_path_is_unverified_without_run
 #[test]
 fn crew_nodes_carry_the_ui_role_name_next_to_the_engine_id() {
     use crate::crew::tree::{Node, NodeKind, Status};
-    let n = Node { id: "agent:a1".into(), kind: NodeKind::Round, title: "round 1".into(), engine_id: Some("bhima".into()), status: Status::InProgress, overlays: vec![], provider: None, controls: None, diff: None, children: vec![] };
+    let n = Node { id: "agent:a1".into(), kind: NodeKind::Round, title: "round 1".into(), engine_id: Some("bhima".into()), status: Status::InProgress, overlays: vec![], provider: None, controls: None, diff: None, tokens: None, children: vec![] };
     let j = node_json(&n, &|_| None);
     assert_eq!(j["role"], "Backend", "{j}");
     assert_eq!(j["engine_id"], "bhima");
@@ -3554,13 +3933,16 @@ fn sleeper(_: &str) -> Result<Vec<String>, Value> {
     Ok(vec!["sleep".into(), "5".into()])
 }
 
-/// ADR-15 D5: runs in two projects go at once (2 by default); a third is held until the setting allows it.
+/// ADR-15 D5 and D5a: the app-wide cap still holds, with a reason, whatever project the runs are in. Lowered to 2,
+/// two runs in two projects go at once and a third is held until the setting allows it.
 #[test]
 fn two_projects_run_at_once_and_the_app_cap_holds_a_third() {
     let t = Tmp::new();
     let app = t.app();
     let r = repos(&t, &["one", "two", "three"]);
-    // Two workers each, so the worker ceiling (8) is not what holds the third run.
+    assert_eq!(app.run_limits().unwrap()["max_runs"], caps::DEFAULT_MAX_RUNS, "6 by default");
+    app.set_run_limits(2).unwrap();
+    // Two workers each, so the worker ceiling is not what holds the third run.
     let go = |i: usize, repo: &Path| app.launch_kind(SIDS[i], RUNS[i], &format!("c{i}"), repo, sleeper, false, true, Engine::Claude, 2);
     go(0, &r[0]).unwrap();
     go(1, &r[1]).unwrap();
@@ -3573,9 +3955,11 @@ fn two_projects_run_at_once_and_the_app_cap_holds_a_third() {
     }
     let held = go(2, &r[2]).unwrap_err();
     assert_eq!((code(&held), held["reason"].as_str()), ("run_held", Some("app_runs_full")), "{held}");
+    assert!(held["detail"].as_str().is_some_and(|d| d.contains("the most the app runs at once (2)")), "{held}");
     assert!(!lock(&app.control).has_session(SIDS[2]), "a held start takes no control session");
     assert_eq!(app.active_run_count(), 2, "nothing running was stopped");
-    assert_eq!(code(&app.set_run_limits(5).unwrap_err()), "invalid_input");
+    assert_eq!(code(&app.set_run_limits(caps::MAX_MAX_RUNS + 1).unwrap_err()), "invalid_input");
+    assert_eq!(code(&app.set_run_limits(0).unwrap_err()), "invalid_input");
     assert_eq!(app.set_run_limits(3).unwrap()["max_runs"], 3);
     go(2, &r[2]).unwrap();
     assert_eq!(app.active_run_count(), 3);
@@ -3604,11 +3988,15 @@ fn a_core_run_whose_lead_fails_to_launch_is_recorded_ended_not_left_for_the_cras
     fs::create_dir_all(runs.join(run)).unwrap();
     fs::write(runs.join(run).join("lead"), "not a folder").unwrap();
     let input = crate::sessions::argv::RunInput {
-        ask: "x".into(), max_rounds: 1, base: "0123456789abcdef0123456789abcdef01234567".into(), max_in_flight: 1, campaign: None, provider: None,
+        ask: "a test ask long enough".into(), max_rounds: 1, base: "0123456789abcdef0123456789abcdef01234567".into(), max_in_flight: 1, campaign: None, provider: None,
     };
     let e = app.start_lead_run(&p, input, r[0].to_str().unwrap(), run).unwrap_err();
     assert_eq!(code(&e), "lead_failed", "{e}");
     assert!(runs.join(run).join("core.json").is_file(), "the start was recorded first");
+    // The production launch attaches the run's hash-chained log before the protocol is shared (#301 review): its
+    // per-worker and run token receipts are written there, and the UI reads them from it.
+    let first = app.run_log_since(run, 0, 10);
+    assert_eq!(first["entries"][0]["kind"], "run_started", "the launch attached the run log: {first}");
     let ended: Value = serde_json::from_slice(&fs::read(runs.join(run).join("ended.json")).expect("the failed start is closed")).unwrap();
     assert_eq!((ended["status"].as_str(), ended["reason"].as_str()), (Some("lead_lost"), Some(super::lead_start::START_FAILED)));
     let left = super::recover::reconcile(&t.0.join("data"), &crate::owned::Ledger::new(crate::owned::ledger_path(&t.0.join("data"))));
@@ -3630,7 +4018,7 @@ fn a_core_run_whose_seats_name_no_evidence_trust_never_starts() {
         seats.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         app.record_run_seats(run, &seats).unwrap();
         let input = crate::sessions::argv::RunInput {
-            ask: "x".into(), max_rounds: 1, base: "0123456789abcdef0123456789abcdef01234567".into(), max_in_flight: 1, campaign: None, provider: None,
+            ask: "a test ask long enough".into(), max_rounds: 1, base: "0123456789abcdef0123456789abcdef01234567".into(), max_in_flight: 1, campaign: None, provider: None,
         };
         let e = app.start_lead_run(&p, input, r[0].to_str().unwrap(), run).unwrap_err();
         assert_eq!(code(&e), "io", "{e}");
@@ -3643,53 +4031,59 @@ fn a_core_run_whose_seats_name_no_evidence_trust_never_starts() {
     assert_eq!(app.active_run_count(), 0);
 }
 
-/// #175 review: a core run (a seated proposal's, under its lead) counts in the run caps beside classic runs. A second
-/// core run, or a classic run, in the same project is held, and so is a core start in a project a classic run holds.
-/// The app-wide cap counts both kinds. The hold is released when the core run ends.
+/// #175 review, revised by ADR-15 D5a: a core run (a seated proposal's, under its lead) counts in the app-wide run caps
+/// beside classic runs. Neither kind holds the other in the same project any more; the app-wide cap counts both
+/// kinds. A core run's count is released when it ends.
 #[test]
 fn core_and_classic_runs_share_the_run_caps() {
     let t = Tmp::new();
     let app = t.app();
     let r = repos(&t, &["one", "two", "three"]);
     let id = |repo: &Path| app.launch_project(repo).unwrap().1.id;
-    let (p0, p1) = (id(&r[0]), id(&r[1]));
-    let input = || crate::sessions::argv::RunInput { ask: "x".into(), max_rounds: 1, base: "main".into(), max_in_flight: 2, campaign: None, provider: None };
+    let p0 = id(&r[0]);
+    let input = || crate::sessions::argv::RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "main".into(), max_in_flight: 2, campaign: None, provider: None };
     let held = |e: Value| (code(&e).to_string(), e["reason"].as_str().unwrap_or_default().to_string());
-    let busy = ("run_held".to_string(), "project_busy".to_string());
+    app.set_run_limits(3).unwrap();
 
     // A live core run in project one.
     app.hold_core_run("20261112-0900", &p0, 2);
     assert_eq!(app.active_run_count(), 1);
-    // core/core: a second seated start in the same project is held before anything launches.
-    assert_eq!(held(app.start_lead_run(&p0, input(), r[0].to_str().unwrap(), "20261112-0901").unwrap_err()), busy);
-    // core/classic: a classic start in that project is held too.
+    // core/core: a second seated start in the same project passes the caps (it fails later here only because this test
+    // recorded no seats for it).
+    let e = app.start_lead_run(&p0, input(), r[0].to_str().unwrap(), "20261112-0901").unwrap_err();
+    assert_ne!(code(&e), "run_held", "another core run in the project never holds it: {e}");
+    // core/classic: a classic start in that project starts.
     let classic = |i: usize, repo: &Path| app.launch_kind(SIDS[i], RUNS[i], &format!("c{i}"), repo, sleeper, false, true, Engine::Claude, 2);
-    assert_eq!(held(classic(0, &r[0]).unwrap_err()), busy);
-    // classic/core: a classic run in project two holds a core start there.
+    classic(0, &r[0]).expect("a classic run beside a core run in one project");
     classic(1, &r[1]).unwrap();
-    assert_eq!(held(app.start_lead_run(&p1, input(), r[1].to_str().unwrap(), "20261112-0902").unwrap_err()), busy);
-    // The app cap (2 by default) counts both kinds: a third project's classic start is held.
-    let third = held(classic(2, &r[2]).unwrap_err());
-    assert_eq!(third, ("run_held".to_string(), "app_runs_full".to_string()));
-    // The core run ends: its hold is released, and project one can start again.
+    assert_eq!(app.active_run_count(), 3);
+    // The app cap (3 here) counts both kinds: a fourth start is held, in any project.
+    let fourth = held(classic(2, &r[0]).unwrap_err());
+    assert_eq!(fourth, ("run_held".to_string(), "app_runs_full".to_string()));
+    // The core run ends: its count is released, and the start goes.
     app.end_core_run("20261112-0900");
-    assert_eq!(app.active_run_count(), 1);
-    classic(0, &r[0]).unwrap();
-    for s in &SIDS[..2] {
+    assert_eq!(app.active_run_count(), 2);
+    classic(2, &r[2]).unwrap();
+    for s in &SIDS {
         app.sup.kill(&format!("run-{s}")).unwrap();
     }
 }
 
-/// ADR-15 D5: the worker ceiling (8) counts every concurrent run's maxInFlight; a lone run is never held by it.
+/// ADR-15 D5: the worker ceiling (24) counts every concurrent run's maxInFlight, in any project or the same one; a lone
+/// run is never held by it.
 #[test]
 fn the_worker_ceiling_holds_a_second_run_that_would_go_over() {
     let t = Tmp::new();
     let app = t.app();
     let r = repos(&t, &["one", "two"]);
-    app.launch_kind(SIDS[0], RUNS[0], "c0", &r[0], sleeper, false, true, Engine::Claude, 6).unwrap();
-    let held = app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 4).unwrap_err();
+    assert_eq!(caps::WORKER_CEILING, 24);
+    app.launch_kind(SIDS[0], RUNS[0], "c0", &r[0], sleeper, false, true, Engine::Claude, 16).unwrap();
+    let held = app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 12).unwrap_err();
     assert_eq!(held["reason"], "workers_full", "{held}");
-    app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 2).unwrap();
+    assert!(held["detail"].as_str().is_some_and(|d| d.contains("to 8 or less")), "{held}");
+    let same = app.launch_kind(SIDS[1], RUNS[1], "c1", &r[0], sleeper, false, true, Engine::Claude, 12).unwrap_err();
+    assert_eq!(same["reason"], "workers_full", "the ceiling holds in the same project too: {same}");
+    app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 8).unwrap();
     for s in &SIDS[..2] {
         app.sup.kill(&format!("run-{s}")).unwrap();
     }
@@ -3716,6 +4110,9 @@ fn a_launched_run_belongs_to_its_projects_director_general() {
         let idle = test_project(&t.0.join("data"), &t.home(), &t.0.join("gamma"));
         svc.set_generation(&idle, 1).unwrap();
         svc.set_generation("k_00000000000000000000000000000000", 1).unwrap();
+        for p in [pa.as_str(), idle.as_str(), "k_00000000000000000000000000000000"] {
+            svc.begin_owner_turn(p, "01JD0000000000000000000000");
+        }
         // Alpha's Director-General has a live session in scope (an unknown worker is "not found"); a project with no
         // live run has none at all (control is off for it), so nothing falls back to every session.
         let msg = json!({"worker": "nobody", "text": "x"});
@@ -3733,15 +4130,55 @@ fn a_launched_run_belongs_to_its_projects_director_general() {
 fn terminal_roots_are_the_run_dirs_of_runs_this_app_started_not_the_worker_writable_index() {
     let t = Tmp::new();
     let app = t.app();
-    assert!(app.terminal_roots().is_empty());
+    // The fixture's own project (`repo`) is the one registered root; no run has started.
+    let project = app.terminal_roots();
+    assert_eq!(project.len(), 1, "{project:?}");
     let (a, b) = (t.home().join("repo-a"), t.home().join("repo-b"));
     for (k, cwd) in [("s1", &a), ("s2", &a), ("s3", &b)] {
         lock(&app.runs).insert(k.into(), Run { session_id: k.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: cwd.clone(), nonces: Redactor::default() });
     }
-    assert_eq!(app.terminal_roots(), vec![a.clone(), b]);
+    let mut want = vec![a.clone(), b];
+    want.extend(project);
+    want.sort();
+    assert_eq!(app.terminal_roots(), want);
     // A line a worker appends to runs.jsonl names a dir; it grants nothing.
     fs::write(t.0.join("data/runs.jsonl"), format!("{{\"campaign\":\"c\",\"session_id\":\"x\",\"run_id\":\"20261105-1231\",\"cwd\":\"{}\"}}\n", t.home().join("elsewhere").display())).unwrap();
     assert!(!app.terminal_roots().iter().any(|r| r.ends_with("elsewhere")));
+}
+
+/// N-03 / V162-3: a registered project opens a terminal before any run started in it. The roots come from the app's
+/// project store; a folder that is no project, an archived project, a sibling that shares a prefix, and a root a
+/// worker names in the run index stay refused. A worker worktree below a registered root is allowed, as for a run root.
+#[test]
+fn a_registered_project_opens_a_terminal_with_no_run_and_nothing_else_does() {
+    use crate::terminal::policy::place;
+    let t = Tmp::new();
+    let app = t.app();
+    let data = t.0.join("data");
+    let repo = t.0.join("repo-p");
+    let pid = test_project(&data, &t.home(), &repo);
+    assert!(lock(&app.runs).is_empty(), "no run has started");
+    let roots = app.terminal_roots();
+    assert_eq!(roots.len(), 2, "the fixture's project and this one: {roots:?}");
+    assert!(place(&repo, &roots).is_ok(), "the project's own folder opens");
+    let wt = repo.join(".claude/worktrees/w1");
+    fs::create_dir_all(&wt).unwrap();
+    assert!(place(&wt, &roots).is_ok(), "a recorded worker worktree of the project opens");
+    // Deeper folders, siblings with a shared prefix and unrelated folders do not.
+    let deep = repo.join("src");
+    let sibling = t.0.join("repo-p-evil");
+    let other = t.0.join("other");
+    for d in [&deep, &sibling, &other] {
+        fs::create_dir_all(d).unwrap();
+        assert!(place(d, &roots).is_err(), "{} must stay refused", d.display());
+    }
+    // A worker-written index line grants nothing.
+    fs::write(data.join("runs.jsonl"), format!("{{\"campaign\":\"c\",\"session_id\":\"x\",\"run_id\":\"20261105-1231\",\"cwd\":\"{}\"}}\n", other.display())).unwrap();
+    assert!(place(&other, &app.terminal_roots()).is_err());
+    // Putting the project away takes its root away.
+    app.projects.archive(&pid, None).unwrap();
+    assert_eq!(app.terminal_roots().len(), 1);
+    assert!(place(&repo, &app.terminal_roots()).is_err());
 }
 
 /// FG-02c (decision Q1, 3.1 test 3 and 3.4 test 18): a run starts only in a project's folder. Elsewhere it is refused
@@ -3779,7 +4216,7 @@ fn a_run_starts_only_in_an_active_project_and_is_recorded_under_its_orchestrator
 const PSID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
 fn input_for(provider: Option<&str>) -> RunInput {
-    RunInput { ask: "do it".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: provider.map(str::to_string) }
+    RunInput { ask: "do it, please".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: provider.map(str::to_string) }
 }
 
 #[test]
@@ -3933,9 +4370,11 @@ fn a_rewritten_active_worktree_git_neither_frees_its_project_nor_holds_another()
     store_worktree(&b, &wt, "a-wt");
     assert_eq!(app.projects.find_by_path(&wt).unwrap().map(|p| p.id), Some(pb.clone()), "the rewrite took: the folder now looks like B's");
     assert_eq!(app.launch_project(&wt).unwrap().1.id, pa, "a resume in the worktree keeps A");
-    let busy = app.within_caps(&pa, 1).unwrap_err();
-    assert_eq!(busy["reason"], "project_busy", "A is still busy: {busy}");
-    app.within_caps(&pb, 1).expect("B is still eligible");
+    // ADR-15 D5a: no project is held, but the run still belongs to A (its Director-General and the Runs list), never B.
+    assert_eq!(app.pinned_project("20261105-1230").as_deref(), Some(pa.as_str()), "the pin stays A");
+    let live = app.active_runs().unwrap();
+    assert_eq!(live["runs"][0]["project"], pa, "listed under A: {live}");
+    app.within_caps(1).expect("nothing is held");
     app.sup.kill(&stream).unwrap();
 }
 
@@ -3957,7 +4396,7 @@ fn store_projects_sharing_one_git_location_launch_as_themselves() {
     // A run of A, launched and running.
     let (la, p) = app.launch_project(&a).unwrap();
     assert_eq!((la.clone(), p.id.clone()), (loc.clone(), pa.clone()));
-    app.within_caps(&p.id, 1).unwrap();
+    app.within_caps(1).unwrap();
     app.record_run_pinned("20261105-1230", &a, &la, Some(&p.id), sa, "c", true, 1).unwrap();
     let stream = format!("run-{sa}");
     app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: a.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
@@ -3965,8 +4404,8 @@ fn store_projects_sharing_one_git_location_launch_as_themselves() {
     // A launch in B is B's, and B is not busy with A's run.
     let (lb, p) = app.launch_project(&b).unwrap();
     assert_eq!((lb.clone(), p.id.clone()), (loc.clone(), pb.clone()), "B's launch is B's, not A's pin at the shared location");
-    app.within_caps(&p.id, 1).expect("A's run does not hold B");
-    assert_eq!(app.within_caps(&pa, 1).unwrap_err()["reason"], "project_busy", "A is busy");
+    app.within_caps(1).expect("A's run does not hold B (nor A, D5a)");
+    assert_eq!(app.pinned_project("20261105-1230").as_deref(), Some(pa.as_str()), "A's run is pinned to A");
     app.record_run_pinned("20261105-1231", &b, &lb, Some(&p.id), sb, "d", true, 1).unwrap();
     assert_eq!(app.pinned_project("20261105-1231").as_deref(), Some(pb.as_str()), "B's run is pinned to B");
     // Both have runs at the location: neither refuses as inconsistent, and each launches as itself.
@@ -4011,7 +4450,7 @@ fn a_directory_made_where_a_projects_root_was_neither_starts_nor_resumes_under_i
     let cwd = a.to_string_lossy().to_string();
     let e = app.resume_run(sid, "c", &cwd, None).unwrap_err();
     assert_eq!(code(&e), "project_membership_inconsistent", "{e}");
-    let input = RunInput { ask: "x".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
+    let input = RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
     assert_eq!(code(&app.start_run(input, &cwd).unwrap_err()), "project_membership_inconsistent");
     assert!(lock(&app.control).nonce(sid).is_none(), "no control session was started or rotated");
     assert!(!app.sup.is_running(&format!("run-{sid}")).unwrap_or(false), "nothing was spawned");
@@ -4055,7 +4494,8 @@ fn an_active_run_with_no_recorded_project_holds_every_start() {
     let stream = format!("run-{sid}");
     app.sup.spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: t.0.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
     lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261105-1230".into(), campaign: "c".into(), cwd: t.0.clone(), nonces: Redactor::default() });
-    let e = app.within_caps(&elsewhere, 1).unwrap_err();
+    let _ = elsewhere;
+    let e = app.within_caps(1).unwrap_err();
     assert_eq!(code(&e), "project_not_recorded", "{e}");
     app.sup.kill(&stream).unwrap();
 }
@@ -4119,8 +4559,7 @@ fn a_subfolder_of_a_pinned_folder_keeps_its_pinned_project_after_a_git_rewrite()
     assert_eq!(app.projects.find_by_path(&wt.join("src")).unwrap().map(|p| p.id), Some(pb.clone()), "the rewrite took, seen from the subfolder");
     let p = app.launch_project(&wt.join("src")).unwrap().1;
     assert_eq!(p.id, pa, "a start in a subfolder keeps A");
-    let busy = app.within_caps(&p.id, 1).unwrap_err();
-    assert_eq!(busy["reason"], "project_busy", "A is still busy: {busy}");
+    app.within_caps(1).expect("ADR-15 D5a: A's live run does not hold a second run of A");
     // The subfolder's run is recorded under A, so B's Director-General still has A's folders denied.
     app.record_run_as("20261105-1231", &wt.join("src"), Some(&p.id), "1b4e28ba-2fa1-41d2-883f-0016d3cca427", "e", true, 1).unwrap();
     let denied = app.other_project_roots(&asking(&app, &pb), &b).unwrap();
@@ -4318,8 +4757,7 @@ fn a_run_first_pinned_in_a_subfolder_keeps_the_whole_project_after_a_git_rewrite
     for (n, dir) in [wt.clone(), wt.join("tests")].into_iter().enumerate() {
         let p = app.launch_project(&dir).unwrap().1;
         assert_eq!(p.id, pa, "{}: a start here keeps A", dir.display());
-        let busy = app.within_caps(&p.id, 1).unwrap_err();
-        assert_eq!(busy["reason"], "project_busy", "{}: A is still busy: {busy}", dir.display());
+        app.within_caps(1).unwrap_or_else(|e| panic!("{}: ADR-15 D5a, A's run does not hold another A run: {e}", dir.display()));
         app.record_run_as(&format!("20261105-123{}", n + 1), &dir, Some(&p.id), "1b4e28ba-2fa1-41d2-883f-0016d3cca427", "e", true, 1).unwrap();
     }
     let denied = app.other_project_roots(&asking(&app, &pb), &b).unwrap();
@@ -4349,7 +4787,7 @@ fn nested_repos_with_their_own_git_stay_separate_projects() {
     let p = app.launch_project(&inner).unwrap().1;
     assert_eq!(p.id, pi, "the inner repo is its own project");
     assert_ne!(p.id, po);
-    app.within_caps(&p.id, 1).expect("the outer run does not hold the inner project");
+    app.within_caps(1).expect("the outer run does not hold the inner project");
     app.record_run_as("20261105-1231", &inner, Some(&p.id), "1b4e28ba-2fa1-41d2-883f-0016d3cca427", "d", true, 1).unwrap();
     assert_eq!(app.launch_project(&inner).unwrap().1.id, pi, "and it stays so on the next launch");
     assert_eq!(app.launch_project(&outer).unwrap().1.id, po);
@@ -4455,7 +4893,7 @@ fn a_first_launch_in_a_registered_subfolder_of_a_nested_checkout_is_the_subfolde
         let (loc, p) = app.launch_project(&team.join("src")).expect("the registered subfolder");
         assert_eq!((loc.clone(), p.id.clone()), (fs::canonicalize(&clone).unwrap(), pt.clone()), "clone registered: {clone_registered}");
         assert_ne!(p.id, pa);
-        app.within_caps(&p.id, 1).unwrap();
+        app.within_caps(1).unwrap();
         app.record_run_pinned("20261105-1240", &team.join("src"), &loc, Some(&p.id), "3c8fad5b-d9cb-469f-a165-70867728950e", "t", true, 1).unwrap();
         assert_eq!(app.launch_project(&team).unwrap().1.id, pt, "and again once it has a run");
         match pc {
@@ -4963,7 +5401,7 @@ fn oversized_or_non_regular_git_metadata_is_refused_not_read() {
 }
 
 /// #80 sweep: a first launch at a location outside any pinned tree reads its `.git` once; metadata that exists but cannot be
-/// read (oversized, a FIFO, a link) refuses, and is never read as "a separate project" that skips the one-run-per-project cap.
+/// read (oversized, a FIFO, a link) refuses, and is never read as "a separate project" (which would mis-key its runs, records and preferences).
 #[test]
 fn unreadable_git_metadata_at_a_first_launch_refuses_instead_of_keying_a_separate_project() {
     let big = " ".repeat(200 * 1024);
@@ -5621,7 +6059,7 @@ fn a_bad_max_in_flight_is_invalid_args_before_any_cap() {
     let sid = "1b4e28ba-2fa1-41d2-883f-0016d3cca499";
     app.launch_kind(sid, "20261105-1259", "c", &cwd, |_| Ok(vec!["sleep".into(), "5".into()]), false, true, Engine::Claude, 16).unwrap();
     for bad in [0u32, 17, 99] {
-        let input = RunInput { ask: "x".into(), max_rounds: 1, base: "main".into(), max_in_flight: bad, campaign: None, provider: None };
+        let input = RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "main".into(), max_in_flight: bad, campaign: None, provider: None };
         assert_eq!(code(&app.start_run(input, cwd.to_str().unwrap()).unwrap_err()), "invalid_args", "{bad}");
         let other = "1b4e28ba-2fa1-41d2-883f-0016d3cca498";
         assert_eq!(code(&app.launch_kind(other, "20261105-1258", "c", &cwd, |_| Ok(vec!["true".into()]), false, true, Engine::Claude, bad).unwrap_err()), "invalid_args", "caps door: {bad}");
@@ -5636,12 +6074,13 @@ fn a_resumed_run_counts_its_original_max_in_flight() {
     let t = Tmp::new();
     let app = t.app();
     let r = repos(&t, &["one", "two"]);
-    app.launch_kind(SIDS[0], RUNS[0], "c0", &r[0], |_| Ok(vec!["true".into()]), false, true, Engine::Claude, 6).unwrap();
+    app.launch_kind(SIDS[0], RUNS[0], "c0", &r[0], |_| Ok(vec!["true".into()]), false, true, Engine::Claude, 16).unwrap();
     app.sup.wait(&format!("run-{}", SIDS[0]), Duration::from_secs(5)).unwrap();
     app.reap_runs();
-    assert_eq!(app.original_workers(SIDS[0], "c0"), 6);
-    app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 4).unwrap();
-    // 6 (the resumed run as started) + 4 is over the ceiling of 8; counted at the default 4 it would not be.
+    assert_eq!(app.original_workers(SIDS[0], "c0"), 16);
+    app.launch_kind(SIDS[1], RUNS[1], "c1", &r[1], sleeper, false, true, Engine::Claude, 12).unwrap();
+    // 16 (the resumed run as started) + 12 is over the ceiling of 24; counted at the default 4 (4 + 12) it would not be.
+    const { assert!(16 + 12 > caps::WORKER_CEILING && caps::DEFAULT_RUN_WORKERS + 12 <= caps::WORKER_CEILING) };
     let held = app.resume_run(SIDS[0], "c0", r[0].to_str().unwrap(), None).unwrap_err();
     assert_eq!((code(&held), held["reason"].as_str()), ("run_held", Some("workers_full")), "{held}");
     // A run recorded before this record existed, or one the guarded record does not vouch for, counts at the default.
@@ -5689,24 +6128,73 @@ fn one_click_setup_offers_nothing_for_an_unverified_source_and_runs_nothing() {
     assert!(!format!("{:?}", app.consents).contains(&token));
 }
 
-/// D7, bhishma C7: until the catalog verifies the engine install, `setup_plan`, `setup_consent` and `setup_run` with id
-/// `engine` each refuse in the core, whatever the UI does, and nothing under HOME is created.
+/// D7, bhishma C7: with the catalog verified (bhishma, 2026-12-01) the Engine row offers one click, and a plan, consent
+/// or run that the flow's own checks refuse still creates nothing under HOME.
 #[test]
 fn the_engine_install_is_gated_in_plan_consent_and_run() {
     let t = Tmp::new();
     let app = t.app();
     app.set_resources(t.home().join("no-resources"));
     let v = app.setup_plan("engine").unwrap();
-    assert_eq!(v["manual"], "source_not_verified", "{v}");
+    // The catalog now carries the security review's sign-off, so the gate is open: the refusal comes from the flow's own
+    // checks (here: no bundled engine and no terminal registry wired), never from `source_not_verified`.
+    assert!(crate::providers::catalog::catalog().unwrap().engine_scripts.verified());
+    assert_ne!(v["manual"], "source_not_verified", "{v}");
     assert_eq!(v["id"], "engine");
-    assert!(v.get("plan").is_none());
-    assert_eq!(code(&app.setup_consent("engine", &"a".repeat(64)).unwrap_err()), "source_not_verified");
-    assert_eq!(code(&app.setup_run("engine", &"b".repeat(32)).unwrap_err()), "source_not_verified");
+    assert!(v.get("plan").is_none(), "{v}");
+    assert_ne!(code(&app.setup_run("engine", &"b".repeat(32)).unwrap_err()), "source_not_verified", "an unconsented token is refused by the flow");
     assert!(!t.home().join(".claude/.vajra-install").exists(), "no work area was made");
     assert!(!t.home().join(".claude/skills/vajra").exists(), "nothing was installed");
     let l = app.setup_list().unwrap();
-    assert_eq!(l["engine"]["one_click"], false, "{l}");
+    assert_eq!(l["engine"]["one_click"], true, "{l}");
     assert_eq!(l["engine"]["state"], "missing", "{l}");
+}
+
+/// Red team G2 M1: with one-click off, the Terminal line the Engine row and the checks show installs from the engine
+/// bundled in the app, not from a skills-folder copy a clean Mac doesn't have, and never ends in a Claude Code command.
+#[test]
+fn the_terminal_line_installs_from_the_bundled_engine_on_a_clean_mac() {
+    use crate::providers::install::engine::{manual, Pin};
+    let t = Tmp::new();
+    let _ = fs::remove_dir_all(t.home().join(".claude/skills/vajra"));
+    let app = t.app();
+    *lock(&app.test_check_rows) = None;
+    let res = Path::new(env!("CARGO_MANIFEST_DIR")).join("gen");
+    app.set_resources(res.clone());
+    let fallback = crate::providers::catalog::catalog().unwrap().engine_scripts.manual_command.clone();
+    let want = manual::line(&t.home(), Some(&res), &Pin::built(), &fallback).command;
+    let l = app.setup_list().unwrap();
+    assert_eq!(l["engine"]["command"], want.as_str(), "{l}");
+    if Pin::built().tree_ok {
+        assert!(want.starts_with("echo '") && want.contains("shasum -a 256 -c") && want.contains(&res.join("engine/engine.tgz").display().to_string()), "{want}");
+        assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&json!("bundled"), &Value::Null), "{l}");
+    } else {
+        // Walkthrough F2: an unpinned build (the engine pack differs from its manifest) shows no line, never the
+        // catalog's, which names a skills-folder copy a clean Mac doesn't have.
+        assert_eq!(want, "", "{want}");
+        assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&Value::Null, &json!("no_bundled_engine")), "{l}");
+    }
+    let pre = app.preflight().unwrap();
+    let workflow = pre["rows"].as_array().unwrap().iter().find(|r| r["name"] == "workflow").unwrap();
+    assert_eq!(workflow["fix"], want.as_str(), "{workflow}");
+    // Review on #302: with no line, the failed row still says what to do, by a code the screen words.
+    let reason = if want.is_empty() { json!("no_bundled_engine") } else { Value::Null };
+    assert_eq!(workflow.get("fix_reason").cloned().unwrap_or(Value::Null), reason, "{workflow}");
+    // bhishma on #283: a folder left at the skills folder with no installer gets no line (it could only fail) and a
+    // plain reason.
+    fs::create_dir_all(t.home().join(".claude/skills/vajra/workflows")).unwrap();
+    let l = app.setup_list().unwrap();
+    assert_eq!(l["engine"]["command"], "", "{l}");
+    assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&Value::Null, &json!("leftover_folder")), "{l}");
+    let pre = app.preflight().unwrap();
+    let workflow = pre["rows"].as_array().unwrap().iter().find(|r| r["name"] == "workflow").unwrap();
+    assert_eq!((&workflow["fix"], &workflow["fix_reason"]), (&json!(""), &json!("leftover_folder")), "{workflow}");
+    // A copy with its own installer: the catalog's line runs it.
+    fs::create_dir_all(t.home().join(".claude/skills/vajra/scripts")).unwrap();
+    fs::write(t.home().join(".claude/skills/vajra/scripts/install.sh"), "#!/bin/bash\n").unwrap();
+    let l = app.setup_list().unwrap();
+    assert_eq!(l["engine"]["command"], fallback.as_str(), "{l}");
+    assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&json!("skills_copy"), &Value::Null), "{l}");
 }
 
 // ---------------------------------------------------------------- ADR 16.6 at startup
@@ -5833,7 +6321,7 @@ fn the_lead_shutdown_with_no_leads_ends_nothing_and_after_it_no_run_lead_starts(
     let t = Tmp::new();
     let app = t.app();
     assert_eq!(app.shutdown_leads(Duration::from_millis(100)), super::lead_start::LeadShutdown::default());
-    let input = crate::sessions::argv::RunInput { ask: "x".into(), max_rounds: 1, base: "main".into(), max_in_flight: 1, campaign: None, provider: None };
+    let input = crate::sessions::argv::RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "main".into(), max_in_flight: 1, campaign: None, provider: None };
     let e = app.start_lead_run("p", input, t.0.to_str().unwrap(), "20261112-0930").unwrap_err();
     assert_eq!(e["error"], "quitting", "a quitting app refuses before it reads anything: {e}");
 }
@@ -6004,7 +6492,7 @@ fn codex_lead(t: &Tmp) -> (App, String, LeadCheck) {
     fs::write(d.join("codex"), body).unwrap();
     fs::set_permissions(d.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
     app.provider_dirs = Some(vec![d]);
-    let input = RunInput { ask: "x".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some("codex".into()) };
+    let input = RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some("codex".into()) };
     let r = app.start_run(input, &t.0.join("repo").to_string_lossy()).unwrap();
     let stream = r["stream"].as_str().unwrap().to_string();
     let c = lock(&app.lead_checks).get(&stream).cloned().expect("a Codex Lead registers its first-turn read-back");
@@ -6045,7 +6533,7 @@ fn lead_entries(c: &LeadCheck) -> String {
 /// `danger-full-access`, no file-system policy) is ended, and says why on its stream.
 #[test]
 fn a_codex_lead_a_sandbox_flag_beat_is_ended_fail_closed() {
-    let t = Tmp::new();
+    let t = Tmp::outside_temp();
     let (app, stream, c) = codex_lead(&t);
     let sub = app.bus.subscribe();
     app.check_codex_leads();
@@ -6067,7 +6555,7 @@ fn a_codex_lead_a_sandbox_flag_beat_is_ended_fail_closed() {
 /// on and is not looked at again. An earlier session of the user's own, made before the launch, is never a candidate.
 #[test]
 fn a_codex_lead_whose_profile_shows_runs_on() {
-    let t = Tmp::new();
+    let t = Tmp::outside_temp();
     let (app, stream, c) = codex_lead(&t);
     lead_rollout(&t, &c, "ours", r#"{"type":"workspace-write","network_access":false,"exclude_tmpdir_env_var":true,"exclude_slash_tmp":true}"#, &lead_entries(&c));
     // #241 re-check L2: Applied, then `LEAD_RECHECKS` more passes before the check is dropped.
@@ -6077,6 +6565,25 @@ fn a_codex_lead_whose_profile_shows_runs_on() {
     }
     assert!(!lock(&app.lead_checks).contains_key(&stream), "decided after its re-checks");
     app.sup.kill(&stream).unwrap();
+}
+
+/// bhishma #174 L2: the read-back is what proves the deny. A first turn that shows the profile otherwise in force, but
+/// with no deny entry at all for the Vajra state folder (the one holding the signing key), ends the Lead. (A `read`
+/// entry for it is `a_codex_lead_with_a_readable_vajra_dir_is_ended`.)
+#[test]
+fn a_codex_lead_whose_deny_is_missing_is_ended() {
+    let t = Tmp::outside_temp();
+    let (app, stream, c) = codex_lead(&t);
+    // The Vajra state folder, first in the deny list (`vajra_deny_dirs`).
+    let state = &c.want.deny[0];
+    assert!(state.ends_with(".claude/vajra"), "{state:?}");
+    let denied = format!(r#"{{"path":{{"type":"path","path":"{}"}},"access":"deny"}},"#, state.display());
+    let entries = lead_entries(&c);
+    assert!(entries.contains(&denied), "{entries}");
+    lead_rollout(&t, &c, "open", LEAD_SANDBOX, &entries.replace(&denied, ""));
+    app.check_codex_leads();
+    assert!(lead_ended(&app, &stream), "the Lead is ended");
+    assert!(!lock(&app.lead_checks).contains_key(&stream));
 }
 
 /// Wait up to 20 s for the Lead on `stream` to end; true if it did.
@@ -6090,11 +6597,232 @@ fn lead_ended(app: &App, stream: &str) -> bool {
 
 const LEAD_SANDBOX: &str = r#"{"type":"workspace-write","network_access":false,"exclude_tmpdir_env_var":true,"exclude_slash_tmp":true}"#;
 
+/// PR 326 review (ADR-15 D5a): two plain Codex Leads in one project, and the sibling B is stopped before A's first turn
+/// is read back. B's marked session file is still in A's window; it must stay excused, so A runs on.
+#[test]
+fn a_stopped_sibling_codex_lead_never_ends_a_pending_one() {
+    let t = Tmp::outside_temp();
+    let (app, a, ca) = codex_lead(&t);
+    let input = RunInput { ask: "a second test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some("codex".into()) };
+    let r = app.start_run(input, &t.0.join("repo").to_string_lossy()).unwrap();
+    let b = r["stream"].as_str().unwrap().to_string();
+    assert_ne!(a, b);
+    let cb = lock(&app.lead_checks).get(&b).cloned().expect("the sibling registers its own read-back");
+    assert_ne!(ca.marker, cb.marker, "each Lead has its own marker");
+    // B's first turn lands (marked by B's marker only), then B is stopped before A's turn shows.
+    lead_rollout(&t, &cb, "sibling", LEAD_SANDBOX, &lead_entries(&cb));
+    app.sup.kill(&b).unwrap();
+    assert!(lead_ended(&app, &b));
+    app.check_codex_leads();
+    assert!(app.sup.is_running(&a).unwrap(), "a stopped sibling's file never ends a healthy Lead");
+    assert!(lock(&app.lead_checks).contains_key(&a), "A still waits for its own first turn");
+    // A's own turn then shows its profile in force: A runs on through its re-checks.
+    lead_rollout(&t, &ca, "ours", LEAD_SANDBOX, &lead_entries(&ca));
+    for _ in 0..=crate::desktop::LEAD_RECHECKS {
+        app.check_codex_leads();
+        assert!(app.sup.is_running(&a).unwrap(), "A's profile is in force");
+    }
+    assert!(!lock(&app.lead_checks).contains_key(&a));
+    // No check is pending now, so the ended sibling's marker drops out and excuses nothing more.
+    app.check_codex_leads();
+    assert!(!lock(&app.lead_markers).contains_key(&cb.marker));
+    app.sup.kill(&a).unwrap();
+}
+
+/// bhishma-332 L1: the core re-runs the Start checks; the window's disabled button is not the only guard. Each failing
+/// required check refuses a start by name with its fix, before any control session opens or anything is launched.
+#[test]
+fn start_run_is_refused_by_each_failing_start_check() {
+    let t = Tmp::new();
+    let app = t.app();
+    let cwd = t.0.join("repo").to_string_lossy().into_owned();
+    let input = || RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
+    let names: Vec<String> = super::passing_check_rows().into_iter().map(|r| r.name).collect();
+    for name in &names {
+        let mut rows = super::passing_check_rows();
+        let r = rows.iter_mut().find(|r| &r.name == name).unwrap();
+        (r.ok, r.detail, r.fix) = (false, "broken".into(), format!("fix {name}"));
+        *lock(&app.test_check_rows) = Some(rows);
+        let e = app.start_run(input(), &cwd).unwrap_err();
+        assert_eq!((code(&e), e["check"].as_str(), e["fix"].as_str()), ("start_checks_failed", Some(name.as_str()), Some(format!("fix {name}").as_str())), "{e}");
+        assert_eq!(e["detail"], format!("{name}: broken"), "{e}");
+    }
+    assert!(lock(&app.runs).is_empty(), "nothing was started");
+    assert!(lock(&app.control).nonce(PSID).is_none() && lock(&app.lead_markers).is_empty(), "no control session, no marker");
+}
+
+/// bhishma on #337, L3: the gate reads the real Start checks when no test rows stand in. This temp home has no engine
+/// installed, so a start is refused on exactly the first required row `preflight` itself reports as failing.
+#[test]
+fn start_run_reads_the_real_start_checks() {
+    let t = Tmp::new();
+    let app = t.app();
+    *lock(&app.test_check_rows) = None;
+    let pf = app.preflight().unwrap();
+    assert_eq!(pf["start_enabled"], false, "{pf}");
+    let first = pf["rows"].as_array().unwrap().iter().find(|r| r["ok"] != true && r["advisory"] != true).cloned().unwrap();
+    let input = RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
+    let e = app.start_run(input, &t.0.join("repo").to_string_lossy()).unwrap_err();
+    assert_eq!((code(&e), &e["check"], &e["fix"]), ("start_checks_failed", &first["name"], &first["fix"]), "{e}");
+    assert!(lock(&app.runs).is_empty());
+}
+
+/// #337 review and bhishma L1/L2: the seated launch path checks, under its lock, only the rows its seats' harnesses use.
+/// A Codex-only run starts past failing classic rows, is refused on git, and a Claude Code seat brings the claude row in.
+#[test]
+fn a_seated_launch_checks_only_the_rows_its_harnesses_use() {
+    let t = Tmp::new();
+    let app = t.app();
+    let r = repos(&t, &["one"]);
+    let p = app.launch_project(&r[0]).unwrap().1.id;
+    let input = || crate::sessions::argv::RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "0123456789abcdef0123456789abcdef01234567".into(), max_in_flight: 1, campaign: None, provider: None };
+    let failing = |names: &[&str]| {
+        let mut rows = super::passing_check_rows();
+        for row in rows.iter_mut().filter(|row| names.contains(&row.name.as_str())) {
+            row.ok = false;
+        }
+        rows
+    };
+    let seated = |run: &str, worker: &str| {
+        app.record_run_seats(run, &json!({"seats": [{"seat": "lead", "account": "codex"}, {"slot": "w1", "role": "backend", "account": worker}],
+            "evidence_trust": "outside_guard", "campaign_slug": format!("deliver-{run}-og")})).unwrap();
+        // The lead's folder is taken by a file, so a launch that passes the checks fails right after, before any harness runs.
+        fs::create_dir_all(t.0.join("data/runs").join(run)).unwrap();
+        fs::write(t.0.join("data/runs").join(run).join("lead"), "not a folder").unwrap();
+    };
+    seated("20261112-0950", "codex");
+    *lock(&app.test_check_rows) = Some(failing(&["claude", "vajra doctor", "hooks registered", "workflow", "jq", "python3", "openssl"]));
+    let e = app.start_lead_run(&p, input(), r[0].to_str().unwrap(), "20261112-0950").unwrap_err();
+    assert_eq!(code(&e), "lead_failed", "past the checks to the launch itself: {e}");
+    seated("20261112-0951", "codex");
+    *lock(&app.test_check_rows) = Some(failing(&["git"]));
+    let e = app.start_lead_run(&p, input(), r[0].to_str().unwrap(), "20261112-0951").unwrap_err();
+    assert_eq!((code(&e), e["check"].as_str()), ("start_checks_failed", Some("git")), "{e}");
+    seated("20261112-0952", "claude");
+    *lock(&app.test_check_rows) = Some(failing(&["claude"]));
+    let e = app.start_lead_run(&p, input(), r[0].to_str().unwrap(), "20261112-0952").unwrap_err();
+    assert_eq!((code(&e), e["check"].as_str()), ("start_checks_failed", Some("claude")), "a Claude Code seat needs the claude row: {e}");
+    assert!(!t.0.join("data/runs/20261112-0951/core.json").exists() && !t.0.join("data/runs/20261112-0952/core.json").exists(), "a refused start records nothing");
+}
+
+/// bhishma on #337 (M1): every name the seated gate requires is a real preflight row, so a typo cannot disable a check;
+/// and the sandbox row is advisory, so a seated Claude Code start with the sandbox off is allowed.
+#[test]
+fn the_seated_gate_names_real_rows_and_the_sandbox_row_stays_advisory() {
+    // Every row the preflight can show: the real checks, plus the two shown only when they fail, made to fail here (a
+    // projects folder that is a symbolic link, and agents off).
+    let t = Tmp::new();
+    break_baseline(&t.0.join("data"));
+    let elsewhere = t.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::rename(t.0.join("data/projects"), t.0.join("projects-moved")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, t.0.join("data/projects")).unwrap();
+    let broken = t.app();
+    *lock(&broken.test_check_rows) = None;
+    let pf = broken.preflight().unwrap();
+    let names: Vec<String> = pf["rows"].as_array().unwrap().iter().filter_map(|r| r["name"].as_str().map(String::from)).collect();
+    for n in super::SEATED_ROWS.iter().chain(super::CLAUDE_SEAT_ROWS.iter()) {
+        assert!(names.iter().any(|m| m == n), "{n} is not a preflight row: {names:?}");
+    }
+    assert!(names.iter().any(|m| m == "sandbox"), "{names:?}");
+    drop(broken);
+    let t = Tmp::new();
+    let app = t.app();
+    // A seated Claude Code start with the sandbox off and every other row passing is allowed.
+    let mut rows = super::passing_check_rows();
+    rows.push(crate::vajra::preflight::Row { name: "sandbox".into(), ok: false, detail: "Off".into(), fix: "/sandbox".into(), advisory: true, checked: true });
+    *lock(&app.test_check_rows) = Some(rows);
+    assert_eq!(app.start_gate(super::GateKind::Seated(&[crate::adapter::Engine::Claude])), Ok(()));
+}
+
+/// bhishma on #337, L1: a resume launches a harness too, so it is refused by a failing Start check like a start is.
+#[test]
+fn resume_run_is_refused_while_a_start_check_fails() {
+    let t = Tmp::new();
+    let app = t.app();
+    let mut rows = super::passing_check_rows();
+    rows.iter_mut().find(|r| r.name == "hooks registered").unwrap().ok = false;
+    *lock(&app.test_check_rows) = Some(rows);
+    let e = app.resume_run(PSID, "deliver-x", &t.0.join("repo").to_string_lossy(), None).unwrap_err();
+    assert_eq!((code(&e), e["check"].as_str()), ("start_checks_failed", Some("hooks registered")), "{e}");
+    assert!(lock(&app.control).nonce(PSID).is_none(), "no control session was started or rotated");
+    assert!(!app.sup.is_running(&format!("run-{PSID}")).unwrap_or(false), "nothing spawned");
+}
+
+/// bhishma-332 L1: an advisory check that does not pass (the OS sandbox off) never stops a start the checks allow.
+#[test]
+fn a_start_passes_the_core_checks_with_only_an_advisory_row_failing() {
+    let t = Tmp::outside_temp();
+    let (app, a, _) = codex_lead(&t);
+    let mut rows = super::passing_check_rows();
+    rows.push(crate::vajra::preflight::Row { name: "OS sandbox".into(), ok: false, detail: "Off".into(), fix: "/sandbox".into(), advisory: true, checked: true });
+    *lock(&app.test_check_rows) = Some(rows);
+    let input = RunInput { ask: "a second test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some("codex".into()) };
+    let r = app.start_run(input, &t.0.join("repo").to_string_lossy()).unwrap();
+    let b = r["stream"].as_str().unwrap().to_string();
+    for s in [&a, &b] {
+        app.sup.kill(s).unwrap();
+    }
+}
+
+/// bhishma-326 L4: a launch that panics after publishing its marker and before tying it to a stream leaves no marker
+/// behind; a live Lead's own marker stays.
+#[test]
+fn a_codex_lead_launch_that_panics_leaves_no_marker_behind() {
+    let t = Tmp::outside_temp();
+    let (app, a, ca) = codex_lead(&t);
+    let input = RunInput { ask: "a second test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some("codex".into()) };
+    let cwd = t.0.join("repo").to_string_lossy().into_owned();
+    super::PANIC_AFTER_MARKER.with(|p| p.set(true));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.start_run(input, &cwd)));
+    assert!(r.is_err(), "the launch panicked");
+    let markers = lock(&app.lead_markers).clone();
+    assert_eq!(markers.len(), 1, "only the live Lead's marker is left: {markers:?}");
+    assert_eq!(markers.get(&ca.marker), Some(&Some(a.clone())), "{markers:?}");
+    app.sup.kill(&a).unwrap();
+}
+
+/// PR 326 review (codex): a sibling Lead launched while A's read-back pass is between reading its pending checks and
+/// scanning the session files. B's marker is published before B is spawned and the siblings are read after the scan,
+/// so B's file (already written when A's scan runs) is excused and A runs on.
+#[test]
+fn a_codex_lead_launched_during_a_read_back_pass_never_ends_the_pending_one() {
+    let t = Tmp::outside_temp();
+    let (app, a, ca) = codex_lead(&t);
+    let b: Arc<Mutex<Option<(String, LeadCheck)>>> = Arc::new(Mutex::new(None));
+    let (b2, t2) = (b.clone(), t.0.clone());
+    let home = t.home();
+    *lock(&app.lead_scan_hook) = Some(Box::new(move |app: &App| {
+        // Mid-pass: the pending checks are read; B starts now, and its first turn lands before A's scan.
+        let input = RunInput { ask: "a second test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some("codex".into()) };
+        let r = app.start_run(input, &t2.join("repo").to_string_lossy()).unwrap();
+        let s = r["stream"].as_str().unwrap().to_string();
+        let cb = lock(&app.lead_checks).get(&s).cloned().unwrap();
+        let day = home.join(".codex/sessions/2026/11/13");
+        fs::create_dir_all(&day).unwrap();
+        let cwd = cb.want.cwd.display();
+        let text = format!(
+            "{{\"type\":\"session_meta\",\"payload\":{{\"cwd\":\"{cwd}\",\"originator\":\"codex-tui\"}}}}\n{{\"type\":\"turn_context\",\"payload\":{{\"cwd\":\"{cwd}\",\"approval_policy\":\"never\",\"sandbox_policy\":{LEAD_SANDBOX},\"file_system_sandbox_policy\":{}}}}}\n",
+            lead_entries(&cb)
+        );
+        fs::write(day.join("rollout-2026-11-13T16-38-01-mid.jsonl"), text).unwrap();
+        *lock(&b2) = Some((s, cb));
+    }));
+    app.check_codex_leads();
+    let (bs, cb) = lock(&b).take().expect("the sibling launched mid-pass");
+    assert_ne!(ca.marker, cb.marker);
+    assert!(app.sup.is_running(&a).unwrap(), "a sibling launched mid-pass never ends a healthy Lead");
+    assert!(lock(&app.lead_checks).contains_key(&a), "A still waits for its own first turn");
+    for s in [&a, &bs] {
+        app.sup.kill(s).unwrap();
+    }
+}
+
 /// #241 re-check L2: after Applied, an unmarked first turn in the project that shows up on a re-check pass ends the Lead
 /// (a forged marked file can't buy the real unmarked one time once it lands).
 #[test]
 fn a_codex_lead_an_unmarked_turn_after_applied_ends_it() {
-    let t = Tmp::new();
+    let t = Tmp::outside_temp();
     let (app, stream, c) = codex_lead(&t);
     lead_rollout(&t, &c, "ours", LEAD_SANDBOX, &lead_entries(&c));
     app.check_codex_leads();
@@ -6107,7 +6835,7 @@ fn a_codex_lead_an_unmarked_turn_after_applied_ends_it() {
 /// #241 re-check L2: after Applied, the marked file vanishing ends the Lead.
 #[test]
 fn a_codex_lead_whose_marked_file_vanishes_after_applied_is_ended() {
-    let t = Tmp::new();
+    let t = Tmp::outside_temp();
     let (app, stream, c) = codex_lead(&t);
     lead_rollout(&t, &c, "ours", LEAD_SANDBOX, &lead_entries(&c));
     app.check_codex_leads();
@@ -6121,7 +6849,7 @@ fn a_codex_lead_whose_marked_file_vanishes_after_applied_is_ended() {
 /// file among the newest: seventeen files of other folders (skipped kinds) plus the Lead's own.
 #[test]
 fn a_codex_lead_whose_window_overflows_the_file_cap_is_ended() {
-    let t = Tmp::new();
+    let t = Tmp::outside_temp();
     let (app, stream, c) = codex_lead(&t);
     let day = t.home().join(".codex/sessions/2026/11/13");
     fs::create_dir_all(&day).unwrap();
@@ -6137,7 +6865,7 @@ fn a_codex_lead_whose_window_overflows_the_file_cap_is_ended() {
 /// ended with the reason, instead of running unchecked for the full `LEAD_PROOF_WAIT`.
 #[test]
 fn a_codex_lead_whose_sessions_land_elsewhere_is_ended_after_a_minute() {
-    let t = Tmp::new();
+    let t = Tmp::outside_temp();
     let (app, stream, _c) = codex_lead(&t);
     let _ = fs::remove_dir_all(t.home().join(".codex/sessions"));
     app.check_codex_leads();
@@ -6154,7 +6882,7 @@ fn a_codex_lead_whose_sessions_land_elsewhere_is_ended_after_a_minute() {
 /// The marker shows but a Vajra dir is readable: ended with the check's reason.
 #[test]
 fn a_codex_lead_with_a_readable_vajra_dir_is_ended() {
-    let t = Tmp::new();
+    let t = Tmp::outside_temp();
     let (app, stream, c) = codex_lead(&t);
     let open = lead_entries(&c).replacen(r#""access":"deny""#, r#""access":"read""#, 1);
     lead_rollout(&t, &c, "open", r#"{"type":"workspace-write","network_access":false,"exclude_tmpdir_env_var":true,"exclude_slash_tmp":true}"#, &open);
@@ -6204,7 +6932,7 @@ fn no_run_launches_while_the_engine_is_installed() {
     let app = t.app();
     let r = repos(&t, &["one"]);
     let p0 = app.launch_project(&r[0]).unwrap().1.id;
-    let input = crate::sessions::argv::RunInput { ask: "x".into(), max_rounds: 1, base: "main".into(), max_in_flight: 2, campaign: None, provider: None };
+    let input = crate::sessions::argv::RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "main".into(), max_in_flight: 2, campaign: None, provider: None };
     {
         let _install = app.engine_excl.try_write().unwrap();
         let e = app.launch_kind(SIDS[0], RUNS[0], "c0", &r[0], sleeper, false, true, Engine::Claude, 2).unwrap_err();
@@ -6216,4 +6944,51 @@ fn no_run_launches_while_the_engine_is_installed() {
     // A launch holds its share until it returns: an install can't start in between.
     let _launch = app.engine_quiet().unwrap();
     assert!(app.engine_excl.try_write().is_err());
+}
+
+/// A dir holding a fake `claude` that records each start in `ran` beside it. `swap`: a seam that renames a copy over
+/// it (the same bytes, a new inode) right before the supervisor's pin recheck; otherwise a seam that does nothing.
+pub(super) fn pinned_fake_claude(dir: &Path, swap: bool) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(dir).unwrap();
+    let bin = dir.join("claude");
+    fs::write(&bin, format!("#!/bin/sh\necho ran >> '{}'\n", dir.join("ran").display())).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let seam: Box<dyn Fn(&Path) + Send> = if swap {
+        Box::new(|p: &Path| {
+            let tmp = p.with_extension("swap");
+            fs::copy(p, &tmp).unwrap();
+            fs::rename(&tmp, p).unwrap();
+        })
+    } else {
+        Box::new(|_: &Path| {})
+    };
+    lock(&crate::sessions::BEFORE_PIN_RECHECK).push((bin.clone(), seam));
+    bin
+}
+
+/// #186 L1: a classic Claude launch runs the `claude` it resolved, as an absolute argv[0]. Renamed over between that
+/// choice and the exec, it is refused with `claude_changed`, never run, and the run's control session is ended. The
+/// same launch with nothing swapped runs the resolved file.
+#[test]
+fn a_classic_claude_launch_whose_binary_is_swapped_before_the_exec_is_refused() {
+    let sid = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+    let t = Tmp::new();
+    let mut app = t.app();
+    let bin = pinned_fake_claude(&t.0.join("pinbin"), true);
+    app.provider_dirs = Some(vec![bin.parent().unwrap().to_path_buf()]);
+    let cwd = t.0.join("repo");
+    let e = app.launch(sid, "20261105-1230", "c", &cwd, |_| Ok(vec!["claude".into(), "--session-id".into(), sid.into()]), false).unwrap_err();
+    assert_eq!(code(&e), "claude_changed", "{e}");
+    assert!(!t.0.join("pinbin/ran").exists(), "the swapped file never ran");
+    assert!(lock(&app.control).nonce(sid).is_none(), "the refused launch left no control session");
+
+    let t = Tmp::new();
+    let mut app = t.app();
+    let bin = pinned_fake_claude(&t.0.join("pinbin"), false);
+    app.provider_dirs = Some(vec![bin.parent().unwrap().to_path_buf()]);
+    let cwd = t.0.join("repo");
+    app.launch(sid, "20261105-1230", "c", &cwd, |_| Ok(vec!["claude".into(), "--session-id".into(), sid.into()]), false).unwrap();
+    app.sup.wait(&format!("run-{sid}"), Duration::from_secs(5)).unwrap();
+    assert!(t.0.join("pinbin/ran").exists(), "an unchanged file is the one that runs");
 }

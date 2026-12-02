@@ -9,4 +9,12 @@ disallowed-methods = [
     { path = "portable_pty::PtySystem::openpty", reason = "use crate::spawnlock::openpty" },
     { path = "libc::pipe", reason = "use crate::spawnlock::cloexec_pipe" },
     { path = "libc::dup", reason = "use libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0): the copy is close-on-exec atomically" },
+    # The spawn lock also holds the Codex gate (adapter/codex_gate.rs, bhishma #174 L2), so no raw exec or fork may skip it.
+    { path = "std::os::unix::process::CommandExt::exec", reason = "start processes through crate::spawnlock (the Codex gate)" },
+    { path = "libc::fork", reason = "start processes through crate::spawnlock (the Codex gate)" },
+    { path = "libc::execv", reason = "start processes through crate::spawnlock (the Codex gate)" },
+    { path = "libc::execve", reason = "start processes through crate::spawnlock (the Codex gate)" },
+    { path = "libc::execvp", reason = "start processes through crate::spawnlock (the Codex gate)" },
+    { path = "libc::posix_spawn", reason = "start processes through crate::spawnlock (the Codex gate)" },
+    { path = "libc::posix_spawnp", reason = "start processes through crate::spawnlock (the Codex gate)" },
 ]

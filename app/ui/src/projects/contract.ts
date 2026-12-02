@@ -25,13 +25,15 @@ export type Project = Pick<ContractProject, "schema" | "id" | "name" | "rev"> & 
 };
 
 /** One row of a project's history: a campaign run, until the core lists sessions itself. */
-export type SessionRow = { slug: string; title: string; status: SessionStatus; dot: StatusKey; time: string; sortKey: string };
+/** `stalled`: it says running, but no process of this app runs it and its record has not moved for a while. */
+export type SessionRow = { slug: string; title: string; status: SessionStatus; dot: StatusKey; time: string; sortKey: string; stalled?: boolean };
 export type DayGroup = { key: string; label: string; summary: string; items: SessionRow[] };
 
 /** A worker of the project's live run, from the crew tree. */
 export type WorkerRow = { id: string; name: string; status: StatusKey; statusLabel: string; task: string; provider?: WorkerProvider | null };
-/** The live run and its workers. Today at most one run is active in the whole app (`no_active_run`). */
-export type ActiveCrew = { campaign: string; runId: string; workers: WorkerRow[] };
+/** One live run and its workers, keyed by its project and run id. A project runs many at once (ADR-15 D5a), so the
+ * store keeps one of these per live run. `project` is undefined when no known project owns the campaign. */
+export type ActiveCrew = { project?: ProjectId; campaign: string; runId: string; workers: WorkerRow[] };
 
 /** What a project tab shows: the urgent state first (FG-03 "urgent items stay visible"). Never "paused": nothing reports it yet. */
 export type TabState = "needs_you" | "stopped" | "failed" | null;
@@ -51,4 +53,6 @@ export type BoardCard = {
   lane: Lane;
   needsYou: boolean;
   criteria: { pass: number; total: number } | null;
+  /** P-04: a task asking a question that its worker can take a reply to: the core's inbox item id, for `act_answer_question`. */
+  answerId?: string;
 };

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ClipboardEvent, KeyboardEvent, ReactNode } from "react";
 import { Button, Section, Text } from "../../../components/ui/base";
 import { TerminalPane } from "../../../components/ui/desktop";
 import { S } from "../../../strings";
@@ -6,6 +7,7 @@ import { api, errorText } from "../../ipc";
 import type { StreamWindow } from "../../ipc";
 import { onChangedPaced, usePoll } from "../../projects/poll";
 import { appendTail } from "./streamAppend";
+import { keyBytes } from "./runKeys";
 
 const POLL_MS = 1000;
 const EVENT_MIN_GAP_MS = 500;
@@ -20,8 +22,12 @@ const WINDOW_ROWS = VISIBLE + 2 * MARGIN;
 /** A following pane appends this many times, then reads a whole window once, which also brings `first_seq` up to date. */
 const RESYNC_EVERY = 30;
 
-/** One worker's output: the core serves a window of rows and the view holds only that window. */
-export function StreamTab({ stream, live = true }: { stream: string; live?: boolean }) {
+/**
+ * One worker's output: the core serves a window of rows and the view holds only that window. With `takeOver` (a run's
+ * own terminal, P-01) it also carries the Take over banner: read only until the human clicks Take over, then their keys
+ * go to the run until they hand back.
+ */
+export function StreamTab({ stream, live = true, takeOver }: { stream: string; live?: boolean; takeOver?: { waiting?: boolean } }) {
   const [win, setWin] = useState<StreamWindow | null>(null);
   const [following, setFollowing] = useState(true);
   const [err, setErr] = useState("");
@@ -175,19 +181,123 @@ export function StreamTab({ stream, live = true }: { stream: string; live?: bool
     const first = win.first_seq;
     return (i: number) => by.get(first + i);
   }, [win]);
+  const pane = (taken?: boolean) => (
+    <TerminalPane key={pin} lines={text} total={total} windowStart={windowStart} rowAt={rowAt} origin={win?.first_seq} onRange={onRange}
+      label={takeOver ? (taken ? S.control.termTaken : undefined) : S.crew.streamLabel} takenOver={taken} height={HEIGHT} />
+  );
   return (
     <Section title={S.crew.stream}>
       {err && <div role="alert"><Text variant="body-sm">{S.crew.streamFailed} {err}</Text></div>}
       {win?.gap && <Text variant="body-sm" muted>{S.crew.windowGap}</Text>}
       {!following && <Text variant="body-sm" muted>{S.crew.historyView}</Text>}
+      {takeOver && <TakeOver stream={stream} live={live} waiting={!!takeOver.waiting} onKeys={() => { if (!followRef.current) jumpLatest(); else void fetchWin(null); }}>{pane}</TakeOver>}
       <div className="v-crew__actions">
         <Button size="sm" variant="ghost" onClick={jumpLatest}>{S.crew.jumpLatest}</Button>
       </div>
-      {text.length === 0 && !err ? (
+      {takeOver ? null : text.length === 0 && !err ? (
         <Text variant="body-sm" muted>{S.crew.noStream}</Text>
-      ) : (
-        <TerminalPane key={pin} lines={text} total={total} windowStart={windowStart} rowAt={rowAt} origin={win?.first_seq} onRange={onRange} label={S.crew.streamLabel} height={HEIGHT} />
-      )}
+      ) : pane()}
     </Section>
+  );
+}
+
+/**
+ * Take over and hand-back calls for one stream go to the core one after another, across panes: a hand-back queued when
+ * a pane closes always lands before a Take over from a pane reopened on the same stream, so the two never cross.
+ */
+const takeOverQueue = new Map<string, Promise<unknown>>();
+function takeOverInOrder(stream: string, on: boolean): Promise<unknown> {
+  const next = (takeOverQueue.get(stream) ?? Promise.resolve()).catch(() => {}).then(() => api.takeOver(stream, on));
+  takeOverQueue.set(stream, next);
+  next.then(() => {}, () => {}).finally(() => { if (takeOverQueue.get(stream) === next) takeOverQueue.delete(stream); });
+  return next;
+}
+
+/**
+ * The Take over banner and the run's terminal under it (P-01). Keys reach the run only after the human's own click, only
+ * while the core has Take over on for this stream, and only through `run_input`, which the core refuses otherwise.
+ * Escape leaves the terminal (WCAG 2.1.2): the focus goes back to Hand back, never trapped. Leaving the pane hands back.
+ */
+function TakeOver({ stream, live, waiting, onKeys, children }: { stream: string; live: boolean; waiting: boolean; onKeys: () => void; children: (taken: boolean) => ReactNode }) {
+  const C = S.control;
+  const [taken, setTaken] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const term = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const takenRef = useRef(false);
+  // Keys are sent one after another, in order: a later key never overtakes an earlier one.
+  const chain = useRef<Promise<unknown>>(Promise.resolve());
+
+  // Whether a Take over is on its way to the core, and which stream this pane still shows (null once it has gone).
+  const pendingOn = useRef(false);
+  const shown = useRef<string | null>(stream);
+
+  const set = async (on: boolean) => {
+    const s = stream;
+    setBusy(true);
+    setNote("");
+    if (on) pendingOn.current = true;
+    try {
+      await takeOverInOrder(s, on);
+      // The pane left (or moved to another stream) while the call was out: its cleanup already queued the hand-back.
+      if (shown.current !== s) return;
+      takenRef.current = on;
+      setTaken(on);
+      if (on) requestAnimationFrame(() => term.current?.querySelector<HTMLElement>("[tabindex]")?.focus());
+    } catch (e) {
+      if (shown.current === s) setNote((on ? C.takeOverFailed : C.handBackFailed)(errorText(e)));
+    } finally {
+      if (on) pendingOn.current = false;
+      if (shown.current === s) setBusy(false);
+    }
+  };
+  // The run's terminal never stays taken over behind the human's back: leaving the pane, or the run ending, hands it
+  // back, and so does a Take over still on its way when the pane leaves. The hand-back is queued behind it, before
+  // any Take over from a pane opened later on the same stream.
+  useEffect(() => {
+    shown.current = stream;
+    return () => {
+      shown.current = null;
+      if (takenRef.current || pendingOn.current) void takeOverInOrder(stream, false).catch(() => {});
+      takenRef.current = false;
+    };
+  }, [stream]);
+  useEffect(() => { if (!live && takenRef.current) { takenRef.current = false; setTaken(false); } }, [live]);
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!taken) return;
+    if (e.key === "Escape") { e.preventDefault(); bar.current?.querySelector<HTMLElement>("button")?.focus(); return; }
+    const bytes = keyBytes(e);
+    if (bytes === null) return;
+    e.preventDefault();
+    chain.current = chain.current.then(() => api.runInput(stream, bytes).then(onKeys, (err) => setNote(C.keysFailed(errorText(err)))));
+  };
+  const onPaste = (e: ClipboardEvent<HTMLDivElement>) => {
+    if (!taken) return;
+    const text = e.clipboardData.getData("text/plain").slice(0, 4096);
+    if (!text) return;
+    e.preventDefault();
+    // The core sends a paste as one bracketed paste with its control bytes dropped, so it is text and never keys.
+    chain.current = chain.current.then(() => api.runInput(stream, text, true).then(onKeys, (err) => setNote(C.keysFailed(errorText(err)))));
+  };
+
+  return (
+    <>
+      <div ref={bar} className={taken ? "v-takeover v-takeover--on" : "v-takeover"} role="region" aria-label={C.termLabel}>
+        <div className="v-takeover__text">
+          {waiting && !taken && <Text variant="body-sm"><strong>{C.promptWaiting}</strong></Text>}
+          <Text variant="body-sm" muted={!taken}>{!live ? C.notLive : taken ? C.takenOver : C.takeOverHint}</Text>
+        </div>
+        {taken
+          ? <Button size="sm" variant="secondary" busy={busy} onClick={() => void set(false)}>{C.handBack}</Button>
+          : <Button size="sm" variant={waiting ? "primary" : "secondary"} busy={busy} disabled={!live} onClick={() => void set(true)}>{C.takeOver}</Button>}
+      </div>
+      {note && <p role="alert" className="v-crew__reason">{note}</p>}
+      <div ref={term} className={taken ? "v-takeover__term v-takeover__term--on" : "v-takeover__term"} onKeyDown={onKeyDown} onPaste={onPaste}>
+        {children(taken)}
+      </div>
+      <p className="v-sr" aria-live="polite">{taken ? C.termTaken : ""}</p>
+    </>
   );
 }

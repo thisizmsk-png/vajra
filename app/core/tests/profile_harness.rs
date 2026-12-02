@@ -12,7 +12,7 @@ use std::process::Command;
 /// folder, so "two folders up from this test" is no longer the profile folder.
 fn harness() -> PathBuf {
     let mut build = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    build.args(["build", "--example", "profile_run", "--message-format=json"]).current_dir(env!("CARGO_MANIFEST_DIR"));
+    build.args(["build", "--example", "profile_run", "--features", "bench", "--message-format=json"]).current_dir(env!("CARGO_MANIFEST_DIR"));
     if !cfg!(debug_assertions) {
         build.arg("--release");
     }

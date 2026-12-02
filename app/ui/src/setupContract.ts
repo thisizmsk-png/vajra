@@ -30,7 +30,18 @@ export interface SetupRow {
 /** The engine-scripts row (D7). An unknown state reads as missing; `one_click` holds only for a known state. */
 export type EngineState = "installed" | "missing" | "broken" | "installing";
 const ENGINE_STATES: readonly EngineState[] = ["installed", "missing", "broken", "installing"];
-export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean }
+/** Why there is no Terminal line: a folder with no install script is already where the engine would go, or this build
+ *  carries no checked engine copy and nothing is in the skills folder (factory walkthrough F2). */
+export type EngineReason = "leftover_folder" | "no_bundled_engine";
+const ENGINE_REASONS: readonly EngineReason[] = ["leftover_folder", "no_bundled_engine"];
+/** What the shown line runs, so the small print says exactly that: the app's own checked copy, or the copy already in
+ *  the skills folder. */
+export type EngineLine = "bundled" | "skills_copy";
+const ENGINE_LINES: readonly EngineLine[] = ["bundled", "skills_copy"];
+/** `command` is empty, and `line` null, when there is no line to paste. A command is kept only with a known `line`. */
+/** `agents_missing`: how many of the agents the installed engine's workflows call are not in Claude Code's agents folder
+ *  (the engine install adds them). Null when the core did not say (no engine installed, or an older core). */
+export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null; line: EngineLine | null; agents_missing: number | null }
 export interface SetupList { rows: SetupRow[]; engine: EngineRow }
 
 type O = Record<string, unknown>;
@@ -58,7 +69,9 @@ function row(v: unknown): SetupRow | null {
 export function parseSetupList(v: unknown): ParseResult<SetupList> {
   if (!obj(v) || typeof v.schema !== "string") return { ok: false, reason: "malformed", detail: "not a setup list" };
   if (schemaMajor(v.schema, "harness_setup") !== SETUP_MAJOR) return { ok: false, reason: "unsupported_version", detail: v.schema };
-  if (!Array.isArray(v.rows) || !obj(v.engine) || typeof v.engine.installed !== "boolean" || !text(v.engine.command)) return { ok: false, reason: "invalid", detail: "rows or engine" };
+  // The engine's Terminal line names the app's own engine copy twice (its hash check and its unpack), so it gets more
+  // room than other text. An empty command means there is no line.
+  if (!Array.isArray(v.rows) || !obj(v.engine) || typeof v.engine.installed !== "boolean" || (v.engine.command !== "" && !text(v.engine.command, 1024))) return { ok: false, reason: "invalid", detail: "rows or engine" };
   const rows: SetupRow[] = [];
   for (const r of v.rows.slice(0, 32)) {
     const p = row(r);
@@ -68,7 +81,11 @@ export function parseSetupList(v: unknown): ParseResult<SetupList> {
   const known = ENGINE_STATES.includes(v.engine.state as EngineState);
   // An older core sends no state: read it from `installed`. An unknown one reads as missing, never as installed.
   const state: EngineState = v.engine.state === undefined ? (v.engine.installed ? "installed" : "missing") : known ? (v.engine.state as EngineState) : "missing";
-  const engine: EngineRow = { installed: v.engine.installed && state === "installed", command: v.engine.command, state, one_click: (known || v.engine.state === undefined) && state !== "installing" && v.engine.one_click === true };
+  // A line whose kind isn't known is never shown: the small print under it could not say what it does.
+  const line = v.engine.command !== "" && ENGINE_LINES.includes(v.engine.line as EngineLine) ? (v.engine.line as EngineLine) : null;
+  const reason = ENGINE_REASONS.includes(v.engine.reason as EngineReason) && state !== "installed" ? (v.engine.reason as EngineReason) : null;
+  const engine: EngineRow = { installed: v.engine.installed && state === "installed", command: line ? v.engine.command : "", state, one_click: (known || v.engine.state === undefined) && state !== "installing" && v.engine.one_click === true, reason, line,
+    agents_missing: Number.isInteger(v.engine.agents_missing) && (v.engine.agents_missing as number) >= 0 ? (v.engine.agents_missing as number) : null };
   return { ok: true, value: { rows, engine } };
 }
 
@@ -92,7 +109,9 @@ export interface SetupPlan {
   /** The engine install's pinned facts (method `engine_bundle`), shown on its sheet. Null for a harness plan. */
   engine: EnginePin | null;
 }
-export interface EnginePin { case: string; old_version: string | null; tgz_sha256: string; build: string; workflows: string[]; differs: number | null }
+/** `agents` and `skills`: the bundled agent files and skill folders this install adds (the ones with nothing of that
+ *  name there now). Empty from a core that does not send them. */
+export interface EnginePin { case: string; old_version: string | null; tgz_sha256: string; build: string; workflows: string[]; differs: number | null; agents: string[]; skills: string[] }
 export type PlanAnswer = { kind: "plan"; plan: SetupPlan } | { kind: "manual"; code: string };
 
 const texts = (v: unknown, n: number, max = 4096): string[] | null =>
@@ -137,8 +156,12 @@ function enginePin(v: unknown): EnginePin | null {
   const old = optText(v.old_version, 64);
   const workflows = Array.isArray(v.workflows) && v.workflows.length === 0 ? [] : texts(v.workflows, 32, 128);
   const differs = v.differs === null || v.differs === undefined ? null : Number.isInteger(v.differs) && (v.differs as number) >= 0 ? (v.differs as number) : undefined;
-  if (old === undefined || !workflows || differs === undefined) return null;
-  return { case: v.case as string, old_version: old, tgz_sha256: v.tgz_sha256, build: v.build, workflows, differs };
+  // A name list that is present but malformed refuses the plan: the sheet never shows less than what was consented.
+  const names = (x: unknown): string[] | null => (x === undefined || (Array.isArray(x) && x.length === 0) ? [] : texts(x, 256, 128));
+  const agents = names(v.agents);
+  const skills = names(v.skills);
+  if (old === undefined || !workflows || differs === undefined || !agents || !skills) return null;
+  return { case: v.case as string, old_version: old, tgz_sha256: v.tgz_sha256, build: v.build, workflows, differs, agents, skills };
 }
 
 export function parseSetupPlan(v: unknown): ParseResult<PlanAnswer> {
@@ -151,7 +174,7 @@ export function parseSetupPlan(v: unknown): ParseResult<PlanAnswer> {
 
 export type RunOutcome = "installed" | "failed" | "rolled_back" | "broken";
 const OUTCOMES: readonly RunOutcome[] = ["installed", "failed", "rolled_back", "broken"];
-export interface RunReport { outcome: RunOutcome; reason: string | null; exit: number | null; version: string | null; /** Engine only: the folder an edited copy was kept in. */ backup: string | null }
+export interface RunReport { outcome: RunOutcome; reason: string | null; exit: number | null; version: string | null; /** Engine only: the folder an edited copy was kept in. */ backup: string | null; /** Engine only: skill folders preserved as user-owned during recovery. */ kept_skills: string[] }
 
 /** `setup_run`: an unknown outcome reads as broken, never as installed. */
 export function parseSetupRun(v: unknown): RunReport | null {
@@ -163,5 +186,7 @@ export function parseSetupRun(v: unknown): RunReport | null {
   const outcome = OUTCOMES.includes(r.outcome as RunOutcome) ? (r.outcome as RunOutcome) : "broken";
   // A backup is one plain folder name under the work area, nothing else.
   const backup = typeof v.backup === "string" && /^backup-[A-Za-z0-9._-]{1,80}$/.test(v.backup) ? v.backup : null;
-  return { outcome, reason, exit: typeof r.exit === "number" ? r.exit : null, version, backup };
+  const kept = v.kept_skills === undefined ? [] : texts(v.kept_skills, 256, 128);
+  if (!kept || kept.some((name) => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name))) return null;
+  return { outcome, reason, exit: typeof r.exit === "number" ? r.exit : null, version, backup, kept_skills: [...new Set(kept)] };
 }

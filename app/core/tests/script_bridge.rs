@@ -67,11 +67,21 @@ fn argv_for_each_fixed_request() {
     let dr = b.run(&Request::Doctor).unwrap();
     assert_eq!(dr.stdout, "PASS ok\n");
 
-    let g = b.run(&Request::Git { cwd: repo, args: vec!["rev-parse".into(), "--".into(), "a b".into()] }).unwrap();
-    assert_eq!(g.stdout, "[--no-pager]\n[-c]\n[core.fsmonitor=]\n[rev-parse]\n[--]\n[a b]\n");
+    // A git call's argv (`run` adds the isolation environment, tested on real git in `git_safety`).
+    let pre = "--no-pager -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.sshCommand=false -c protocol.allow=never \
+               -c credential.helper= -c submodule.recurse=false -c gc.auto=0 -c maintenance.auto=false";
+    let argv = |args: &[&str]| b.plan(&Request::Git { cwd: repo.clone(), args: args.iter().map(|a| a.to_string()).collect() }).unwrap().1.join(" ");
+    assert_eq!(argv(&["rev-parse", "--", "a b"]), format!("{pre} rev-parse -- a b"));
     // diff never runs a repo-configured external diff or textconv driver.
-    let g = b.run(&Request::Git { cwd: tmp(), args: vec!["diff".into(), "main".into(), "--".into()] }).unwrap();
-    assert_eq!(g.stdout, "[--no-pager]\n[-c]\n[core.fsmonitor=]\n[diff]\n[--no-ext-diff]\n[--no-textconv]\n[--ignore-submodules=all]\n[main]\n[--]\n");
+    assert_eq!(argv(&["diff", "main", "--"]), format!("{pre} diff --no-ext-diff --no-textconv --ignore-submodules=all main --"));
+    assert_eq!(argv(&["log", "-1"]), format!("{pre} log --no-ext-diff --no-textconv -1"));
+    // `--version` runs as before, outside a repo.
+    let v = b.run(&Request::Git { cwd: repo.clone(), args: vec!["--version".into()] }).unwrap();
+    assert!(v.stdout.ends_with("[--version]\n"), "{}", v.stdout);
+    // Outside a repo the fake git answers no work tree: the call is not run, with git's exit 128.
+    let g = b.run(&Request::Git { cwd: repo, args: vec!["status".into()] }).unwrap();
+    assert_eq!(g.code, Some(128));
+    assert!(!g.stdout.contains("[status]"), "{}", g.stdout);
 }
 
 #[test]
@@ -87,7 +97,7 @@ fn real_git_diff_ignores_repo_diff_external() {
     fs::write(repo.join("f.txt"), "a\n").unwrap();
     git(&["add", "f.txt"]);
     git(&["config", "diff.external", &format!("/usr/bin/touch {}", marker.display())]);
-    let b = Bridge::new(tmp());
+    let b = Bridge::new(tmp()).with_git_scratch(tmp());
     let o = b.run(&Request::Git { cwd: repo.clone(), args: vec!["diff".into(), "--cached".into(), "HEAD".into(), "--".into()] }).unwrap();
     assert!(!marker.exists(), "diff.external ran");
     assert!(o.stdout.contains("+a"), "{}", o.stdout);
@@ -110,10 +120,31 @@ fn invalid_requests_run_nothing() {
         vec!["log", "--output", "/tmp/x"],
         vec!["status", "-c"],
         vec!["diff", "--ext-diff"],
+        vec!["cat-file", "--filters", "HEAD:a"],
+        vec!["cat-file", "--textconv", "HEAD:a"],
+        vec!["cat-file", "--batch"],
+        vec!["cat-file", "-p", "HEAD:a"],
+        vec!["cat-file", "blob", "HEAD:a", "extra"],
+        vec!["cat-file", "blob", "--path=a", "HEAD"],
+        vec!["cat-file", "blob", "HEAD"],
+        vec!["cat-file", "blob", ":a"],
+        vec!["cat-file", "blob", "HEAD:"],
+        vec!["cat-file", "-t"],
+        vec!["cat-file", "blob", "HEAD:a"],
+        vec!["cat-file", "blob", "main:a"],
+        vec!["cat-file", "blob", "abc123:a"],
+        vec!["cat-file", "blob", "HEAD@{1}:a"],
+        vec!["cat-file", "blob", "4B825DC642CB6EB9A060AF5B0F2B0EF1D6B8BF4C:a"],
     ] {
         let args: Vec<String> = args.into_iter().map(String::from).collect();
         let r = b.plan(&Request::Git { cwd: cwd.clone(), args });
         assert!(matches!(r, Err(BridgeError::Invalid(_))));
+    }
+    // The two cat-file forms the Files panel uses pass, with replace refs off.
+    for (kind, id) in [("-t", "4b825dc642cb6eb9a060af5b0f2b0ef1d6b8bf4c".to_string()), ("blob", "a".repeat(64))] {
+        let obj = format!("{id}:src/a.rs");
+        let (_, argv, _) = b.plan(&Request::Git { cwd: cwd.clone(), args: vec!["cat-file".into(), kind.into(), obj.clone()] }).unwrap();
+        assert_eq!(argv, ["--no-pager", "--no-replace-objects", "-c", "core.fsmonitor=", "cat-file", kind, &obj]);
     }
     let r = b.plan(&Request::KbSearch { query: "  ".into(), k: 1, repo: cwd });
     assert!(matches!(r, Err(BridgeError::Invalid(_))));
@@ -276,13 +307,18 @@ fn preflight_doctor_fail_lists_failures() {
 }
 
 #[test]
-fn preflight_missing_workflow_shows_install_then_doctor() {
+fn preflight_missing_workflow_shows_only_the_install_line() {
     let e = env_with(DOCTOR_OK, false);
     let rows = preflight::run(&e.allow, &e.bridge, std::slice::from_ref(&e.bin));
     let w = get(&rows, "workflow");
     assert!(!w.ok);
     assert!(w.detail.contains("vajra-deliver.js"));
-    assert_eq!(w.fix, "bash ~/.claude/skills/vajra/scripts/install.sh then /vajra doctor");
+    // A shell line only: "/vajra doctor" is a Claude Code command, not something Terminal can run (red team G2 M1).
+    assert_eq!(w.fix, preflight::INSTALL_CMD);
+    assert!(!w.fix.contains("/vajra doctor"));
+    // The app passes its own line (the one that installs from the bundled engine); every install fix uses it.
+    let rows = preflight::run_with(&e.allow, &e.bridge, std::slice::from_ref(&e.bin), "LINE");
+    assert_eq!(get(&rows, "workflow").fix, "LINE");
 }
 
 #[test]

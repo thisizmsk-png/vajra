@@ -1,0 +1,447 @@
+//! The agents and skills the engine's workflows call, placed by the core from the verified bytes as part of the same
+//! consented install (the engine's own installer only warns that they are missing and names a script to run).
+//!
+//! The rule is the bundled skills script's: **add what is absent, replace nothing.** An agent file is written only where
+//! no entry of that name exists; a skill folder is added only where no entry of that name exists. So nothing of the
+//! user's is ever opened for writing, renamed or removed, and a rollback is exactly "take away what this install
+//! added":
+//! - an agent is staged with `O_EXCL`, journaled with its identity and hash, then exclusively renamed into place;
+//!   removal requires that same single regular file with the bytes this install wrote;
+//! - a skill is written into the private work area first, its folder identity goes into the journal, and only then is
+//!   it renamed into place with an exclusive rename. It is removed again only while that same folder and its original contents are there.
+//!
+//! What will be added is part of the plan's hash, so the consent names it. Both lists are saved in the journal before
+//! anything is placed, so a crash is recovered by the next consented run the same way a failure is undone.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use super::bundle::Engine;
+use super::fsat::{Dir, Kind, Rename};
+use super::pack::sha256_hex;
+
+/// `~/.claude/agents`.
+pub const AGENTS: &str = "agents";
+const AGENTS_PREFIX: &str = "bundled-agents/";
+const SKILLS_PREFIX: &str = "bundled-skills/";
+const MAX_AGENT: u64 = 4 << 20;
+
+/// One file of a bundled skill: its path inside the skill folder, mode and bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillFile {
+    pub path: String,
+    pub mode: u32,
+    pub bytes: Vec<u8>,
+}
+
+/// What the bundle carries: each agent file by name (`arjuna.md`), each skill's files by skill name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Shipped {
+    pub agents: BTreeMap<String, Vec<u8>>,
+    pub skills: BTreeMap<String, Vec<SkillFile>>,
+}
+
+/// A single path component that is safe as an entry name here: the pack already refuses anything but plain ASCII
+/// names, and this also refuses a leading dot (so nothing can name the work area or a hidden entry).
+fn plain(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains('/')
+}
+
+/// The agents (`bundled-agents/<name>.md`, files directly in that folder) and skills (`bundled-skills/<skill>/...`)
+/// in the verified bundle. The engine's own folder name is never a bundled skill.
+pub fn shipped(engine: &Engine) -> Shipped {
+    let mut out = Shipped::default();
+    for f in &engine.files {
+        if let Some(name) = f.name.strip_prefix(AGENTS_PREFIX) {
+            if plain(name) && name.ends_with(".md") {
+                out.agents.insert(name.to_string(), f.bytes.clone());
+            }
+        } else if let Some(rest) = f.name.strip_prefix(SKILLS_PREFIX) {
+            if let Some((skill, path)) = rest.split_once('/') {
+                if plain(skill) && skill != super::place::SKILL && !path.is_empty() && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..") {
+                    out.skills.entry(skill.to_string()).or_default().push(SkillFile { path: path.to_string(), mode: f.mode, bytes: f.bytes.clone() });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The names with no entry of any kind where they would go, in order. These are what an install adds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Missing {
+    pub agents: Vec<String>,
+    pub skills: Vec<String>,
+}
+
+/// Why the agents folder can't be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    Io,
+}
+
+/// How `~/.claude/agents` is, read without following a link.
+enum AgentsDir {
+    /// Not there yet: the install creates it, and every agent is missing.
+    Absent,
+    /// A private folder of the user's.
+    Ours(Dir),
+    /// A link, or a folder someone else can write to: the user manages it, so the install adds no agents there.
+    Unmanaged,
+}
+
+fn agents_dir(claude: &Dir, uid: u32) -> Result<AgentsDir, Refused> {
+    match claude.stat_at(AGENTS).map_err(|_| Refused::Io)? {
+        None => Ok(AgentsDir::Absent),
+        Some(s) if s.private_dir(uid) => Ok(claude.open_dir(AGENTS).map(AgentsDir::Ours).unwrap_or(AgentsDir::Unmanaged)),
+        Some(_) => Ok(AgentsDir::Unmanaged),
+    }
+}
+
+/// What an install would add now. Read only. `claude` and `skills` are None when those folders don't exist yet (then
+/// everything is missing).
+pub fn missing(claude: Option<&Dir>, skills: Option<&Dir>, uid: u32, s: &Shipped) -> Result<Missing, Refused> {
+    let agents = match claude.map(|c| agents_dir(c, uid)).transpose()? {
+        None | Some(AgentsDir::Absent) => s.agents.keys().cloned().collect(),
+        Some(AgentsDir::Unmanaged) => Vec::new(),
+        Some(AgentsDir::Ours(d)) => {
+            let mut out = Vec::new();
+            for n in s.agents.keys() {
+                if d.stat_at(n).map_err(|_| Refused::Io)?.is_none() {
+                    out.push(n.clone());
+                }
+            }
+            out
+        }
+    };
+    let skills = match skills {
+        None => s.skills.keys().cloned().collect(),
+        Some(d) => {
+            let mut out = Vec::new();
+            for n in s.skills.keys() {
+                if d.stat_at(n).map_err(|_| Refused::Io)?.is_none() {
+                    out.push(n.clone());
+                }
+            }
+            out
+        }
+    };
+    Ok(Missing { agents, skills })
+}
+
+/// What an install is adding, saved in the journal before any of it is placed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Added {
+    /// Each agent being added, with the identity and hash recorded before placement.
+    #[serde(default)]
+    pub agents: BTreeMap<String, Agent>,
+    /// Each skill being added: its name, the name of its staged folder in the work area, and that folder's identity.
+    #[serde(default)]
+    pub skills: Vec<StagedSkill>,
+}
+
+/// Hash-only entries from older journals are readable, but cannot prove ownership of a placed file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Agent {
+    Legacy(String),
+    Staged { staged: String, dev: u64, ino: u64, sha256: String },
+}
+
+impl Agent {
+    fn staged_name(&self) -> Option<&str> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Staged { staged, .. } => Some(staged),
+        }
+    }
+
+    fn unchanged(&self, dir: &Dir, name: &str) -> bool {
+        let Self::Staged { dev, ino, sha256, .. } = self else { return false };
+        dir.stat_at(name).is_ok_and(|st| st.is_some_and(|st| st.kind == Kind::File && st.nlink == 1 && (st.dev, st.ino) == (*dev, *ino)))
+            && dir.read(name, MAX_AGENT).is_ok_and(|bytes| sha256_hex(&bytes) == *sha256)
+    }
+
+    fn discard(&self, work: &Dir) -> bool {
+        let Some(name) = self.staged_name() else { return true };
+        match work.stat_at(name) {
+            Ok(None) => true,
+            Ok(Some(_)) if self.unchanged(work, name) => work.remove_file(name).is_ok(),
+            // Preserve a changed staging entry, and report that cleanup was incomplete.
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedSkill {
+    pub name: String,
+    pub staged: String,
+    pub dev: u64,
+    pub ino: u64,
+    /// Exact relative names: None for directories, Some(sha256) for files. Older journals lack this evidence and
+    /// cannot authorise deleting a placed tree.
+    #[serde(default)]
+    pub contents: Option<BTreeMap<String, Option<String>>>,
+}
+
+/// Compare only recorded entries, never following a link or reading an unexpected file. Directory entries count
+/// too, so even an added empty directory means the user's tree must stay.
+fn skill_unchanged(parent: &Dir, name: &str, k: &StagedSkill) -> bool {
+    let Some(contents) = &k.contents else { return false };
+    let Ok(root) = parent.open_dir(name) else { return false };
+    if !root.stat().is_ok_and(|st| (st.dev, st.ino) == (k.dev, k.ino)) {
+        return false;
+    }
+    fn walk(dir: &Dir, prefix: &str, contents: &BTreeMap<String, Option<String>>, seen: &mut usize) -> bool {
+        let Ok(names) = dir.list() else { return false };
+        for name in names {
+            let path = format!("{prefix}{name}");
+            let Some(expected) = contents.get(&path) else { return false };
+            let Ok(Some(st)) = dir.stat_at(&name) else { return false };
+            *seen += 1;
+            match (st.kind, expected) {
+                (Kind::Dir, None) => {
+                    let Ok(child) = dir.open_dir(&name) else { return false };
+                    if !walk(&child, &format!("{path}/"), contents, seen) {
+                        return false;
+                    }
+                }
+                (Kind::File, Some(hash)) if st.nlink == 1 => {
+                    if !dir.read(&name, 16 << 20).is_ok_and(|bytes| sha256_hex(&bytes) == *hash) {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+    let mut seen = 0;
+    walk(&root, "", contents, &mut seen) && seen == contents.len()
+}
+
+/// Read-only plan for the state recovery will leave: unchanged journal-owned entries will be removed, so the new
+/// consent must include their replacement. Changed entries stay and are never treated as absent.
+pub fn missing_after_recovery(claude: Option<&Dir>, skills: Option<&Dir>, uid: u32, s: &Shipped, recovering: Option<&Added>) -> Result<Missing, Refused> {
+    let mut out = missing(claude, skills, uid, s)?;
+    if let Some(added) = recovering {
+        if let Some(AgentsDir::Ours(dir)) = claude.map(|c| agents_dir(c, uid)).transpose()? {
+            for (name, agent) in &added.agents {
+                if s.agents.contains_key(name) && agent.unchanged(&dir, name) {
+                    out.agents.push(name.clone());
+                }
+            }
+        }
+        if let Some(dir) = skills {
+            for k in &added.skills {
+                if s.skills.contains_key(&k.name) && skill_unchanged(dir, &k.name, k) {
+                    out.skills.push(k.name.clone());
+                }
+            }
+        }
+    }
+    out.agents.sort();
+    out.agents.dedup();
+    out.skills.sort();
+    out.skills.dedup();
+    Ok(out)
+}
+
+impl Added {
+    /// Names owned by this journal in the work area, including extras not yet placed.
+    pub fn staged_names(&self) -> impl Iterator<Item = &str> {
+        self.agents.values().filter_map(Agent::staged_name).chain(self.skills.iter().map(|k| k.staged.as_str()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.agents.is_empty() && self.skills.is_empty()
+    }
+}
+
+fn random_hex() -> String {
+    let mut b = [0u8; 8];
+    // SAFETY: fills the buffer.
+    unsafe { libc::arc4random_buf(b.as_mut_ptr().cast(), b.len()) };
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Write missing agents and skills into private staging entries (nothing outside the work area is touched yet) and
+/// say what is being added. On a failure every folder this call made is removed.
+pub fn stage(work: &Dir, s: &Shipped, m: &Missing) -> Result<Added, Refused> {
+    let mut added = Added::default();
+    let r = (|| {
+        for name in &m.agents {
+            let Some(bytes) = s.agents.get(name) else { continue };
+            let staged = format!("agent-{}", random_hex());
+            work.write_new(&staged, bytes, 0o644).map_err(|_| Refused::Io)?;
+            let st = work.stat_at(&staged).map_err(|_| Refused::Io)?.ok_or(Refused::Io)?;
+            added.agents.insert(name.clone(), Agent::Staged { staged, dev: st.dev, ino: st.ino, sha256: sha256_hex(bytes) });
+        }
+        for name in &m.skills {
+            let Some(files) = s.skills.get(name) else { continue };
+            let staged = format!("skill-{}", random_hex());
+            let root = work.make_dir(&staged, 0o700).map_err(|_| Refused::Io)?;
+            let st = root.stat().map_err(|_| Refused::Io)?;
+            let mut contents = BTreeMap::new();
+            for f in files {
+                contents.insert(f.path.clone(), Some(sha256_hex(&f.bytes)));
+                let mut path = f.path.as_str();
+                while let Some((parent, _)) = path.rsplit_once('/') {
+                    contents.insert(parent.to_string(), None);
+                    path = parent;
+                }
+            }
+            added.skills.push(StagedSkill { name: name.clone(), staged: staged.clone(), dev: st.dev, ino: st.ino, contents: Some(contents) });
+            for f in files {
+                let mut parts: Vec<&str> = f.path.split('/').collect();
+                let file = parts.pop().ok_or(Refused::Io)?;
+                let mut cur = work.open_dir(&staged).map_err(|_| Refused::Io)?;
+                for d in parts {
+                    cur = cur.open_or_make_dir(d, 0o755).map_err(|_| Refused::Io)?;
+                }
+                cur.write_new(file, &f.bytes, f.mode).map_err(|_| Refused::Io)?;
+            }
+            // The root last: 0755, like any skill folder.
+            // SAFETY: a valid fd.
+            if unsafe { libc::fchmod(root.raw(), 0o755) } != 0 {
+                return Err(Refused::Io);
+            }
+        }
+        work.sync().map_err(|_| Refused::Io)
+    })();
+    if r.is_err() {
+        discard(work, &added);
+    }
+    r.map(|_| added)
+}
+
+/// Remove staging entries still owned by this journal.
+fn discard(work: &Dir, added: &Added) -> bool {
+    let mut ok = true;
+    for agent in added.agents.values() {
+        ok &= agent.discard(work);
+    }
+    for k in &added.skills {
+        match work.stat_at(&k.staged) {
+            Ok(Some(st)) if (st.dev, st.ino) == (k.dev, k.ino) => ok &= work.remove_tree(&k.staged).is_ok(),
+            Ok(_) => {}
+            Err(_) => ok = false,
+        }
+    }
+    ok
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: make the next `place` fail after it has added everything.
+    pub static FAULT_AFTER_PLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Put what `added` names in place. An entry that appeared since the plan is left alone (its agent is skipped, its
+/// staged skill is discarded): add what is absent, replace nothing.
+pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) -> Result<(), Refused> {
+    if !added.agents.is_empty() {
+        let dir = match agents_dir(claude, uid)? {
+            AgentsDir::Absent => Some(claude.make_dir(AGENTS, 0o755).map_err(|_| Refused::Io)?),
+            AgentsDir::Ours(d) => Some(d),
+            AgentsDir::Unmanaged => None,
+        };
+        if let Some(dir) = dir {
+            for (name, agent) in &added.agents {
+                let Some(staged) = agent.staged_name() else { return Err(Refused::Io) };
+                if !agent.unchanged(work, staged) {
+                    return Err(Refused::Io);
+                }
+                match work.rename(staged, &dir, name, Rename::Exclusive) {
+                    Ok(()) => {}
+                    Err(e) if e.raw_os_error() == Some(libc::EEXIST) && agent.discard(work) => {}
+                    Err(_) => return Err(Refused::Io),
+                }
+            }
+            dir.sync().map_err(|_| Refused::Io)?;
+        } else {
+            for agent in added.agents.values() {
+                if !agent.discard(work) {
+                    return Err(Refused::Io);
+                }
+            }
+        }
+    }
+    for k in &added.skills {
+        match work.rename(&k.staged, skills, &k.name, Rename::Exclusive) {
+            Ok(()) => {}
+            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
+                let _ = work.remove_tree(&k.staged);
+            }
+            Err(_) => return Err(Refused::Io),
+        }
+    }
+    skills.sync().map_err(|_| Refused::Io)?;
+    #[cfg(test)]
+    if FAULT_AFTER_PLACE.with(|f| f.replace(false)) {
+        return Err(Refused::Io);
+    }
+    Ok(())
+}
+
+/// Take away what `added` names, wherever the install got to: an agent only while it is a single regular file with
+/// the bytes that were written, a placed skill only while its identity and every name and byte match staging.
+/// Anything else is someone else's by now and stays, with kept skill names returned for the install result. A changed
+/// tree is a completed recovery step; false is reserved for cleanup that could not be completed.
+pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added, kept_skills: &mut Vec<String>) -> bool {
+    let mut ok = true;
+    if !added.agents.is_empty() {
+        if let Ok(AgentsDir::Ours(dir)) = agents_dir(claude, uid) {
+            for (name, agent) in &added.agents {
+                match dir.stat_at(name) {
+                    Ok(Some(st)) if st.kind == Kind::File && st.nlink == 1 => {
+                        if agent.unchanged(&dir, name) {
+                            ok &= dir.remove_file(name).is_ok();
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => ok = false,
+                }
+            }
+            ok &= dir.sync().is_ok();
+        }
+    }
+    for k in &added.skills {
+        match skills.stat_at(&k.name) {
+            Ok(Some(st)) if (st.dev, st.ino) == (k.dev, k.ino) => {
+                if !skill_unchanged(skills, &k.name, k) {
+                    kept_skills.push(k.name.clone());
+                    continue;
+                }
+                let gone = format!("rolled-back-{}", random_hex());
+                ok &= skills.rename(&k.name, work, &gone, Rename::Exclusive).is_ok() && work.remove_tree(&gone).is_ok();
+            }
+            Ok(Some(_)) => kept_skills.push(k.name.clone()),
+            Ok(None) => {}
+            Err(_) => ok = false,
+        }
+    }
+    ok &= discard(work, added);
+    ok
+}
+
+/// The bundled agents that have no entry in `home/.claude/agents`, following links (a user who keeps that folder
+/// elsewhere has them if the files resolve). Read only; for the Set up list.
+pub fn agents_absent(home: &std::path::Path, names: impl IntoIterator<Item = String>) -> usize {
+    let dir = home.join(".claude").join(AGENTS);
+    names.into_iter().filter(|n| !dir.join(n).is_file()).count()
+}
+
+/// How many of the installed engine's own bundled agents (`skills/vajra/bundled-agents/*.md`) have no file in
+/// `~/.claude/agents`. None when no engine copy is there to say which agents it needs. Read only: two folder listings.
+pub fn agents_missing(home: &std::path::Path) -> Option<usize> {
+    let bundled = home.join(".claude/skills").join(super::place::SKILL).join("bundled-agents");
+    let names: Vec<String> = std::fs::read_dir(bundled).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| plain(n) && n.ends_with(".md")).collect();
+    Some(agents_absent(home, names))
+}
+
+#[cfg(test)]
+#[path = "extras_tests.rs"]
+mod tests;

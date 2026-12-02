@@ -1,0 +1,131 @@
+// What setup knows about this Mac, kept for the whole session and shared by every screen that asks.
+//
+// Root cause of "it asks me to start again": the setup screen held every answer in its own component state, and the
+// shell decided "is this a first run" once per launch from whether the project list was empty. So each return from
+// Board began from nothing ("Checking this Mac", the row you had open closed, what you typed gone), and after a restart
+// the same unfinished setup was a different screen altogether. Here the answers live outside any screen: a screen that
+// mounts shows the last answer at once and asks again quietly; nothing is ever reset to "checking" once it has answered.
+import { useEffect, useSyncExternalStore } from "react";
+import { api, onTransportReset } from "../ipc";
+import type { Preflight } from "../ipc";
+import { parseProviderList } from "../providerContract";
+import type { ProviderInfo } from "../providerContract";
+import { parseSandboxPlan } from "../sandboxContract";
+import type { SandboxAnswer, SandboxResult } from "../sandboxContract";
+import { parseSetupList } from "../setupContract";
+import type { SetupList } from "../setupContract";
+import { problemDetail } from "../screens/states";
+import { S } from "../../strings";
+import { reason } from "./model";
+import type { Repos } from "./model";
+
+export interface Facts {
+  /** The git repositories found on this Mac, for the folder step. Scanned once; "Look again" scans again. */
+  repos: Repos;
+  /** The Start checks; null until they answer, and when they cannot be read. */
+  pre: Preflight | null;
+  /** The agent CLIs and the engine row; null until it answers. `setupError` says why it could not be read. */
+  setup: SetupList | null;
+  setupError: string;
+  /** The sign-in state of each agent the core can start. */
+  provs: { list: ProviderInfo[] | null; failed: boolean };
+  /** The safety sandbox's plan (on, off, or why it cannot be planned); null when it could not be read. */
+  sandbox: SandboxAnswer | null;
+  /** The first plan can finish a crashed apply; retain that outcome until a successful apply supersedes it. */
+  sandboxRecovered: SandboxResult | null;
+  /** The last apply from this app, kept while it was not applied (L9): a later plan alone can read On after it. */
+  sandboxLastApply: SandboxResult | null;
+  /** True once every read has answered (or failed) at least once. */
+  settled: boolean;
+}
+
+const EMPTY: Facts = { repos: { at: "loading" }, pre: null, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, sandboxRecovered: null, sandboxLastApply: null, settled: false };
+let facts: Facts = EMPTY;
+let asked = false;
+let scanned = false;
+let flight: Promise<void> | null = null;
+/** Bumped on a reset, so an answer that was in flight for the old core is dropped. */
+let epoch = 0;
+const subs = new Set<() => void>();
+const set = (patch: Partial<Facts>) => { facts = { ...facts, ...patch }; subs.forEach((fn) => fn()); };
+
+onTransportReset(() => { epoch += 1; facts = EMPTY; asked = false; scanned = false; flight = null; subs.forEach((fn) => fn()); });
+
+/** Read everything again (not the repository scan). One read at a time: callers during a read share it. Never rejects. */
+export function refreshFacts(): Promise<void> {
+  if (flight) return flight;
+  asked = true;
+  const at = epoch;
+  const live = () => at === epoch;
+  // The setup list goes first: asking for it makes the core resolve the user's PATH again, which the checks then read.
+  const run = api.setupList().then((v) => {
+    if (!live()) return;
+    const r = parseSetupList(v);
+    set(r.ok ? { setup: r.value, setupError: "" } : { setup: null, setupError: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable });
+  }, (e) => { if (live()) set({ setup: null, setupError: problemDetail(e) }); })
+    .then(() => Promise.all([
+      api.preflight().then((p) => { if (live()) set({ pre: p }); }, () => { if (live()) set({ pre: null }); }),
+      api.providerList().then((v) => {
+        if (!live()) return;
+        const r = parseProviderList(JSON.stringify(v ?? null));
+        set({ provs: r.ok ? { list: r.value.providers, failed: false } : { list: null, failed: true } });
+      }, () => { if (live()) set({ provs: { list: null, failed: true } }); }),
+      api.sandboxPlan().then((v) => {
+        if (!live()) return;
+        const r = parseSandboxPlan(v);
+        set({ sandbox: r.ok ? r.value : null, sandboxRecovered: r.ok ? r.value.recovered ?? facts.sandboxRecovered : facts.sandboxRecovered });
+      }, () => { if (live()) set({ sandbox: null }); }),
+    ]))
+    .then(() => { if (live()) set({ settled: true }); })
+    .finally(() => { if (flight === run) flight = null; });
+  flight = run;
+  return run;
+}
+
+/** Look for git repositories. The first call scans; later ones only when `again` (the person asked). */
+export function scanRepos(again = false) {
+  if (scanned && !again) return;
+  scanned = true;
+  const at = epoch;
+  if (again) set({ repos: { at: "loading" } });
+  api.projectDiscover().then(
+    (r) => { if (at === epoch) set({ repos: Array.isArray(r?.found) && r.found.length > 0 ? { at: "found", list: r.found, truncated: r.truncated === true } : { at: "none" } }); },
+    (e) => { if (at === epoch) set({ repos: { at: "failed", detail: reason(e) } }); },
+  );
+}
+
+export function noteSandboxApply(result: SandboxResult) {
+  if (result.outcome === "applied") set({ sandboxRecovered: null, sandboxLastApply: null });
+  else set({ sandboxLastApply: result });
+}
+
+const subscribe = (fn: () => void) => { subs.add(fn); return () => void subs.delete(fn); };
+const snapshot = () => facts;
+
+/** The facts, read once per session when first asked for with `on`. `on` false subscribes without asking. */
+export function useFacts(on = true): Facts {
+  const f = useSyncExternalStore(subscribe, snapshot, snapshot);
+  useEffect(() => { if (on && !asked) void refreshFacts(); }, [on, f]);
+  return f;
+}
+
+/** While `on`: read the facts again when you come back to the window, or a sign-in tab closes. Those are the moments a
+ *  step can have changed. Events, not a timer; the last answer stays on screen while the new one is read. */
+export function useRefreshOnReturn(on: boolean) {
+  useEffect(() => {
+    if (!on) return;
+    const again = () => void refreshFacts();
+    window.addEventListener("focus", again);
+    window.addEventListener(SIGN_IN_ENDED, again);
+    return () => { window.removeEventListener("focus", again); window.removeEventListener(SIGN_IN_ENDED, again); };
+  }, [on]);
+}
+/** The terminal dock's event for a sign-in tab whose CLI exited (see TerminalDock's `signInEnded`). Named here so the
+ *  shell can listen without loading the dock. */
+const SIGN_IN_ENDED = "vajra:setup-sign-in-ended";
+
+// Setup finished once on this Mac: remembered, so a later launch does not run the checks just to hide a card. The
+// Start screen still names anything that breaks afterwards.
+const DONE = "vajra.setup.done";
+export const setupWasDone = (): boolean => { try { return window.localStorage.getItem(DONE) === "1"; } catch { return false; } };
+export const rememberSetupDone = () => { try { window.localStorage.setItem(DONE, "1"); } catch { /* private mode: asked again next launch */ } };

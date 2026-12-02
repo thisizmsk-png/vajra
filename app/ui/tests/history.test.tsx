@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
 import { History } from "../src/screens/history/History";
+import { ProjectsProvider } from "../src/projects/store";
 import { Settings } from "../src/screens/settings/Settings";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
@@ -27,6 +30,18 @@ describe("History", () => {
     const table = await screen.findByRole("table");
     expect(within(table).getByText("1/4")).toBeTruthy();
     expect(within(table).getByText(/bad signature/)).toBeTruthy();
+  });
+
+  // ADR-15 D5a: a project runs many runs at once. A campaign whose name does not carry its run id (a resumed or named
+  // one) shows the run id; one named after its run does not repeat it.
+  it("names the run of a campaign whose name does not already carry it", async () => {
+    const list = { campaigns: [{ slug: "a-camp", goal: "first", status: "active" }, { slug: "deliver-20261201-0901", goal: "second", status: "active" }] };
+    const targets = { targets: { "a-camp": { session_id: "s1", cwd: "/r", run_id: "20261201-0900" }, "deliver-20261201-0901": { session_id: "s2", cwd: "/r", run_id: "20261201-0901" } } };
+    setTransport(fakeIpc({ list_campaigns: list, resume_targets: targets, active_runs: { count: 0, runs: [] } }).transport);
+    render(<ProjectsProvider><History /></ProjectsProvider>);
+    const table = await screen.findByRole("table");
+    await waitFor(() => expect(within(table).getByText(S.history.runId("20261201-0900"))).toBeTruthy());
+    expect(within(table).queryByText(S.history.runId("20261201-0901"))).toBeNull();
   });
 
   // A narrow table shortens the run name with an ellipsis, so the whole name is also the tooltip, as it is for the goal.
@@ -272,6 +287,39 @@ describe("History report and integrity (S6)", () => {
   it("shows a read error as an alert", async () => {
     await open({ read_report: new Error("x") });
     expect(await screen.findByRole("alert")).toBeTruthy();
+  });
+});
+
+describe("History in a narrow window", () => {
+  it("keeps each run's state and time under its goal, where the hidden columns would have shown them", async () => {
+    setTransport(fakeIpc({ list_campaigns: camps }).transport);
+    render(<History />);
+    const table = await screen.findByRole("table");
+    const meta = table.querySelectorAll(".v-history__meta");
+    expect(meta.length).toBe(2); // the unreadable one has neither
+    expect(meta[0].textContent).toContain(S.history.state.done);
+    expect(meta[0].closest("td")).toBe(within(table).getByRole("button", { name: "b-camp" }).closest("td"));
+  });
+
+  it("has a Sort by select that reaches the columns the narrow layout hides, and flips direction", async () => {
+    setTransport(fakeIpc({ list_campaigns: camps }).transport);
+    render(<History />);
+    const table = await screen.findByRole("table");
+    // The unreadable run has no date, so it always leads an ascending date sort; compare the two readable ones.
+    const readable = () => within(table).getAllByRole("row").slice(1).map((r) => r.textContent ?? "").filter((t) => !t.includes("Unreadable"));
+    const by = screen.getByLabelText(S.history.sortBy) as HTMLSelectElement;
+    expect(within(by).getAllByRole("option").map((o) => o.textContent)).toContain(S.history.colUpdated);
+    fireEvent.change(by, { target: { value: "updated" } });
+    expect(readable()[0]).toContain("b-camp"); // 11-02 before 11-05, ascending
+    fireEvent.click(screen.getByRole("button", { name: S.history.sortDir(false) }));
+    expect(readable()[0]).toContain("a-camp");
+    expect(table.querySelector("th[aria-sort='descending']")?.textContent).toContain(S.history.colUpdated);
+  });
+
+  it("shows the meta line and Sort by where the columns are hidden", () => {
+    const css = readFileSync(resolve(__dirname, "../src/shell.css"), "utf8");
+    expect(css).toMatch(/\.v-history__meta \{ display: flex; \}/);
+    expect(css).toMatch(/\.v-history__sort \{ display: flex; \}/);
   });
 });
 

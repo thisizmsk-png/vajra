@@ -118,6 +118,11 @@ impl App {
                 return Err(fail("harness_missing", "this project's default is not Claude Code, so a run without worker picks cannot start; ask for one with worker picks"));
             }
         }
+        // bhishma-332 L1: the Start checks for this proposal's kind, before anything is written, so a refusal leaves the
+        // proposal open; the launch checks again under its lock. A seated one runs on its seats' own harnesses and never
+        // needs the classic engine's rows (#337 review).
+        let harnesses: Vec<crate::adapter::Engine> = p.seats.iter().flat_map(|s| s.checks()).filter_map(|c| crate::providers::launch::harness_of(&c.choice.account)).collect();
+        self.start_gate(if p.seats.is_some() { super::GateKind::Seated(&harnesses) } else { super::GateKind::Classic })?;
         // Seats: overrides applied, every seat checked again, and `seats.json` written, all before the `requested` line.
         let prepared = if p.seats.is_some() { Some(self.prepare_seats(&p, &opts)?) } else { None };
         // Written before anything starts: a crash after this line leaves the proposal decided, never started twice.
@@ -194,7 +199,7 @@ impl App {
                 let v = json!({
                     "id": p.item, "kind": "run_proposal", "origin": "app", "source": FROM_DIRECTOR_GENERAL,
                     "created": created, "age_s": (now - first).max(0),
-                    "title": "Start a run?", "body": p.ask, "ask": p.ask, "base": p.base, "rounds": p.rounds,
+                    "title": proposal_title(&p.ask), "body": p.ask, "ask": p.ask, "base": p.base, "rounds": p.rounds,
                     "project_id": project_id, "orchestrator_id": p.project, "project": root, "project_name": name, "generation": p.generation,
                     "proposal_sha256": p.proposal_sha256, "actions": actions,
                 });
@@ -210,6 +215,25 @@ impl App {
             })
             .collect()
     }
+}
+
+/// The longest title a proposal card shows, in characters.
+const TITLE_MAX: usize = 80;
+
+/// A proposal's title: the first line of the ask the Director-General drafted (it is told to put a short title
+/// there), cut at `TITLE_MAX`. The ask is plain text already, and is shown whole under the title. A first line with
+/// nothing to say (blank, or just a `Plan:` heading) falls back to the fixed question.
+pub(super) fn proposal_title(ask: &str) -> String {
+    let first = ask.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let first = first.trim_start_matches('#').trim().trim_end_matches(':').trim();
+    if first.is_empty() || first.eq_ignore_ascii_case("plan") || first.eq_ignore_ascii_case("title") {
+        return "Start a run?".to_string();
+    }
+    if first.chars().count() <= TITLE_MAX {
+        return first.to_string();
+    }
+    let cut: String = first.chars().take(TITLE_MAX - 1).collect();
+    format!("{}…", cut.trim_end())
 }
 
 #[cfg(test)]

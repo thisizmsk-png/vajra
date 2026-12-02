@@ -8,10 +8,23 @@ import type { CrewNodeDto, ProofLabel, RunProof, Transport } from "./ipc";
 import { terminalFixture } from "./terminal/fixtureShell";
 import { setupReplies } from "./setupFixture";
 import { welcomeFixture } from "./welcomeFixture";
+import { filesFixture } from "./filesFixture";
 import { S } from "../strings";
 
 const RUN = "20261106-2140";
 const SLUG = `deliver-${RUN}`;
+/** P-01: the run's own terminal, stopped at a Claude Code permission prompt. */
+const RUN_STREAM = "run-s-2140";
+const runTerminal = [
+  "Executing round 1 of 3",
+  "\x1b[1m Bash command \x1b[0m",
+  "   git push origin deliver-20261106-2140",
+  "   Push the limiter branch for review",
+  " Do you want to proceed?",
+  " ❯ 1. Yes",
+  "   2. Yes, and don't ask again for git push commands",
+  "   3. No, and tell Claude what to do differently (esc)",
+].map((text, i) => ({ seq: i + 1, text }));
 
 /** The run's log so far: what the core, the lead, the verifier and two workers wrote, in order. */
 const RUN_LOG = ([
@@ -28,6 +41,9 @@ const RUN_LOG = ([
   ["lead", "question", { id: "q-t4", text: "Should the 429 body name the limit and the reset time?" }],
   ["lead", "lead_turn", { turns: 6, tokens: 48210 }],
   ["core", "receipt", { scope: "task:t1", model: "claude-opus-5-5", tokens: { fresh: 21400, cache_write: 6100, cache_read: 88300, output: 4900, side: 2 }, usd_micros: 1_840_000, weight: null }],
+  ["core", "worker_receipt", { task: "t1", ticket: "k1", tokens: { fresh: 21400, cache_write: 6100, cache_read: 88300, output: 4900 } }],
+  ["core", "worker_receipt", { task: "t7", ticket: "k4", tokens: { fresh: 9800, cache_write: null, cache_read: 31200, output: 2100 } }],
+  ["core", "run_receipt", { workers: 2, tokens: { fresh: 31200, cache_write: 6100, cache_read: 119500, output: 7000 } }],
   ["core", "anchored", { seq: 13, hash: "9a7f" }],
 ] as const).map(([source, kind, body], i) => ({
   v: 1, seq: i + 1, prev: `h${i}`, at_ms: Date.UTC(2026, 10, 6, 21, 40, 12) + i * 47_000, source, kind, body, hash: `h${i + 1}`,
@@ -92,27 +108,57 @@ const crew = n("lead", "lead", "Lead", "in_progress", [
     n("task:t5", "task", "t5 Check AC-1 to AC-5", "ready", [agent("verifier", "Verifier", "vidura", "ready", [], onGrok)]),
     n("task:t6", "task", "t6 Document the limits", "done", [agent("docs", "Docs writer", "nakula", "done", [], onRouter)]),
     // Workers the core runs itself (ADR-16 16.7): a Claude task worker it can steer, and a check it never steers.
-    n("task:t7", "task", "t7 Cache the bucket state", "in_progress", [n(`core:${RUN}.t7.r1`, "round", "round 1", "in_progress", [], { role: "Backend", provider: onClaude, diff: coreDiff, controls: coreOn })]),
+    n("task:t7", "task", "t7 Cache the bucket state", "in_progress", [n(`core:${RUN}.t7.r1`, "round", "round 1", "in_progress", [], { role: "Backend", provider: onClaude, diff: coreDiff, controls: coreOn, tokens: { fresh: 9800, cache_write: null, cache_read: 31200, output: 2100 } })]),
     n(`verification:${RUN}`, "verification", "Verification", "in_progress", [n(`core:${RUN}.verify.r1`, "worker", "Verify", "in_progress", [], { role: "Verifier", provider: onClaude, controls: coreCheck })]),
   ]),
 ]);
 
+/** `?fixture=stalled`: a run from 6 Nov whose process is gone. tasks.json still says t1 is in progress, and no worker ever
+ * picked it up: what the core answers for a run nobody is running (Lead and run read "unknown"). */
+const stalledCrew = n("lead", "lead", "Lead", "unknown", [
+  n(`run:${RUN}`, "run", `Run ${RUN}`, "unknown", [n("task:t1", "task", "Prototyper · t1", "in_progress", [], { engine_id: "abhimanyu" })]),
+]);
+
+// The core's worker-stream format (crew record.rs): the agent's own text untagged, then `[user] `, `[tool] `, `[result] `
+// and `[hook] ` lines.
 const stream = [
-  "Read src/middleware/index.ts",
-  "Read src/lib/redis.ts",
-  "Edit src/middleware/rateLimit.ts (+64 -0)",
-  "Edit src/server.ts (+3 -1)",
-  "$ npm test -- rateLimit",
-  "\u001b[32m✓\u001b[0m allows 60 requests per minute per key (41 ms)",
-  "\u001b[32m✓\u001b[0m refills one token per second (12 ms)",
-  "\u001b[31m✕\u001b[0m isolates buckets between keys (8 ms)",
-  "\u001b[2mTests: 1 failed, 2 passed, 3 total\u001b[0m",
-  "Message from Lead: key the bucket by key id, not the raw key.",
-  "Edit src/middleware/rateLimit.ts (+12 -6)",
-  "$ npm test -- rateLimit",
-  "\u001b[32mTests: 3 passed, 3 total\u001b[0m",
-  "Edit src/middleware/rateLimit.ts (+41 -2)",
-  "Write test/rateLimit.redis.test.ts",
+  "[user] Build the token bucket middleware for task graph id 20261106-2140.t2.",
+  "I'll start by reading the middleware chain and the Redis client so the bucket plugs in where the auth check ends.",
+  "[tool] Read: src/middleware/index.ts",
+  "[tool] Read: src/lib/redis.ts",
+  "The chain runs auth before routing, so the limiter goes right after auth and can key on the API key id.",
+  "[tool] Edit: src/middleware/rateLimit.ts",
+  "[tool] Edit: src/server.ts",
+  "[tool] Bash: npm test -- rateLimit",
+  "[result] \u001b[32m✓\u001b[0m allows 60 requests per minute per key (41 ms)",
+  "[result] \u001b[32m✓\u001b[0m refills one token per second (12 ms)",
+  "[result] \u001b[31m✕\u001b[0m isolates buckets between keys (8 ms)",
+  "[result] Tests: 1 failed, 2 passed, 3 total",
+  "One test fails: two keys share a bucket. The bucket name uses the raw key, which collides after trimming.",
+  "[hook] Relayed by Vajra Desktop from the Lead (an AI orchestrator), not the human:",
+  "[hook] <vajra-steer nonce=\"[redacted]\" source=\"lead-via-desktop\" kind=\"message\" id=\"a_lead01\">",
+  "[hook] Key the bucket by the key id, not the raw key.",
+  "[hook] </vajra-steer>",
+  "[tool] Edit: src/middleware/rateLimit.ts",
+  "[tool] Bash: npm test -- rateLimit",
+  "[result] Tests: 3 passed, 3 total",
+  "All three pass. Next I'm adding a Redis-backed store so buckets survive a restart.",
+  "[hook] Relayed by Vajra Desktop from the human operator:",
+  "[hook] <vajra-steer nonce=\"[redacted]\" source=\"human\" kind=\"message\" id=\"a_you01\">",
+  "[hook] Keep the in-memory store as the fallback when Redis is down.",
+  "[hook] </vajra-steer>",
+  "Will do: the Redis store wraps the in-memory one and falls back to it on a connection error.",
+  "[tool] Edit: src/middleware/rateLimit.ts",
+  "[tool] Write: test/rateLimit.redis.test.ts",
+].map((text, i) => ({ seq: i + 1, text }));
+
+/** The run's own Run lead transcript (`rl-<session>`), the same line format as a worker's. */
+const LEAD_STREAM = "rl-0f8fad5b-d9cb-469f-a165-70867728950e";
+const leadStream = [
+  `[user] /vajra-deliver {"ask": "Add per-key rate limiting", "run_id": "${RUN}"}`,
+  "I'll plan this as seven tasks: a limiter design, the middleware, the keys page, the 429 body, a Redis store, docs and the checks.",
+  "[tool] Workflow: vajra-deliver",
+  "The plan is approved. Dispatching t1 to the Architect first; t2 and t3 start once the design lands.",
 ].map((text, i) => ({ seq: i + 1, text }));
 
 const diff = `diff --git a/src/server.ts b/src/server.ts
@@ -203,6 +249,8 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
     "deliver-20261106-0915": { session_id: "s-0915", run_id: "20261106-0915", cwd: "~/code/harbor-web" },
   } }),
   stream_window: (args?: Record<string, unknown>) => {
+    if (args?.stream === LEAD_STREAM) return { lines: leadStream, head_seq: leadStream.length, first_seq: 1, at_start: true, at_end: true, gap: false };
+    if (args?.stream === RUN_STREAM) return { lines: runTerminal, head_seq: runTerminal.length, first_seq: 1, at_start: true, at_end: true, gap: false };
     if (typeof args?.stream === "string" && args.stream.startsWith("orchestrator-")) {
       const dg = [
         "you\tWhere are we on rate limiting?",
@@ -210,6 +258,8 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
         "lead\tBackend is building the token bucket middleware (t2); Frontend is showing limits on the API keys page (t3).",
         "tool\tget_run_overview deliver-20261106-2140",
         "tool\tRead docs/rate-limits.md",
+        "lead\tBackend's bucket test fails because two keys share a bucket. I have told it to key by the key id.",
+        "tool\tmcp__vajra-desktop__message_worker {\"worker\":\"agent:backend\",\"text\":\"Key the bucket by the key id, not the raw key.\"}",
         "lead\tOne thing needs you: Backend worker 1 asked whether the 429 body should name the limit and the reset time.",
         "you\tYes, name both. What should we do after this run?",
         "lead\tThe admin audit log failed on 2 November with 2 of 7 criteria. I would retry it with a narrower ask, on main, with 2 fix rounds. I have proposed that run below; nothing starts until you start it.",
@@ -244,7 +294,9 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
         { slot: "w4", role: "tests", task: "Fixtures for the limits", account: "codex", model: null, effort: "medium", source: "dg", why: "Generated test data" },
       ] },
     { id: "p-deploy", kind: "plan", campaign: SLUG, origin: "app", created: "2026-11-06T22:03:00Z", age_s: 120, title: "Deploy the limiter to staging", body: "", actions: ["approve", "reject"], plan_sha256: "9f2c4e7a1b8d03c5e6f7a89b0c1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5", action: "deploy", plan: { target: "staging", commands: ["make deploy ENV=staging"], rollback: ["make rollback ENV=staging"], health_checks: ["curl -f https://staging.example/health"], risk: "low" }, invalid: null },
-    { id: "q-t4", kind: "question", campaign: SLUG, origin: "app", created: "2026-11-06T22:01:00Z", age_s: 240, title: "Should the 429 body name the limit and the reset time?", body: "", actions: ["answer"] },
+    { id: `task:${SLUG}.t4`, kind: "task", status: "question", campaign: SLUG, origin: "app", created: "2026-11-06T22:01:00Z", age_s: 240, title: "Should the 429 body name the limit and the reset time?", body: "Backend worker 1 asks before writing the handler.", actions: ["answer"] },
+    { id: `prompt:${RUN}`, kind: "prompt", campaign: SLUG, origin: "app", created: "2026-11-06T22:04:00Z", age_s: 60, title: "A run is waiting on a permission prompt", body: "", run_id: RUN, stream: RUN_STREAM, prompt: "permission", actions: ["take_over"] },
+    { id: "stop:a_fixture_held", kind: "stop_request", campaign: SLUG, origin: "app", created: "2026-11-06T22:04:30Z", age_s: 30, title: "The Director-General asks to stop a worker", body: "Frontend has rewritten the same component three times without passing AC-3.", run_id: RUN, action_id: "a_fixture_held", worker: "frontend", worker_name: "Frontend", task: `${RUN}.t3`, actions: ["confirm_stop", "cancel_stop"] },
   ] }),
   run_overview: () => ({
     slug: SLUG, run_id: RUN, stale: false,
@@ -266,8 +318,17 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
     { task: `${RUN}.t2`, title: "Token bucket middleware", owner: "Backend", criterion: "AC-1", status: "not_run", head: null, path: null, commands: null, report: null },
     { task: `${RUN}.t3`, title: "Show limits on the API keys page", owner: "Frontend", criterion: "AC-3", status: "not_run", head: null, path: null, commands: null, report: null },
   ] }),
-  active_runs: () => ({ count: 1, runs: [{ run_id: RUN, campaign: SLUG }] }),
-  crew: () => crew,
+  active_runs: () => ({ count: 1, runs: [{ run_id: RUN, campaign: SLUG, stream: RUN_STREAM, session_id: "s-2140" }] }),
+  // P-01: the run's own terminal is read only; Take over and the keys it then sends answer in the fixture.
+  take_over: (args?: Record<string, unknown>) => ({ stream: args?.stream, take_over: args?.on }),
+  run_input: (args?: Record<string, unknown>) => ({ stream: args?.stream, bytes: String(args?.data ?? "").length }),
+  stop_run: () => ({ run_id: RUN, stopped: true }),
+  act_stop_worker: () => ({ receipt: { action_id: "a_fixture5", state: "done" } }),
+  resume_worker: () => ({ action_id: "a_fixture6", state: "done" }),
+  confirm_stop: () => ({ action_id: "a_fixture7", state: "queued" }),
+  cancel_stop: () => ({ action_id: "a_fixture7", state: "refused" }),
+  act_answer_question: () => ({ receipt: { action_id: "a_fixture8", state: "done" } }),
+  crew: () => ({ ...crew, lead_stream: LEAD_STREAM }),
   // Closing finished workers: the Architect has work only its worktree holds; the Docs writer was closed on its own.
   closeout_status: () => ({ workers: [
     { worker: "architect", state: "unsaved_work", changed_files: 3, unpushed_commits: 2, no_upstream: false },
@@ -279,6 +340,13 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
   act_worker_clean_up: () => ({ receipt: { action_id: "a_fixture4", state: "done" }, result: { removed: ["t1-r1"], disk: { copies: 2, bytes: 268_000_000 } } }),
   act_close_finished: () => ({ receipt: { action_id: "a_fixture3", state: "done" }, result: { closed: [], skipped: [{ worker: "architect", label: "t1", reason: "unsaved_work", changed_files: 3, unpushed_commits: 2, no_upstream: false, busy_terminals: 0 }, { worker: "verifier", label: "t5", reason: "terminal_busy", changed_files: 0, unpushed_commits: 0, no_upstream: false, busy_terminals: 2 }] } }),
   worktree_info: (a) => ({ worker: String(a?.worker), worktree: `.claude/worktrees/${String(a?.worker)}`, branch: `vajra/${RUN}/t2`, base: "4e1c9a2" }),
+  // A paused feed counts what is new past the last row it shows.
+  tail: (args?: Record<string, unknown>) => {
+    const s = args?.stream === LEAD_STREAM ? leadStream : args?.stream === RUN_STREAM ? runTerminal : stream;
+    return { lines: s.filter((l) => l.seq > Number(args?.afterSeq ?? 0)), gap: false, head_seq: s.length, spill_start: null, spill_end: null };
+  },
+  control_message: () => ({ action_id: `a_fix${Date.now().toString(16)}`, state: "queued" }),
+  control_redirect: () => ({ action_id: `a_fix${Date.now().toString(16)}`, state: "queued" }),
   task: () => ({ task: { title: "Token bucket middleware", owner_agent: "bhima", deps: ["t1"], files: ["src/middleware/rateLimit.ts", "src/server.ts"], acceptance: ["AC-1", "AC-3"], attempts: 1 } }),
   start_run: () => ({ stream: "s-new", session_id: "u-new", run_id: RUN, campaign: SLUG }),
   read_report: (a) => ({ slug: String(a?.slug), integrity: "ok", text: REPORT }),
@@ -312,13 +380,30 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
   diff: () => ({ code: 0, diff, truncated: false, timed_out: false, untracked: ["test/rateLimit.redis.test.ts"] }),
 };
 
-/** `mode`: "" is a busy day; "empty" is a first run (no campaigns, no run); "blocked" is a first run whose checks stop a start; "down" is a core that does not answer. */
+/** `mode`: "" is a busy day; "empty" is a first run (no campaigns, no run); "blocked" is a first run whose checks stop a start; "down" is a core that does not answer; "parallel" is three live runs in one project (ADR-15 D5a). */
 export function installFixture(mode = "") {
   const empty: typeof replies = { list_campaigns: () => ({ campaigns: [] }), resume_targets: () => ({ targets: {} }), active_runs: () => ({ count: 0, runs: [] }), inbox: () => ({ count: 0, items: [] }) };
   const blocked: typeof replies = { ...empty, preflight: () => ({ rows: [
     { name: "Git", ok: true, detail: "2.46.0", fix: "" },
     { name: "Vajra engine", ok: false, detail: "not installed", fix: "bash scripts/install.sh" },
   ], start_enabled: false }) };
+  const stalled: typeof replies = { crew: () => stalledCrew, active_runs: () => ({ count: 0, runs: [] }) };
+  // ADR-15 D5a: three runs live at once in harbor-api, for screenshots of the Runs list and the run pickers.
+  const PAR = ["20261201-0901", "20261201-0902"];
+  const parallel: typeof replies = {
+    list_campaigns: () => ({ campaigns: [
+      { slug: `deliver-${PAR[0]}`, goal: "Cache the pricing lookups", status: "active", passing: 1, total: 4, updated: "2026-12-01 09:20", integrity: "unknown" },
+      { slug: `deliver-${PAR[1]}`, goal: "Add retries to the webhook sender", status: "active", passing: 0, total: 3, updated: "2026-12-01 09:22", integrity: "unknown" },
+      ...(replies.list_campaigns() as { campaigns: unknown[] }).campaigns,
+    ] }),
+    resume_targets: () => ({ targets: {
+      ...(replies.resume_targets() as { targets: Record<string, unknown> }).targets,
+      [`deliver-${PAR[0]}`]: { session_id: "s-0901", run_id: PAR[0], cwd: "~/code/harbor-api" },
+      [`deliver-${PAR[1]}`]: { session_id: "s-0902", run_id: PAR[1], cwd: "~/code/harbor-api" },
+    } }),
+    // Each live run carries its pinned project, as the core sends it: harbor-api's folder-derived id in this fixture.
+    active_runs: () => ({ count: 3, runs: [RUN, ...PAR].map((id) => ({ run_id: id, campaign: id === RUN ? SLUG : `deliver-${id}`, project: "p_6fd1feaf" })) }),
+  };
   const welcome = mode.startsWith("welcome-") ? welcomeFixture(mode.slice("welcome-".length)) : null;
   let revision = 0;
   let global = mode === "pings" ? { ...DEFAULT_PREFERENCES, ping: { ...DEFAULT_PING, batch_minutes: 0, questions: false } } : { ...DEFAULT_PREFERENCES };
@@ -330,7 +415,7 @@ export function installFixture(mode = "") {
   const setKey = (id: string, saved: boolean) => { accounts = { ...accounts, accounts: accounts.accounts.map((a) => a.id === id ? { ...a, state: saved ? "key_saved" : "key_missing", credential: { ...a.credential, saved } } : a) }; };
   const preferenceView = (id: string | null) => {
     const overrides = id ? projects.get(id) ?? {} : {};
-    return { schema: "vajra.preferences/1", rev: revision, project_id: id, global, overrides, caps: { active_runs: 1, workers_per_run: 16, editable: false },
+    return { schema: "vajra.preferences/1", rev: revision, project_id: id, global, overrides, caps: { active_runs: 6, workers_per_run: 16, editable: false },
       effective: { ...global, ...overrides }, sources: Object.fromEntries(Object.keys(global).map(k => [k, k in overrides ? "project" : "global"])) };
   };
   const t: Transport = {
@@ -341,6 +426,11 @@ export function installFixture(mode = "") {
       if (welcome) {
         const w = welcome(cmd, args);
         if (w !== undefined) return w;
+      }
+      // `?fixture=files`: harbor-api is a registered project with a folder for the Files panel (see filesFixture.ts).
+      if (mode === "files") {
+        const f = filesFixture(cmd, args);
+        if (f !== undefined) return f;
       }
       if (cmd === "preferences_read") return preferenceView(args?.projectId as string | null);
       if (cmd === "act_preferences_update") {
@@ -364,9 +454,10 @@ export function installFixture(mode = "") {
       if (cmd === "provider_key_save" || cmd === "provider_key_replace") { setKey(String(args?.accountId), true); return null; }
       if (cmd === "provider_key_remove") { setKey(String(args?.accountId), false); return null; }
       if (cmd === "provider_base_url_save") { accounts = { ...accounts, accounts: accounts.accounts.map((a) => a.id === args?.accountId ? { ...a, base_url: String(args?.baseUrl) } : a) }; return null; }
+      if (cmd === "folder_is_git") return { git: true };
       if (cmd === "provider_agents") return agents;
       if (cmd === "provider_agents_save") { agents = { schema: AGENTS.schema, ...(args?.agents as object) }; return agents; }
-      const r = (mode === "empty" || welcome ? empty[cmd] : mode === "blocked" ? blocked[cmd] : undefined) ?? replies[cmd] ?? setupReplies[cmd];
+      const r = (mode === "empty" || welcome ? empty[cmd] : mode === "blocked" ? blocked[cmd] : mode === "stalled" ? stalled[cmd] : mode === "parallel" ? parallel[cmd] : undefined) ?? replies[cmd] ?? setupReplies[cmd];
       if (!r) throw { error: "not_in_fixture", detail: cmd };
       return r(args);
     },

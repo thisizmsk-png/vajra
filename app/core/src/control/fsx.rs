@@ -192,6 +192,35 @@ pub fn read_nofollow_capped(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
 /// O_EXCL | O_NOFOLLOW, then rename. Readers (the hook) see all or nothing.
 /// The temp name starts with a dot so the hook's `*.json` glob skips it.
 pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    write_atomic_held(dir, name, bytes).map(|(path, _)| path)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Model a competing settings save after staging and fsync. Other atomic writes, such as its journal, do not
+    /// consume this hook.
+    pub static BEFORE_ATOMIC_PUBLISH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The same atomic write, retaining the original descriptor as ownership evidence for a later conditional rollback.
+/// Its identity is established before rename and remains held even if another process replaces the target.
+pub fn write_atomic_held(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(PathBuf, File)> {
+    write_atomic_publish(dir, name, bytes, false, || Ok(()))
+}
+
+/// Check the consented target after staging and syncing, immediately before replacing it.
+/// A rejected check leaves the target intact and removes the staged file.
+pub fn write_atomic_checked_held(dir: &Path, name: &str, bytes: &[u8], check: impl FnOnce() -> io::Result<()>) -> io::Result<(PathBuf, File)> {
+    write_atomic_publish(dir, name, bytes, false, check)
+}
+
+/// Publish a new file without replacing any entry that appears during staging. The staged file and target are in
+/// the same directory: a hard link publishes atomically with no replacement, then the temporary name is removed.
+pub fn write_atomic_new_held(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(PathBuf, File)> {
+    write_atomic_publish(dir, name, bytes, true, || Ok(()))
+}
+
+fn write_atomic_publish(dir: &Path, name: &str, bytes: &[u8], exclusive: bool, check: impl FnOnce() -> io::Result<()>) -> io::Result<(PathBuf, File)> {
     let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let _ = fs::remove_file(&tmp);
     let res = (|| {
@@ -199,8 +228,18 @@ pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf>
         f.write_all(bytes)?;
         f.sync_all()?;
         let dst = dir.join(name);
-        fs::rename(&tmp, &dst)?;
-        Ok(dst)
+        #[cfg(test)]
+        if name == "settings.json" && let Some(hook) = BEFORE_ATOMIC_PUBLISH.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+        if exclusive {
+            fs::hard_link(&tmp, &dst)?;
+            fs::remove_file(&tmp)?;
+        } else {
+            check()?;
+            fs::rename(&tmp, &dst)?;
+        }
+        Ok((dst, f))
     })();
     if res.is_err() {
         let _ = fs::remove_file(&tmp);

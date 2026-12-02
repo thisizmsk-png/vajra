@@ -211,7 +211,7 @@ starts off and OS permission remains separate.
 | Launch preferences are saved for supported new opens. Running sessions keep their launch settings. | General hint | no action on save |
 | Default agent / Claude Code / Codex CLI (availability check required) | provisional provider selector | integration targets; replaced by provider track |
 | Model: MODEL. Additional agent and model selection requires a supported adapter. / Native CLI default | Models | honest unavailable controls |
-| Concurrent workers / Fix rounds / Read-only guard caps: N active run, M workers per run. Preferences cannot raise these limits. | Models and capacity | counts from read-only caps |
+| Concurrent workers / Fix rounds / Read-only guard caps: N runs at once across the app by default (one project can use all of them), M workers per run. Preferences cannot raise these limits. | Models and capacity | counts from read-only caps; was "N active run" (ADR-15 D5a) |
 | Defaults apply to new tasks. System limits and native permissions still apply. | capacity hint | active runs retain settings |
 | OS notifications / Include item text | Notifications | independent delivery/text preferences |
 | Item text is off by default. Delivery also requires OS permission. Without text opt-in, notifications contain only project name and item kind. Native permission and redaction still apply. | Notifications hint | no implied OS grant |
@@ -416,3 +416,108 @@ One-click engine install (D7, ADR-17 item 10 step 2). The engine row gets the sa
 | "Your edited copy was kept in ~/.claude/.vajra-install/NAME." | result, when the old copy had been changed | C5 |
 | Install-it-yourself reasons: not reviewed yet, no engine bundled, engine not pinned, bundled engine missing / doesn't match / can't be read (reinstall Vajra Desktop), in use by a run or session, missing /bin/bash, /usr/bin/jq or /usr/bin/openssl, your own copy (for example a git checkout), ~/.claude/vajra not as the engine left it, a workflow that is a link, not enough disk space, ~/.claude not writable, another engine install running | sheet, when the core answers manual | each says what to do next |
 | The Vajra engine scripts aren't installed. Set them up in Settings > Providers > Set up. / The installed Vajra engine is a version this app wasn't tested with. Update it in Settings > Providers > Set up. / The last engine install couldn't be undone cleanly. Repair it in Settings > Providers > Set up. / The engine is being installed. Start again when Set up finishes. | start-run card, when check 6 refuses | replaces the shell command (E8) |
+
+Engine Terminal line (red team G2 M1). A downloaded app has no engine in the skills folder yet, so the old line failed on a clean Mac.
+
+| String | Where | Note |
+|---|---|---|
+| The Terminal line itself | Welcome Engine step, Settings > Providers > Set up engine row, and the fix on the Engine self-check, Safety hooks and Run workflow checks | Built by the core. With a pinned bundle and nothing at the skills folder yet, it checks the bundled engine's sha256 against this build, makes the skills folder with a plain mkdir (so anything that appeared there since stops it), unpacks the engine there and runs its installer. Every tool is named by its system path. Otherwise it is the catalog's own command. |
+| There is already a vajra folder in Claude Code's skills folder (~/.claude/skills/vajra), but it has no install script. It may be left from an earlier try. Move it to the Trash, and this step shows the line that installs the copy that came with this app. | Welcome Engine step, above the steps, when the core sends `leftover_folder` | bhishma on #283: the line never unpacks over a folder that is there |
+| There is already a vajra folder in Claude Code's skills folder (~/.claude/skills/vajra), but it has no install script. Move it to the Trash, and this row shows the line that installs the copy that came with this app. | Settings > Providers > Set up engine row, same case | |
+| (removed) "then /vajra doctor" | Run workflow check fix | That is a Claude Code command, not a shell line. The fix is now the install line only. |
+| If you don't have the engine yet, the line first checks the copy that came with this app and puts it in Claude Code's skills folder. Then it runs the engine's install script, which makes a folder for Vajra's records, with a key file inside it, and adds Vajra's safety hooks to Claude Code's settings. It does not install any agent. | Welcome Engine step, under the line | the first sentence is new |
+
+vajra-119 UI pass (PR B).
+
+| String | Where | Note |
+|---|---|---|
+| No run open | Review, when no run is chosen | title of the centred empty state; the line under it is unchanged |
+| (changed) the Run title | Review, an open run | shows the run's goal; "Run" stays as the meta label, and is the title while the goal is unknown |
+
+vajra-119 UI pass (core down, one message).
+
+| String | Where | Note |
+|---|---|---|
+| Vajra's core isn't answering. | Home, when the core does not answer | replaces "Could not run the checks." in that case only; the detail line is unchanged |
+| Runs show here once the core answers. | Home, Runs panel, same case | replaces a second error box |
+| (removed in that case) Could not read your projects. | title bar, only while Home is showing | Home already says it; other screens keep it |
+
+vajra-119 UI pass (one status style).
+
+| String | Where | Note |
+|---|---|---|
+| (changed) Working to In progress, Waiting to Pending | Run, task list status | the task list now uses the status vocabulary, as the project column does |
+
+vajra-122 live worker view (owner, 17 Nov: "who will understand what's going on").
+
+| String | Where | Note |
+|---|---|---|
+| (changed) No live updates | Workers tree, a node nothing reports on | was "Unknown (no signal)"; the status's tooltip says why (no process runs this run / this worker never reported / nothing under this has reported) |
+| Stalled | Workers tree and pane header, anything still marked working in a stalled run | replaces a blue In progress; uses the Blocked dot |
+| Stalled: no activity since {time} ({how long ago}) | stall notice above the pane | "Stalled: no activity, and no time is recorded for the last one" when no time is known |
+| No process is running this run, so the tasks still marked in progress are not moving. / The run is still running, but nothing has been written for over 30 minutes. | stall notice, second line | which of the two depends on whether a process runs the run; the second only when no working worker's stream has grown for 30 minutes |
+| Review run | stall notice action | opens the run's Review view; no stop is offered here (silence is a guess; Home keeps Stop run) |
+| What is happening; Now; Worker; Latest worker; Last activity; Workers; Active now; None recorded | run and Lead summary | replaces the bare Status and Kind box |
+| {worker} is working on {task}. / All {n} workers have finished. / No worker is working right now. / No worker has started yet. | run and Lead summary, first line | |
+| {worker}, live | run and Lead summary, heading over the active worker's activity | |
+| Waiting to start: no worker has picked this up yet. / No worker picked this up before the run stopped. | a task with no worker | the second when the run has stalled |
+| Live; (changed) Raw output | worker tabs | Live is new and open first; Raw output was "Stream" (the same terminal view) |
+| Worker activity, newest last | Live tab's log | screen readers only |
+| Paused while you read. / {n} new lines below. / Follow live | Live tab, after scrolling up | |
+| Nothing yet. Messages and steps appear here as the worker writes them. / Could not read the worker's activity. / Some earlier activity is no longer available. | Live tab states | |
+| Task given / Message / {n} more lines in Raw output | Live tab entries | the prompt the worker got, a message to it, and a long tool result cut at 6 lines |
+| New activity: {step or first line} | Live tab, polite status | screen readers only, at most once every 10 seconds |
+
+vajra-119 UI pass (gap 10 polish).
+
+| String | Where | Note |
+|---|---|---|
+| Go to | Command palette, section label | places: projects and views |
+| Actions | Command palette, section label | everything else; a search shows one ranked list without labels |
+| The search stopped before it finished. | Welcome, repository search failed, when the core answered with no words | replaces "The app's core didn't answer." only in that case; a core that never answered still gets the no-answer words |
+| (no longer shown) a bare error code such as project_discover | Welcome, same box | a known code is said in words (core too old, or no answer); an unknown one shows the line above |
+
+vajra-156 J7 Memory inbox (US-7.1).
+
+| String | Where | Note |
+|---|---|---|
+| Memory | view tab, after History | new view |
+| What runs propose to learn, in this project and others. Nothing here shapes a run until you approve it. | Memory, under the bar | the inbox lists every project's pending records (PR 320 review) |
+| Another project / Another project: {name} / From another project. Approving it here still applies it to that project, not this one. | detail, Projects row and a note; list row in Other projects | a record in another project's store is never called "This project"; named only when it is a registered project (PR 320 review) |
+| Show proposals for (hidden legend); This project and global; Other projects ({n}) | Memory, view switch under the intro, and the list panel title | only shown when another project has proposals; this project with global is the default (PR 320 review) |
+| Nothing proposed for this project / Proposals from other projects are under Other projects. | Memory, empty for this project while others have proposals | |
+| Newest {n} of {total} | list panel count | per view; the bare total when all are shown. "Proposals" as the panel title is gone, the view name replaces it |
+| Before you answer y, check that the text the terminal prints is this proposal. | sheet, under the run-it line | bhishma L1 on #320 |
+| Another proposal has the same id, so a command from here could reach the wrong one. Approve or reject it from that project's own Memory view. | detail note, another project's record whose id is also pending elsewhere | ids are unique only per store (PR 320 review); no Approve or Reject is offered then |
+| Open a project to see its memory / Memory belongs to a project's folder. Pick a project in the sidebar. | Memory, no project | |
+| Nothing proposed / Lessons from fix rounds, decisions and route suggestions appear here for you to approve. | Memory, empty | |
+| Could not read the proposals. / The knowledge ledger could not be read, so its proposals are missing. / Atman's proposals could not be read, so routes are missing. | Memory, failures | |
+| Rule, Lesson, Decision, Delivery, Pitfall, Route, Skill note, Agent note | type badge | a ledger "fact" is called a rule (ADR-12) |
+| Knowledge ledger / Atman | detail bar, where the proposal is from | |
+| Written by an agent. Shown as plain text; nothing in it runs. | detail, first line | |
+| What it says; Paths; Every path in the project; Evidence; Scope; Projects; This project; Every project (global); When it applies; When relevant; Always | detail | |
+| requested by the agent | badge beside always, global or a broad path | AC-7.1.3 |
+| Where it came from; Fix round {n} fixed {id}, {criterion}; Session {id}; No run is recorded for it.; Open the run's evidence | detail, trigger | AC-7.4.1 |
+| Approve; Reject; Forget | detail actions | Forget only for this folder's own store |
+| Approve in your terminal / Reject in your terminal / Forget in your terminal | sheet title | AC-7.1.7 |
+| Run this in your own terminal. Vajra asks you there to confirm; the app writes no approval and runs nothing. | sheet | |
+| When relevant (narrowest); Always (requested by the agent) | sheet, applies choice | the narrowest is selected |
+| Yes, apply it in every project / Yes, apply it to {paths} / The agent asked for every project. / The agent asked for a broad path. / Choose above to see the command. / To keep it narrower, reject it instead. | sheet, widening | no command until the box is ticked |
+| Forget deletes the text and keeps a tombstone in the ledger. | sheet, Forget | |
+| Command for your terminal; Copy command; Copied. Paste it in your terminal.; Could not copy. Select the command and copy it.; I ran it, refresh; Close | sheet | |
+
+vajra-156 J7 Rules (US-7.2).
+
+| String | Where | Note |
+|---|---|---|
+| Inbox; Rules | Memory view tabs | the inbox moves into the first tab |
+| Approved records that runs use. Retire or supersede one to stop it applying; it stays in the ledger's history. | Rules, intro | |
+| No rules yet / Records you approve in the inbox, and verified ones from deliveries, appear here. / Could not read the rules. | Rules states | |
+| This project's ledger could not be read. / The global ledger could not be read. / This project's ledger is too large to list here. / The global ledger is too large to list here. | Rules problem lines | |
+| Newest {n} of {total}; Show {n} more | Rules count and paging | 50 rows a page |
+| This project; Global, every project; Paths {paths}; Any path | group headings | AC-7.2.1 |
+| You; Verified; Approved proposal; Approved {when}; edited by you | rule row meta | tier and approval |
+| Stale; Its paths match nothing in the repository. | rule row | AC-7.2.3 |
+| Not checked; Could not check whether its paths still match. Refresh to try again. | rule row, when its stale check failed | bhishma L3 on #322: never shown as fresh |
+| Retire; Supersede; Retire in your terminal; Supersede in your terminal | rule actions and sheet titles | AC-7.2.2 |
+| Newer record that replaces it; Pick the newer record to see the command.; No other active record in the same ledger can replace it.; Nothing is deleted: the old record stays in the ledger's history. | Supersede and Retire sheet | |

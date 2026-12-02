@@ -1,8 +1,9 @@
 /* First-run welcome (option A) and its reusable check row. Tokens only; spacing on the 4 px scale. */
 .v-wel__col { width: 680px; max-width: 100%; margin: 0 auto; padding: 32px 0 24px; }
 @media (max-width: 1099px) { .v-wel__col { width: auto; padding: 20px var(--space-xl) var(--space-lg); } }
-.v-wel__lede { margin: var(--space-xs) 0 0; }
-.v-wel__list { margin-top: 20px; background: var(--c-surface); border: 1px solid var(--c-border); border-radius: var(--radius-md); overflow: hidden; }
+.v-wel__top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-md); }
+.v-wel__count { flex: none; font-size: var(--text-sm); color: var(--c-text-muted); font-variant-numeric: tabular-nums; }
+.v-wel__list { margin-top: var(--space-lg); background: var(--c-surface); border: 1px solid var(--c-border); border-radius: var(--radius-md); overflow: hidden; }
 
 /* The row */
 .v-chk-list { list-style: none; margin: 0; padding: 0; }
@@ -37,7 +38,9 @@
 .v-wel__also input { accent-color: var(--c-action); }
 .v-wel__also input:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 2px; }
 .v-wel__paste { display: flex; align-items: flex-end; gap: var(--space-sm); }
-.v-wel__orpaste { align-self: center; font-size: 12px; color: var(--c-text-muted); white-space: nowrap; }
+/* Sits on the input's line, not the middle of label-plus-input: the bottom-aligned row, one input height tall. */
+.v-wel__orpaste { font-size: var(--text-sm); line-height: var(--row-h); color: var(--c-text-muted); white-space: nowrap; }
+.v-wel__paste > .v-button { margin-bottom: calc((var(--row-h) - var(--ctl-sm)) / 2); }
 .v-wel__path { flex: 1; min-width: 0; }
 .v-wel__notice { border-left: 2px solid var(--c-warning); background: var(--c-warn-tint); border-radius: 0 var(--radius-md) var(--radius-md) 0; padding: var(--space-sm) var(--space-md); display: flex; flex-direction: column; gap: var(--space-xs); }
 .v-wel__sep { height: 1px; margin: 0; border: 0; background: var(--c-border); }
@@ -51,14 +54,22 @@
 .v-wel__more { padding: var(--space-xs) 0 var(--space-md) 24px; }
 .v-wel__steps { margin: 0; padding-left: 18px; font-size: 12px; line-height: 17px; color: var(--c-text-secondary); }
 .v-wel__codewrap { display: flex; align-items: flex-start; gap: var(--space-sm); }
-.v-wel__code { flex: 1; min-width: 0; margin: 0; padding: var(--space-sm) 10px; background: var(--c-background); border: 1px solid var(--c-border); border-radius: var(--radius-md); font: 400 12px/18px var(--font-mono); color: var(--c-text); white-space: pre; overflow-x: auto; user-select: text; }
+.v-wel__code { flex: 1; min-width: 0; margin: 0; padding: var(--space-sm) 10px; background: var(--c-background); border: 1px solid var(--c-border); border-radius: var(--radius-md); font: 400 12px/18px var(--font-mono); color: var(--c-text); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .v-wel__code:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 2px; }
 
 /* A live region stays in the page so its message is announced; while empty it takes no room (it cancels the body's gap). */
 .v-wel__live:empty { height: 0; margin-top: calc(-1 * var(--space-md)); }
 
-/* The ask */
-.v-wel__ask { margin-top: var(--space-xl); display: flex; flex-direction: column; gap: var(--space-sm); }
-.v-wel__askh { margin: 0; display: flex; align-items: center; gap: var(--space-sm); font: 600 15px/20px var(--font-ui); }
+/* Details: what an engineer may want to see and nobody has to read (versions, locations, the exact command). */
+.v-wel__details > summary { display: inline-flex; align-items: center; min-height: 24px; padding: 0 var(--space-xs); margin-left: calc(-1 * var(--space-xs)); border-radius: var(--radius-sm); color: var(--c-text-secondary); font: 500 12px/17px var(--font-ui); cursor: default; list-style: none; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--c-border-strong); }
+.v-wel__details > summary::-webkit-details-marker { display: none; }
+.v-wel__details > summary:hover { color: var(--c-text); }
+.v-wel__details > summary:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 2px; }
+.v-wel__detailsbody { display: flex; flex-direction: column; gap: var(--space-sm); padding-top: var(--space-sm); }
+.v-setup__guided { display: flex; flex-direction: column; gap: var(--space-sm); }
+
+/* All five ready: one line and the way on. */
+.v-wel__done { margin-top: var(--space-lg); display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); flex-wrap: wrap; }
+.v-wel__done p { margin: 0; }
+.v-wel__hint-vis { display: inline-flex; align-items: center; gap: var(--space-xs); }
 .v-wel__hint { display: inline-flex; align-items: center; gap: var(--space-xs); color: var(--c-text-muted); }
-@media (max-width: 1099px) { .v-wel__ask { margin-top: var(--space-lg); } }

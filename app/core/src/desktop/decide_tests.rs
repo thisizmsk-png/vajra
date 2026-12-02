@@ -358,6 +358,85 @@ fn approve_refused_during_take_over() {
     app.sup.kill(&format!("run-{SID}")).unwrap();
 }
 
+/// bhishma steer verdict M2: a Run lead that was sent a Director-General message carries the hook's core-worker marker.
+/// A live approval would start its Execute workflow with the same nonce, and the hook would block that start as a nonce
+/// echo. So it is refused before anything is recorded or typed, and the plan stays to approve after a resume (which
+/// clears the marker, M1). Without the marker, the live approval goes through as before.
+#[test]
+fn a_live_approval_is_refused_for_a_run_lead_the_director_general_messaged() {
+    let t = Tmp::new();
+    let app = t.app();
+    let sha = ready(&t, &app);
+    let typed = t.live(&app);
+    lock(&app.control).start_session(SID, RUN).unwrap();
+    let marker = t.0.join("data/control").join(SID).join("core-worker");
+    fs::write(&marker, format!("{SID}\n")).unwrap();
+    let r = app.approve_plan(PLAN, &sha).unwrap_err();
+    assert_eq!(code_of(&r), "run_lead_steered", "{r}");
+    assert!(t.ledger().is_empty() && fs::read_to_string(&typed).unwrap_or_default().is_empty(), "nothing recorded, nothing typed");
+    assert!(item_ids(&app).iter().any(|i| i == PLAN), "the plan is still the owner's to approve");
+    // A resume clears the marker inside the rotation; then the same approval is not refused for this reason.
+    lock(&app.control).resume_session(SID).unwrap();
+    assert!(!marker.exists());
+    assert!(app.approve_plan(PLAN, &sha).is_ok());
+    app.sup.kill(&format!("run-{SID}")).unwrap();
+}
+
+/// bhishma on #337, L1: approving a plan whose run has ended resumes it, which launches a harness, so a failing Start
+/// check refuses it like a start. The plan is marked failed with the check's code and nothing spawns.
+#[test]
+fn an_approval_resume_is_refused_while_a_start_check_fails() {
+    let t = Tmp::new();
+    let app = t.app();
+    let sha = ready(&t, &app);
+    let mut rows = crate::desktop::passing_check_rows();
+    rows.iter_mut().find(|r| r.name == "vajra doctor").unwrap().ok = false;
+    *lock(&app.test_check_rows) = Some(rows);
+    let e = app.approve_plan(PLAN, &sha).unwrap_err();
+    assert_eq!((code_of(&e), e["check"].as_str()), ("start_checks_failed".to_string(), Some("vajra doctor")), "{e}");
+    assert!(!app.sup.is_running(&format!("run-{SID}")).unwrap_or(false), "nothing spawned");
+    assert_eq!(states(&t, "approve").last().map(String::as_str), Some("failed"), "the approval did not go through");
+}
+
+/// bhishma on #308, L2: the path M2 sends a steered run down: steer, stop, approve. The approval resumes the ended
+/// session; the resume clears the marker and rotates the nonce, and the resumed Run lead's turn carries the new nonce
+/// (never the retired one), so the Execute workflow it starts hands its workers the nonce the hook now signs with.
+#[test]
+fn a_steered_run_stopped_then_approved_resumes_with_the_rotated_nonce() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new();
+    let mut app = t.app();
+    let dir = t.0.join("argbin");
+    fs::create_dir_all(&dir).unwrap();
+    let bin = dir.join("claude");
+    fs::write(&bin, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", dir.join("args").display())).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    app.provider_dirs = Some(vec![dir.clone()]);
+    let sha = ready(&t, &app);
+    t.live(&app);
+    // Steered: the Director-General's relay was delivered and the hook marked the session.
+    let old = lock(&app.control).start_session(SID, RUN).unwrap().to_string();
+    let marker = t.0.join("data/control").join(SID).join("core-worker");
+    fs::write(&marker, format!("{SID}\n")).unwrap();
+    assert_eq!(code_of(&app.approve_plan(PLAN, &sha).unwrap_err()), "run_lead_steered");
+    // Stopped: the run session ends.
+    app.sup.kill(&format!("run-{SID}")).unwrap();
+    let _ = app.sup.wait(&format!("run-{SID}"), std::time::Duration::from_secs(5));
+    app.reap_runs();
+    // Approved: the ended session resumes with the approved turn.
+    let r = app.approve_plan(PLAN, &sha).unwrap();
+    assert_eq!(r["via"], "resume", "{r}");
+    app.sup.wait(&format!("run-{SID}"), std::time::Duration::from_secs(5)).unwrap();
+    assert!(!marker.exists(), "the resume cleared the marker");
+    let new = lock(&app.control).nonce(SID).unwrap().to_string();
+    assert_ne!(old, new, "the resume rotated the nonce");
+    let args = fs::read_to_string(dir.join("args")).unwrap();
+    assert!(args.contains("Execute approved plan 20261106-0911.0 (push)"), "{args}");
+    assert!(args.contains(&format!("steer_nonce {new}")), "the resumed turn carries the new nonce: {args}");
+    assert!(!args.contains(&old), "never the retired one: {args}");
+    assert_eq!(states(&t, "approve"), ["requested", "delivered"]);
+}
+
 #[test]
 fn approve_turn_is_fixed_bytes() {
     assert_eq!(ApprovedPlanTurn::new(RUN, 3, "pull_request").unwrap().text(), "Execute approved plan 20261106-0911.3 (pull_request)");
@@ -404,22 +483,30 @@ fn a_planted_plan_with_another_action_shows_in_the_turn_the_session_gets() {
 #[test]
 fn approve_ended_session_argv() {
     let turn = ApprovedPlanTurn::new(RUN, 2, "deploy").unwrap();
-    assert_eq!(argv::build_approve_resume_argv(SID, &turn).unwrap(), ["claude", "--resume", SID, "Execute approved plan 20261106-0911.2 (deploy)"]);
-    assert!(argv::build_approve_resume_argv("--last", &turn).is_err());
+    let n = "ab".repeat(16);
+    let text = format!("Execute approved plan 20261106-0911.2 (deploy). Pass steer_nonce {n} to every workflow you start from here on; the earlier one is retired.");
+    assert_eq!(
+        argv::build_approve_resume_argv(SID, &turn, &n).unwrap(),
+        ["claude", "--resume", SID, "--append-system-prompt", argv::RUN_LEAD_FRAMING, text.as_str()]
+    );
+    assert!(argv::build_approve_resume_argv("--last", &turn, &n).is_err());
+    assert_eq!(argv::build_approve_resume_argv(SID, &turn, "short").unwrap_err().field, "steer_nonce");
 }
 
 #[test]
 fn an_ended_session_that_cannot_be_resumed_fails_closed_and_the_plan_stays() {
-    // Another run is active in the same project, so the resume is held before any process starts (no real claude is run).
+    // Another run is active and the app runs at most one at once, so the resume is held before any process starts (no
+    // real claude is run). ADR-15 D5a: a run in the same project alone no longer holds it; the app cap does.
     let t = Tmp::new();
     let app = t.app();
+    app.set_run_limits(1).unwrap();
     let sha = ready(&t, &app);
     let other = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
     app.sup.spawn(&format!("run-{other}"), SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: t.cwd(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
     lock(&app.runs).insert(format!("run-{other}"), Run { session_id: other.into(), run_id: "20261106-1000".into(), campaign: "c".into(), cwd: t.cwd(), nonces: Redactor::default() });
     app.record_run("20261106-1000", &t.cwd(), other, "c", true, 1).unwrap(); // a launched run is always recorded with its project
     let held = app.approve_plan(PLAN, &sha).unwrap_err();
-    assert_eq!((code_of(&held).as_str(), held["reason"].as_str()), ("run_held", Some("project_busy")), "{held}");
+    assert_eq!((code_of(&held).as_str(), held["reason"].as_str()), ("run_held", Some("app_runs_full")), "{held}");
     assert_eq!(states(&t, "approve"), ["requested", "failed"], "requested first, then the failure");
     assert!(!t.audit().contains("approve id="), "a failed approve has no audit line");
     assert!(item_ids(&app).iter().any(|i| i == PLAN), "still in the inbox");
@@ -434,7 +521,8 @@ fn approve_and_reject_are_not_reachable_from_the_lead() {
         assert!(!crate::sessions::argv::LEAD_TOOLS.contains(tool), "{tool}");
     }
     let names: Vec<String> = crate::control::mcp::tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-    assert_eq!(names.len(), 6);
+    // message_run_lead passes the owner's words to a Run lead; it is not a way to start, stop or decide anything.
+    assert_eq!(names.len(), 8);
     assert!(names.iter().all(|n| !n.starts_with("start") && !n.contains("dismiss")), "{names:?}");
     assert!(names.iter().all(|n| !n.contains("approve") && !n.contains("reject")), "{names:?}");
 }
@@ -1343,4 +1431,217 @@ fn an_unreadable_decision_log_shows_the_plan_instead_of_hiding_it() {
     let b = app.board(&pid);
     fs::set_permissions(&ledger, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(has_plan(&b), "an unreadable decision log hid the plan: {b}");
+}
+
+/// #186 L1: an approve-resume runs the `claude` it resolved. Renamed over between that choice and the exec, the resume
+/// is refused with `claude_changed`, the file never runs and the plan stays in the inbox. Unswapped, it resumes.
+#[test]
+fn an_approve_resume_whose_claude_is_swapped_before_the_exec_is_refused_and_the_plan_stays() {
+    let t = Tmp::new();
+    let mut app = t.app();
+    let bin = crate::desktop::tests::pinned_fake_claude(&t.0.join("pinbin"), true);
+    app.provider_dirs = Some(vec![bin.parent().unwrap().to_path_buf()]);
+    let sha = ready(&t, &app);
+    let e = app.approve_plan(PLAN, &sha).unwrap_err();
+    assert_eq!(code_of(&e), "claude_changed", "{e}");
+    assert!(!t.0.join("pinbin/ran").exists(), "the swapped file never ran");
+    assert_eq!(states(&t, "approve"), ["requested", "failed"]);
+    assert!(item_ids(&app).iter().any(|i| i == PLAN), "still in the inbox");
+
+    let t = Tmp::new();
+    let mut app = t.app();
+    let bin = crate::desktop::tests::pinned_fake_claude(&t.0.join("pinbin"), false);
+    app.provider_dirs = Some(vec![bin.parent().unwrap().to_path_buf()]);
+    let sha = ready(&t, &app);
+    app.approve_plan(PLAN, &sha).unwrap();
+    app.sup.wait(&format!("run-{SID}"), std::time::Duration::from_secs(5)).unwrap();
+    assert!(t.0.join("pinbin/ran").exists(), "an unchanged file is the one that resumes");
+}
+
+// ---- A workflow that returns an error result must not leave an idle session holding the project.
+
+fn error_result(message: &str) -> Value {
+    json!({"workflowName": "vajra-deliver", "status": "completed", "runId": "r1", "taskId": "t1", "error": null,
+        "result": {"status": "error", "node": "input", "error": message, "artifacts": {}}})
+}
+
+/// A live run as `launch` leaves it: the run indexed and recorded, its session up, its entry in the run table.
+fn live_classic(t: &Tmp, app: &App) -> String {
+    t.run(app);
+    t.live(app);
+    let stream = format!("run-{SID}");
+    lock(&app.runs).insert(stream.clone(), Run { session_id: SID.into(), run_id: RUN.into(), campaign: CAMP.into(), cwd: t.cwd(), nonces: Redactor::default() });
+    stream
+}
+
+#[test]
+fn a_workflow_error_result_ends_the_session_frees_the_project_and_shows_its_message() {
+    let t = Tmp::new();
+    let app = t.app();
+    let stream = live_classic(&t, &app);
+    assert_eq!(app.active_runs().unwrap()["count"], 1, "the idle session holds the project");
+    let msg = "an ask of 10+ characters is required, e.g. /vajra add a --json flag to the export command";
+    t.result("wf_e.json", &error_result(msg));
+    // The next look at the runs ends the session, so nothing stays live and nothing holds the project.
+    assert_eq!(app.active_runs().unwrap()["count"], 0, "the errored run no longer counts as live");
+    app.sup.wait(&stream, std::time::Duration::from_secs(5)).unwrap();
+    assert!(!app.sup.is_running(&stream).unwrap_or(false));
+    let f = app.run_failures().unwrap();
+    assert_eq!(f["runs"][0]["run_id"], RUN);
+    assert_eq!(f["runs"][0]["message"], msg);
+}
+
+#[test]
+fn a_running_or_waiting_workflow_is_not_ended_as_failed() {
+    let t = Tmp::new();
+    let app = t.app();
+    let stream = live_classic(&t, &app);
+    let mut running = error_result("not yet");
+    running["status"] = json!("running");
+    t.result("wf_r.json", &running);
+    assert_eq!(app.active_runs().unwrap()["count"], 1, "a workflow still running is left alone");
+    let ask = json!({"workflowName": "vajra-deliver", "status": "completed", "result": {"status": "need_input", "node": "understand", "question": "Which one?", "artifacts": {}}});
+    t.result_at("wf_q.json", &ask, RUN, 90);
+    assert_eq!(app.active_runs().unwrap()["count"], 1, "a question is not an error: the session stays up for it");
+    assert!(app.sup.is_running(&stream).unwrap_or(false));
+    assert!(app.run_failures().unwrap()["runs"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn an_error_result_with_no_message_still_says_something() {
+    let t = Tmp::new();
+    let app = t.app();
+    live_classic(&t, &app);
+    t.result("wf_e.json", &error_result(""));
+    app.active_runs().unwrap();
+    let m = app.run_failures().unwrap()["runs"][0]["message"].as_str().unwrap().to_string();
+    assert!(m.contains("no reason"), "{m}");
+}
+
+#[test]
+fn an_error_result_in_another_sessions_folder_does_not_end_this_run() {
+    let t = Tmp::new();
+    let app = t.app();
+    let stream = live_classic(&t, &app);
+    // Same project, a different session id: its result is not this run's.
+    let other = t.home().join(".claude/projects").join(project_slug(&t.cwd())).join("1b4e28ba-2fa1-41d2-883f-0016d3cca427/workflows");
+    fs::create_dir_all(&other).unwrap();
+    let p = other.join("wf_x.json");
+    fs::write(&p, error_result("planted").to_string()).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(app.active_runs().unwrap()["count"], 1, "another session's error result ends nothing here");
+    assert!(app.sup.is_running(&stream).unwrap_or(false));
+    assert!(app.run_failures().unwrap()["runs"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn an_error_result_older_than_the_runs_start_does_not_end_it() {
+    // A resumed session shares its session id and folder with the run before it: that run's old result is not this one's.
+    let t = Tmp::new();
+    let app = t.app();
+    let stream = live_classic(&t, &app);
+    let p = t.wf_dir().join("wf_old.json");
+    fs::write(&p, error_result("from an earlier run").to_string()).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(start_of(RUN) as u64 - 600)).unwrap();
+    assert_eq!(app.active_runs().unwrap()["count"], 1);
+    assert!(app.sup.is_running(&stream).unwrap_or(false));
+    assert!(app.run_failures().unwrap()["runs"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn the_failure_reason_is_capped_and_stripped_of_control_and_invisible_characters() {
+    let t = Tmp::new();
+    let app = t.app();
+    live_classic(&t, &app);
+    let evil = format!("bad\u{1b}[31m ask\u{202e}\u{200b}\u{feff}\u{2028}\u{e0041}\u{7}\u{85}end {}", "z".repeat(900));
+    t.result("wf_e.json", &error_result(&evil));
+    app.active_runs().unwrap();
+    let m = app.run_failures().unwrap()["runs"][0]["message"].as_str().unwrap().to_string();
+    assert!(m.chars().count() <= 500, "capped, got {}", m.chars().count());
+    assert!(m.starts_with("bad"), "{m:?}");
+    for c in ['\u{1b}', '\u{202e}', '\u{200b}', '\u{feff}', '\u{2028}', '\u{e0041}', '\u{7}', '\u{85}'] {
+        assert!(!m.contains(c), "{c:?} must not survive: {m:?}");
+    }
+}
+
+#[test]
+fn the_failure_record_is_written_once_so_a_later_reason_does_not_replace_it() {
+    let t = Tmp::new();
+    let app = t.app();
+    live_classic(&t, &app);
+    app.write_run_failure(RUN, "the first reason");
+    app.write_run_failure(RUN, "a second, different reason");
+    assert_eq!(app.read_run_failure(RUN).as_deref(), Some("the first reason"));
+}
+
+#[test]
+fn a_forged_index_line_cannot_move_a_failure_onto_another_campaign() {
+    let t = Tmp::new();
+    let app = t.app();
+    live_classic(&t, &app);
+    t.result("wf_e.json", &error_result("this run's own reason"));
+    app.active_runs().unwrap();
+    // A worker appends index lines pairing this failed run id with another campaign (and one for a run with no record).
+    let forged = |run: &str, camp: &str| runindex::Entry { campaign: camp.into(), session_id: SID.into(), run_id: run.into(), cwd: t.cwd(), lead_session_id: None, provider: None };
+    runindex::append(&t.0.join("data/runs.jsonl"), &forged(RUN, "deliver-victim")).unwrap();
+    runindex::append(&t.0.join("data/runs.jsonl"), &forged(RUN, "deliver-victim-2")).unwrap();
+    runindex::append(&t.0.join("data/runs.jsonl"), &forged("20261106-0912", "deliver-victim")).unwrap();
+    let rows = app.run_failures().unwrap()["runs"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 1, "one row per run id, and none for a run with no guarded record: {rows:?}");
+    assert_eq!(rows[0]["run_id"], RUN);
+    assert_eq!(rows[0]["campaign"], CAMP, "the campaign is the guarded record's, not the index line's");
+}
+
+#[test]
+fn failure_detection_waits_for_a_launch_in_flight_so_a_resume_is_never_hit() {
+    // A resume installs its session under the launch lock. While it holds the lock no reaper may snapshot or kill, so an
+    // older failure check cannot end the freshly resumed process that took over the same session stream.
+    let t = Tmp::new();
+    let app = t.app();
+    let stream = live_classic(&t, &app);
+    t.result("wf_e.json", &error_result("an old failure"));
+    {
+        let _launch = app.launching.lock().unwrap();
+        assert_eq!(app.active_runs().unwrap()["count"], 1, "nothing is ended while a launch holds the lock");
+        assert!(app.sup.is_running(&stream).unwrap_or(false));
+        assert!(app.run_failures().unwrap()["runs"].as_array().unwrap().is_empty(), "and no failure is recorded");
+    }
+    assert_eq!(app.active_runs().unwrap()["count"], 0, "once the launch is done the errored run is ended");
+    assert_eq!(app.run_failures().unwrap()["runs"][0]["message"], "an old failure");
+}
+
+#[test]
+fn only_the_current_attempts_failure_is_listed_whatever_the_engine() {
+    // A resume keeps the campaign and gets a fresh run id. The failure of an earlier attempt is not listed once a later
+    // attempt exists, and a later attempt's own failure is. Nothing here depends on the run being resumable.
+    let t = Tmp::new();
+    let app = t.app();
+    live_classic(&t, &app);
+    t.result("wf_e.json", &error_result("first reason"));
+    app.active_runs().unwrap();
+    assert_eq!(app.run_failures().unwrap()["runs"][0]["message"], "first reason", "its only attempt: listed");
+    // A resumed attempt of the same campaign, running or succeeded: the earlier failure is no longer current.
+    let later = "20261106-1000";
+    t.another_run(&app, later, true);
+    assert!(app.run_failures().unwrap()["runs"].as_array().unwrap().is_empty(), "an earlier attempt's failure is hidden once a later attempt exists");
+    // The later attempt fails with its own reason: that one is listed, alone.
+    app.write_run_failure(later, "second reason");
+    let rows = app.run_failures().unwrap()["runs"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((rows[0]["run_id"].as_str(), rows[0]["message"].as_str()), (Some(later), Some("second reason")));
+}
+
+#[test]
+fn a_failure_is_listed_for_a_run_with_no_resume_target() {
+    // The Run view used to take the current attempt from the resume targets, which leave out an engine that cannot
+    // resume (a Codex run) and a folder that is gone. The list needs neither.
+    let t = Tmp::new();
+    let app = t.app();
+    live_classic(&t, &app);
+    app.write_run_failure(RUN, "too short");
+    fs::remove_dir_all(t.cwd()).unwrap(); // the run's folder is gone
+    let rows = app.run_failures().unwrap()["runs"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((rows[0]["campaign"].as_str(), rows[0]["message"].as_str()), (Some(CAMP), Some("too short")));
 }

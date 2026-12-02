@@ -20,12 +20,17 @@ describe("FG-08 preferences",()=>{
   fireEvent.click(screen.getByRole("button",{name:"Save preferences"}));await screen.findByText("Saved.");expect(f.calls.find(c=>c.cmd==="act_preferences_update")?.args).toMatchObject({envelope:{project_id:P,expect_generation:0},patch:{theme:"dark"},reset:false});
   fireEvent.click(screen.getByRole("button",{name:"Reset this scope"}));await waitFor(()=>expect(f.calls.filter(c=>c.cmd==="act_preferences_update")).toHaveLength(2));expect(f.calls.filter(c=>c.cmd==="act_preferences_update")[1].args).toMatchObject({envelope:{project_id:P},reset:true});
  });
- it("puts Save and Discard first, and sets the rare Reset and Reload apart from them",async()=>{
+ it("shows one save bar only once something changed; Reset waits behind More, and there is no Reload button",async()=>{
   setTransport(fakeIpc({preferences_read:view()}).transport);render(<PreferenceForm projectId={null} section="appearance"/>);
-  const save=await screen.findByRole("button",{name:"Save preferences"});const rare=(n:string)=>screen.getByRole("button",{name:n}).closest(".v-pref__rare");
-  expect(rare("Reset this scope")).not.toBeNull();expect(rare("Reload preferences")).toBe(rare("Reset this scope"));
-  expect(save.closest(".v-pref__rare")).toBeNull();expect(rare("Discard changes")).toBeNull();
-  expect(save.compareDocumentPosition(screen.getByRole("button",{name:"Reset this scope"}))&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const theme=await screen.findByRole("combobox",{name:"Theme"});
+  expect(screen.queryByRole("button",{name:"Save preferences"})).toBeNull();expect(screen.queryByRole("button",{name:"Discard changes"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"Reload preferences"})).toBeNull();
+  expect(screen.getByRole("button",{name:"Reset this scope"}).closest("details")).not.toBeNull();
+  fireEvent.change(theme,{target:{value:"light"}});
+  const save=await screen.findByRole("button",{name:"Save preferences"});
+  expect(save.closest(".v-pref__actions")).toBe(screen.getByRole("button",{name:"Discard changes"}).closest(".v-pref__actions"));
+  fireEvent.click(screen.getByRole("button",{name:"Discard changes"}));
+  await waitFor(()=>expect(screen.queryByRole("button",{name:"Save preferences"})).toBeNull());
  });
  it("shows inherited values and lets one field inherit without resetting the rest",async()=>{
   const f=fakeIpc({preferences_read:()=>({...view(P),sources:{...view(P).sources,theme:"project"},overrides:{theme:"dark"}}),act_preferences_update:()=>done(view(P,1))});setTransport(f.transport);
@@ -33,6 +38,20 @@ describe("FG-08 preferences",()=>{
  });
  it("keeps a conflict visible instead of claiming save success or silently retrying",async()=>{
   const f=fakeIpc({preferences_read:view(),act_preferences_update:()=>({receipt:{state:"rejected",reason:"revision_conflict",action_id:"prefs-stale"},error:{error:"revision_conflict"}})});setTransport(f.transport);render(<PreferenceForm projectId={null} section="appearance"/>);fireEvent.change(await screen.findByLabelText("Theme"),{target:{value:"light"}});fireEvent.click(screen.getByRole("button",{name:"Save preferences"}));expect(await screen.findByRole("alert")).toBeTruthy();expect(screen.queryByText("Saved.")).toBeNull();expect(f.calls.filter(c=>c.cmd==="act_preferences_update")).toHaveLength(1);
+ });
+ // Review of 334: a rejected save locks the form; Reload is the way out, so it is offered exactly then.
+ it("after a rejected save, offers Reload, and Reload reads the current revision and unlocks the form",async()=>{
+  let reads=0;
+  const f=fakeIpc({preferences_read:()=>{reads++;return view(null,reads);},act_preferences_update:()=>({receipt:{state:"rejected",reason:"revision_conflict",action_id:"prefs-stale"},error:{error:"revision_conflict"}})});setTransport(f.transport);render(<PreferenceForm projectId={null} section="appearance"/>);
+  fireEvent.change(await screen.findByLabelText("Theme"),{target:{value:"light"}});
+  expect(screen.queryByRole("button",{name:"Reload preferences"})).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"Save preferences"}));
+  const reload=await screen.findByRole("button",{name:"Reload preferences"});
+  const before=reads;
+  fireEvent.click(reload);
+  await waitFor(()=>expect(reads).toBeGreaterThan(before));
+  await waitFor(()=>expect(screen.queryByRole("button",{name:"Reload preferences"})).toBeNull());
+  expect((screen.getByLabelText("Theme") as HTMLSelectElement).disabled).toBe(false);
  });
  it("drops an old scope reply, and changing scope never carries a draft into another project",async()=>{
   let resolve!:(v:unknown)=>void;const slow=new Promise(r=>{resolve=r;});setTransport(fakeIpc({preferences_read:(a?:Record<string,unknown>)=>a?.projectId===P?slow:view(null,2,"light")}).transport);
@@ -67,7 +86,7 @@ describe("FG-08 preferences",()=>{
   expect(screen.queryByLabelText("Default editor")).toBeNull();expect(screen.queryByLabelText("Terminal shell")).toBeNull();expect(screen.queryByText("Not built yet")).toBeNull();
   // Sections that do nothing yet are not listed, and an old link to one lands on Providers, not on an empty page.
   const listed=within(screen.getByRole("navigation",{name:"Settings sections"})).getAllByRole("link").map(a=>a.textContent);
-  expect(listed).toEqual(["Providers","General","Models and capacity","Appearance","Keyboard"]);
+  expect(listed).toEqual(["Providers","General","Models and capacity","Appearance","Keyboard","Projects"]);
   r.unmount();window.location.hash="#/settings?section=notifications";
   const n=render(<PreferencesProvider projectId={null}><Settings/></PreferencesProvider>);
   expect((await screen.findByRole("link",{name:"Providers"})).getAttribute("aria-current")).toBe("page");
@@ -83,12 +102,21 @@ describe("FG-08 preferences",()=>{
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(screen.getByRole("button",{name:"Reload preferences"})).toBeTruthy();
  });
- it("reuses the action id after a lost reply and displays the receipt",async()=>{
+ it("reuses the action id after a lost reply and, once done, says Saved. without the raw action id (F6)",async()=>{
   let calls=0;const f=fakeIpc({preferences_read:view(),act_preferences_update:(a?:Record<string,unknown>)=>{if(++calls===1)return Promise.reject(new Error("lost"));return {receipt:{state:"done",action_id:(a?.envelope as {action_id:string}).action_id},result:view(null,1,"dark")};}});setTransport(f.transport);
   render(<PreferenceForm projectId={null} section="appearance"/>);
   fireEvent.change(await screen.findByLabelText("Theme"),{target:{value:"dark"}});fireEvent.click(screen.getByRole("button",{name:"Save preferences"}));
   fireEvent.click(await screen.findByRole("button",{name:"Retry same action"}));await screen.findByText("Saved.");
-  const writes=f.calls.filter(c=>c.cmd==="act_preferences_update");expect(writes[0].args?.envelope).toEqual(writes[1].args?.envelope);expect(screen.getByText(/Action done/)).toBeTruthy();
+  const writes=f.calls.filter(c=>c.cmd==="act_preferences_update");expect(writes[0].args?.envelope).toEqual(writes[1].args?.envelope);expect(screen.queryByText(/Action done/)).toBeNull();
+  expect(screen.queryByText(new RegExp((writes[0].args?.envelope as {action_id:string}).action_id))).toBeNull();
+ });
+ it("clears Saved. when another Settings tab shows the form (walkthrough F6)",async()=>{
+  setTransport(fakeIpc({preferences_read:view(),act_preferences_update:(a?:Record<string,unknown>)=>({receipt:{state:"done",action_id:(a?.envelope as {action_id:string}).action_id},result:view(null,1,"light")})}).transport);
+  const r=render(<PreferenceForm projectId={null} section="appearance"/>);
+  fireEvent.change(await screen.findByLabelText("Theme"),{target:{value:"light"}});fireEvent.click(screen.getByRole("button",{name:"Save preferences"}));
+  await screen.findByText("Saved.");expect(screen.queryByText(/Action done/)).toBeNull();
+  r.rerender(<PreferenceForm projectId={null} section="keyboard"/>);
+  expect(screen.queryByText("Saved.")).toBeNull();expect(screen.queryByText(/Action done/)).toBeNull();
  });
  it("keeps the agreed notification defaults (on, item text off) while the section has no controls",()=>{
   expect([DEFAULT_PREFERENCES.notifications,DEFAULT_PREFERENCES.notifications_text]).toEqual([true,false]);
@@ -130,6 +158,14 @@ describe("FG-08 preferences",()=>{
   expect(matchesShortcut(k({metaKey:true,ctrlKey:true}),"Primary+K",true)).toBe(false);
   expect(matchesShortcut(k({ctrlKey:true}),"Primary+K",false)).toBe(true);
   expect(matchesShortcut(k({metaKey:true}),"Primary+K",false)).toBe(false);
+ });
+ // ADR-15 D5a (owner, 1 Dec 2026): runs are capped app-wide only, so the caps line says so and names the core's count.
+ it("states the app-wide run cap the core reports, with no one-run-per-project wording",async()=>{
+  setTransport(fakeIpc({preferences_read:{...view(),caps:{active_runs:6,workers_per_run:16,editable:false}}}).transport);
+  render(<PreferenceForm projectId={null} section="models"/>);
+  const line=await screen.findByText(/Read-only guard caps/);
+  expect(line.textContent).toContain("6 runs at once across the app");expect(line.textContent).toContain("one project can use all of them");
+  expect(line.textContent).not.toMatch(/\b1 active run\b/);
  });
  it("supports the saved primary key but does not hijack composition or terminal keystrokes",()=>{
   expect(matchesShortcut(new KeyboardEvent("keydown",{key:"p",metaKey:true,shiftKey:true}),"Primary+Shift+P")).toBe(true);expect(matchesShortcut(new KeyboardEvent("keydown",{key:"p",metaKey:true,shiftKey:true,isComposing:true}),"Primary+Shift+P")).toBe(false);

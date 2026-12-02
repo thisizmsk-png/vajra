@@ -31,6 +31,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::caps::{self, Wait};
+use super::lead::BinPin;
 use crate::adapter::Engine;
 use crate::adapter::profiles::{self, ClaudeWorker, CodexWant, RoleKind, WorkerLaunch, WriterTools};
 use crate::bus::{Bus, Line};
@@ -223,6 +224,9 @@ pub struct TicketView {
     pub removed: u64,
     pub leftovers: Vec<String>,
     pub receipt: Option<Value>,
+    /// What the worker's CLI reported it spent, by category; a category it did not report is `None`. `None` while no
+    /// attempt has reported any usage.
+    pub tokens: Option<crate::control::token_receipt::WorkerTokens>,
     pub mismatch: Option<Value>,
     /// What the worker ran on, from its receipt, for every surface that draws it.
     pub provider: Option<effective::ProviderTag>,
@@ -622,7 +626,7 @@ impl WorkerRuntime {
             id: id.clone(), run: s.run.clone(), task: s.task.clone(), round: s.round, kind, slot: seat.slot.clone(), account: seat.account.clone(),
             state: State::Queued, queue_position: None, wait: None, attempt: 0, elapsed_s: 0, dispatch_head: None, worktree: None, deps: Vec::new(),
             outcome: None, reason: None, detail: None, harness_session: None, steer_off: None, key_guard: None, commit: None, task_ref: None, files: Vec::new(), added: 0, removed: 0, leftovers: Vec::new(),
-            receipt: None, mismatch: None, provider: None, summary: None, retention: None, started: None,
+            receipt: None, tokens: None, mismatch: None, provider: None, summary: None, retention: None, started: None,
         };
         let seq = b.seq;
         // Recorded on acceptance, under the book lock, before it can wait or start (#178 codex P2): a ticket held behind
@@ -1131,14 +1135,16 @@ impl WorkerRuntime {
         };
         let sid = format!("core-{seq}-a{n}");
         let spec = SpawnSpec { argv: l.argv.clone(), cwd: t.wt.clone(), rows: 40, cols: 160, redact: l.redact.clone(), extra_env: l.env.clone() };
+        let mut pin: Option<BinPin> = None;
         if let Some(f) = &l.flag {
             if profiles::verify_claude_worker_flag(f).is_err() {
                 return Attempt::End(Outcome::Failed, profiles::PROFILE_NOT_APPLIED.into(), None);
             }
             // #186 codex: the same Launch serves every attempt, and the CLI can update in place during an attempt or
             // the retry backoff, so the binary is asked again right before each spawn.
-            if let Err(reason) = Launch::claude_proven(&self.0.cfg) {
-                return Attempt::End(Outcome::Failed, reason.into(), None);
+            match Launch::claude_proven(&self.0.cfg) {
+                Ok(p) => pin = Some(p),
+                Err(reason) => return Attempt::End(Outcome::Failed, reason.into(), None),
             }
         }
         let session = l.session_id.clone().unwrap_or_else(|| sid.clone());
@@ -1150,6 +1156,15 @@ impl WorkerRuntime {
         let spawned_at = procsweep::now_stamp();
         let run = crate::lock(&self.0.book).tickets.get(id).map(|e| e.view.run.clone());
         let who = crate::sessions::OwnedAs { kind: Some(crate::owned::Kind::Worker), run, ticket: Some(id.to_string()) };
+        #[cfg(test)]
+        tests::between_probe_and_spawn(&self.0.cfg.claude);
+        // #186 L1: the file the supervisor is about to exec is the one the version probe asked, checked last thing. A
+        // window is left between this stat and the exec inside `spawn_owned` (microseconds, no probe in it); only a
+        // check inside the supervisor's spawn would close it.
+        if pin.is_some_and(|p| !p.still(&self.0.cfg.claude)) {
+            eprintln!("vajra: {}", super::lead::CLAUDE_CHANGED);
+            return Attempt::End(Outcome::Failed, profiles::CLAUDE_CHANGED.reason.into(), None);
+        }
         if self.0.sup.spawn_owned(&sid, spec, Some(tag), who).is_err() {
             return Attempt::End(Outcome::Failed, "spawn_failed".into(), None);
         }
@@ -1235,6 +1250,16 @@ impl WorkerRuntime {
         }
         let events = self.attempt_events(&sid, l, &mut opening);
         let receipt = Some(l.receipt(seat, &events, &sid));
+        // What the CLI itself reported for this attempt, added to the ticket's (a retry is another attempt of the same
+        // worker). Read from the stream already held: no call is made and nothing is added to a turn.
+        // Claude: only the stream's single terminal event, and only when the CLI ended by itself, cleanly (bhishma M1b).
+        // Codex: its own session file, not the stream (forgeable).
+        let used = attempt_tokens(l.engine, &events, &l.codex_home, ended_naturally(self.killed(id).is_some(), exit.as_ref()));
+        if let Some(t) = used {
+            if let Some(e) = crate::lock(&self.0.book).tickets.get_mut(id) {
+                e.view.tokens.get_or_insert_with(Default::default).add(&t);
+            }
+        }
         if let Some(r) = self.killed(id) {
             let (o, why) = kill_outcome(r);
             return Attempt::End(o, why.into(), receipt);
@@ -1482,6 +1507,7 @@ struct StoredTicket {
     removed: u64,
     leftovers: Vec<String>,
     receipt: Option<Value>,
+    tokens: Option<crate::control::token_receipt::WorkerTokens>,
     mismatch: Option<Value>,
     provider: Option<effective::ProviderTag>,
     summary: Option<Value>,
@@ -1507,7 +1533,7 @@ impl StoredTicket {
             dispatch_head: self.dispatch_head, worktree: self.worktree, deps: self.deps, outcome: self.outcome, reason: self.reason,
             // The key guard is the live process's own read-back evidence, never replayed from a file: unknown here.
             detail: self.detail, harness_session: self.harness_session, steer_off: None, key_guard: None, commit: self.commit, task_ref: self.task_ref,
-            files: self.files, added: self.added, removed: self.removed, leftovers: self.leftovers, receipt: self.receipt,
+            files: self.files, added: self.added, removed: self.removed, leftovers: self.leftovers, receipt: self.receipt, tokens: self.tokens,
             mismatch: self.mismatch, provider: self.provider, summary: self.summary, retention: self.retention, started: None,
         })
     }
@@ -1691,6 +1717,7 @@ impl TicketView {
             provider: self.provider.clone(),
             controls,
             diff,
+            tokens: self.tokens.as_ref().and_then(|t| serde_json::to_value(t).ok()),
         }
     }
 }
@@ -1738,6 +1765,23 @@ pub(super) fn final_message(events: &str) -> Option<String> {
             .and_then(|v| v.pointer("/item/text").and_then(Value::as_str))
             .map(str::to_string),
         _ => None,
+    }
+}
+
+/// The CLI exited by itself, cleanly: an exit was seen (no timeout), it was not killed, its code is 0 and no signal ended it.
+fn ended_naturally(killed: bool, exit: Option<&crate::sessions::ExitInfo>) -> bool {
+    !killed && exit.is_some_and(|x| x.code == 0 && x.signal.is_none())
+}
+
+/// What an ended attempt's CLI reported spending. Claude's stream is the session's terminal, which a process the worker
+/// runs can print on: a fake `result` line followed by a sleep to the timeout, or by killing its own CLI, would be the
+/// last and only terminal event. So Claude usage is read only when the attempt ended `natural`ly: the CLI exited by
+/// itself with code 0 and no signal, it was not killed, and it did not time out (bhishma M1b). Any other end is not
+/// reported. Codex reads its own session file, whatever the end.
+fn attempt_tokens(engine: Engine, events: &str, codex_home: &std::path::Path, natural: bool) -> Option<crate::control::token_receipt::WorkerTokens> {
+    match engine {
+        Engine::Claude => natural.then(|| crate::control::token_receipt::WorkerTokens::from_claude_stream(events)).flatten(),
+        Engine::Codex => effective::codex_usage(events, codex_home),
     }
 }
 
@@ -1875,26 +1919,34 @@ impl Launch {
     /// cached by path, as the Lead's self-test does: a CLI updated in place is a new build), must be one S4 proved with
     /// today's flag shape, or (canary A) one this Mac's self-test proved. A version probe that fails, times out or
     /// prints nothing is refused (`claude_unproven`); a self-test that fails is refused (`claude_selftest_failed`).
-    fn claude_proven(cfg: &Config) -> Result<(), &'static str> {
+    /// #186 L1: returns the pin of the file that answered the version probe; `one_attempt` checks it again right before
+    /// `spawn_owned`. A file that changed while it was asked is refused (`claude_changed`). A pass from S4's list or a
+    /// cached self-test is a proof for the version, not a re-test of this pinned file.
+    fn claude_proven(cfg: &Config) -> Result<BinPin, &'static str> {
         let refused = profiles::CLAUDE_UNPROVEN.reason;
+        let changed = profiles::CLAUDE_CHANGED.reason;
         let dir = cfg.claude.parent().ok_or(refused)?;
         let path = std::env::join_paths([dir, std::path::Path::new("/usr/bin"), std::path::Path::new("/bin")]).map_err(|_| refused)?;
         let env = [("PATH", path), ("HOME", cfg.home.clone().into_os_string())];
-        let probe = || {
-            let v = super::lead::claude_version(&cfg.claude, &env);
-            let v = v.map_err(|e| eprintln!("vajra: could not ask Claude Code for its version ({e:?}); Claude workers stay off")).ok()?;
-            Some(v.trim().to_string()).filter(|v| !v.is_empty())
+        let ask = || match super::lead::claude_version(&cfg.claude, &env) {
+            Ok((v, pin)) => Some(v.trim().to_string()).filter(|v| !v.is_empty()).map(|v| (v, pin)).ok_or(refused),
+            Err(e) => {
+                eprintln!("vajra: could not ask Claude Code for its version ({e:?}); Claude workers stay off");
+                Err(if matches!(&e, crate::control::lead::LeadError::GuardMissing(m) if m == super::lead::CLAUDE_CHANGED) { changed } else { refused })
+            }
         };
-        let version = probe().ok_or(refused)?;
+        let (version, pin) = ask()?;
+        // The self-test's re-ask counts only if the same file answers it.
+        let probe = || ask().ok().filter(|(_, p)| *p == pin).map(|(v, _)| v);
         // The installed guard's own bytes are part of the shape: a guard that differs from what S4 proved is unproven.
         let shape = profiles::claude_worker_flag_shape(&profiles::claude_worker_hooks_dir(&cfg.home)).map_err(|e| {
             eprintln!("vajra: the installed Vajra guard can't be checked ({e}); Claude workers stay off");
             refused
         })?;
-        if profiles::claude_worker_proven(&version, &shape).is_ok() {
-            return Ok(());
+        if profiles::claude_worker_proven(&version, &shape).is_err() {
+            super::claude_canary::proven_here(&cfg.claude, &cfg.home, &cfg.data, &version, &shape, &probe)?;
         }
-        super::claude_canary::proven_here(&cfg.claude, &cfg.home, &cfg.data, &version, &shape, &probe)
+        Ok(pin)
     }
 
     /// `opened` is called with the worker's session id as soon as its steering channel exists, before any later step

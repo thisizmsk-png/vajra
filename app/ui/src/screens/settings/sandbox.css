@@ -1,0 +1,21 @@
+/* The sandbox change as a diff (AC-3.4.10). Colour is never the only signal: every line keeps its + or − mark. The
+   status tokens switch with the theme and clear AA on the surface in both (DESIGN.md contrast table). */
+.v-sbx__diff {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.v-sbx__diff:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 2px; }
+.v-sbx__add { color: var(--c-success); }
+.v-sbx__del { color: var(--c-danger); }
+/* The user's own settings that keep a gap open: plain text, no icon, the setting's path beside it. */
+.v-sbx__warnings { margin: 0; padding-left: var(--space-md); display: grid; gap: var(--space-xs); }

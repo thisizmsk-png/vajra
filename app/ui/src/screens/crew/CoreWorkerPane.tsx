@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import type { ReactNode } from "react";
 import { AlertDialog, Button, Input, Section, StatusDot, Text } from "../../../components/ui/base";
 import type { StatusKey } from "../../../strings";
 import { S } from "../../../strings";
@@ -7,6 +8,7 @@ import { useCurrentProject } from "../../projects/current";
 import type { CrewNodeDto } from "../../ipc";
 import { CONTROL, INVISIBLE } from "../../projectContract";
 import { DiffCount, ProviderLine } from "../ProviderLine";
+import { parseTokens, tokensText, totalOf } from "../../tokens";
 import { parseWorkerDiff, parseWorkerProvider } from "../../workerProvider";
 
 /** One control as the core's harness profile allows it: off with the core's reason, or on. */
@@ -36,17 +38,19 @@ const C = S.crew.core;
 
 /** A worker the core runs itself (`core:<ticket>`): its change set and its harness's Message, Redirect and Stop. Every
  * action names the full `core:` reference, which is what the core's control service routes on. */
-export function CoreWorkerPane({ node, status }: { node: CrewNodeDto; status: string }) {
+export function CoreWorkerPane({ node, status, shape: shapeOverride, banner }: { node: CrewNodeDto; status: string; shape?: StatusKey; banner?: ReactNode }) {
   const wp = parseWorkerProvider(node.provider);
   const wd = parseWorkerDiff(node.diff);
   const controls = parseCoreControls(node.controls);
+  const tk = parseTokens(node.tokens);
+  const tkTotal = tk && totalOf(tk);
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const why = useId();
   const { project } = useCurrentProject();
-  const shape = (STATUS_KEYS as readonly string[]).includes(node.status) ? (node.status as StatusKey) : "unknown";
+  const shape = shapeOverride ?? ((STATUS_KEYS as readonly string[]).includes(node.status) ? (node.status as StatusKey) : "unknown");
 
   const send = (kind: "message" | "redirect") => {
     const c = controls?.[kind];
@@ -84,7 +88,10 @@ export function CoreWorkerPane({ node, status }: { node: CrewNodeDto; status: st
           <StatusDot status={shape} label={status} />
           {wp && <ProviderLine p={wp} live />}
           {wd && <DiffCount d={wd} />}
+          {/* A worker that has reported nothing yet shows nothing here; the run's table says "Not reported" per category. */}
+          {tk && <Text as="span" variant="body-sm" muted numeric>{tkTotal === null ? S.tokens.paneNone : S.tokens.pane(tokensText(tkTotal))}</Text>}
         </div>
+        {banner}
         <div className="v-crew__changes">
           <Section title={C.changes}>
             {wd && wd.files.length ? (

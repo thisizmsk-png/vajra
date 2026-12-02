@@ -1,10 +1,12 @@
 // ADR-17 step 1 in the UI: Settings > Providers > Set up. Each harness's state, the vendor's own steps for one that is
 // missing or broken (never an Install button in this step), and the CLI's own sign-in in a terminal tab.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
-import { parseSetupList, SETUP_SCHEMA } from "../src/setupContract";
-import { SetupPanel } from "../src/screens/settings/SetupPanel";
+import { parseSetupList, parseSetupRun, SETUP_SCHEMA } from "../src/setupContract";
+import { OneClick, SetupPanel } from "../src/screens/settings/SetupPanel";
 
 const SIGN_IN_EVENT = "vajra:setup-sign-in";
 import { S } from "../strings";
@@ -21,7 +23,7 @@ const LIST = {
     { id: "gemini", name: "Gemini CLI", state: "unsupported", version: "0.68.0", path: "/opt/homebrew/bin/gemini", reason_code: null, commands: [], docs_url: "https://github.com/google-gemini/gemini-cli", can_sign_in: true },
     { id: "other", name: "Other CLI", state: "manual", version: null, path: null, reason_code: "source_not_verified", commands: cmds("other"), docs_url: "https://example.com/other", can_sign_in: false },
   ],
-  engine: { installed: false, command: "bash ~/.claude/skills/vajra/scripts/install.sh" },
+  engine: { installed: false, command: "bash ~/.claude/skills/vajra/scripts/install.sh", line: "skills_copy" },
 };
 
 afterEach(() => {
@@ -274,6 +276,29 @@ const ENGINE_PLAN = {
 };
 const engineOn = { ...LIST, engine: { installed: true, command: LIST.engine.command, state: "installed", one_click: true } };
 
+describe("preserved skills after engine recovery", () => {
+  const report = { outcome: "installed", reason: null, exit: 0, version: "0.6.3" };
+  it("reads kept skill names, defaults an older core to none, and refuses malformed names", () => {
+    expect(parseSetupRun({ report, kept_skills: ["spec"] })).toMatchObject({ kept_skills: ["spec"] });
+    expect(parseSetupRun({ report })).toMatchObject({ kept_skills: [] });
+    for (const names of [["spec/nested"], [".hidden"], ["bad\nname"], "spec", Array(257).fill("spec")]) {
+      expect(parseSetupRun({ report, kept_skills: names })).toBeNull();
+    }
+  });
+  it.each([
+    [true, "installed"], [false, "installed"], [true, "rolled_back"], [false, "rolled_back"],
+  ] as const)("names the kept folder (guided: %s, outcome: %s)", async (guided, outcome) => {
+    const ipc = fakeIpc({ setup_plan: ENGINE_PLAN, setup_consent: { token: TOKEN },
+      setup_run: { report: { ...report, outcome }, kept_skills: ["spec"] }, tail: { lines: [] } });
+    setTransport(ipc.transport);
+    render(<OneClick row={{ id: "engine", name: C.engine, state: "broken", engine: true }} reload={async () => {}} opened={() => {}} guided={guided} />);
+    if (!guided) fireEvent.click(await screen.findByRole("button", { name: C.enginePlan }));
+    fireEvent.click(await screen.findByRole("button", { name: C.engineVerb.update }));
+    expect((await screen.findByText(/Kept your changed skill folder as yours/)).textContent).toContain("~/.claude/skills/spec");
+    expect(screen.getByText(C.outcome[outcome])).toBeTruthy();
+  });
+});
+
 describe("engine row", () => {
   it("shows a Broken engine plainly, with the terminal command, and reads an unknown state as missing", async () => {
     panel({ ...LIST, engine: { ...LIST.engine, state: "broken", one_click: false } });
@@ -281,8 +306,38 @@ describe("engine row", () => {
     expect(r.getByText(C.engineState.broken)).toBeTruthy();
     expect(r.getByText(C.engineBroken)).toBeTruthy();
     expect(r.getByText(LIST.engine.command)).toBeTruthy();
-    const odd = parseSetupList({ ...LIST, engine: { installed: true, command: "x", state: "magic", one_click: true } });
-    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false });
+    const odd = parseSetupList({ ...LIST, engine: { installed: true, command: "x", state: "magic", one_click: true, line: "skills_copy" } });
+    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null });
+  });
+
+  it("says to remove a leftover folder with no line, keeps only the known reason, and fits the bundled line", async () => {
+    panel({ ...LIST, engine: { installed: false, command: "", state: "missing", one_click: false, reason: "leftover_folder", line: null } });
+    const r = await rowOf(C.engine);
+    expect(r.getByText(C.engineLeftover)).toBeTruthy();
+    expect(r.queryByText(C.engineHint)).toBeNull();
+    const read = (engine: object) => { const p = parseSetupList({ ...LIST, engine: { ...LIST.engine, ...engine } }); return p.ok ? p.value.engine : null; };
+    expect(read({ reason: "something_else" })?.reason).toBeNull();
+    expect(read({ reason: "leftover_folder", installed: true, state: "installed" })?.reason).toBeNull();
+    expect(read({ command: "x".repeat(1025) })).toBeNull();
+    expect(read({ line: undefined })).toMatchObject({ command: "", line: null });
+  });
+
+  it("with no checked engine copy in the app, says so plainly and shows no line (walkthrough F2)", async () => {
+    panel({ ...LIST, engine: { installed: false, command: "", state: "missing", one_click: false, reason: "no_bundled_engine", line: null } });
+    const r = await rowOf(C.engine);
+    expect(r.getByText(C.engineNoBundle)).toBeTruthy();
+    expect(r.queryByText(C.engineHint)).toBeNull();
+    expect(r.queryByText(/scripts\/install\.sh/)).toBeNull();
+  });
+
+  it("reads the longest engine line the core can send (Codex P2 on #283)", () => {
+    // The core's engine row for the deepest app path whose bundled line still fits; manual_tests.rs in the core
+    // checks these bytes against the line it generates, so the two limits can't drift apart.
+    const golden = JSON.parse(readFileSync(resolve(__dirname, "../../core/tests/fixtures/setup/engine-longest-line.json"), "utf8"));
+    expect(golden.command.length).toBeGreaterThan(1000);
+    const r = parseSetupList({ ...LIST, engine: golden });
+    expect(r.ok).toBe(true);
+    expect(r.ok && r.value.engine.command).toBe(golden.command);
   });
 
   it("offers no engine install while the gate is off or an install is running", async () => {

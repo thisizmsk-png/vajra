@@ -9,6 +9,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::gitsafe;
+
 pub const OUTPUT_CAP: usize = 1024 * 1024;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -19,6 +21,10 @@ pub enum Request {
     /// `vajra-campaign.sh verify-digest` with four hex lines on stdin (no slug, no file): is this signature valid for
     /// these hashes. The core hashes the bytes it holds; the script stays the only holder of the key.
     VerifyDigest { input: Vec<u8> },
+    /// `vajra-campaign.sh holds-key` with candidate content on stdin (no argument, no file): does it carry the HMAC key.
+    /// Exit 0 no, 3 yes. The core asks before it sends content it read from git's object store; the script stays the
+    /// only reader of the key (NFR-SEC-2).
+    HoldsKey { content: Held },
     /// `jq -cS '[.features[] | {id, description}]'` over the held features.json on stdin: the exact canonicaliser the
     /// script uses for `featuresDefSha256`, with no file argument.
     FeaturesDef { features: Vec<u8> },
@@ -27,6 +33,16 @@ pub enum Request {
     /// archived bundle, `--archived <slug> --head <40-hex>` with no repo.
     CheckEvidence { path: PathBuf, head: Option<String>, archived: Option<String>, repo: Option<PathBuf> },
     KbSearch { query: String, k: u32, repo: PathBuf },
+    /// J7 Memory inbox: `vajra_kb.py pending [--all] --json`, run in `repo` (read-only). Without `all`, only the store of
+    /// `repo` itself (the one `forget` acts on there); with it, every store's pending records.
+    KbPending { repo: PathBuf, all: bool },
+    /// J7 Memory inbox: `atman.sh review` (read-only; prints Atman's pending route, skill and agent proposals).
+    AtmanReview,
+    /// J7 Rules: `vajra_kb.py export`, run in `cwd` (read-only; every record of `cwd`'s store, with its status). The
+    /// global store is read from `/`, outside any repository, as the engine itself picks it.
+    KbExport { cwd: PathBuf },
+    /// J7 Rules: `vajra_kb.py show --json <id>`, run in `repo` (read-only; carries the `stale` flag, AC-7.2.3).
+    KbShow { id: String, repo: PathBuf },
     Doctor,
     /// `args` starts with a read-only subcommand.
     Git { cwd: PathBuf, args: Vec<String> },
@@ -61,6 +77,41 @@ pub enum Request {
 }
 
 pub use super::bridge_record::{CloseStatus, Feature, TaskStatus, fnv32};
+
+/// The most `holds-key` reads (the script's `HOLDS_KEY_CAP`); larger content is refused here, before anything runs.
+pub const HOLDS_KEY_CAP: usize = 1 << 20;
+
+/// The most a `holds-key` run may take. It sits on the diff request path, so a hung engine must not block the view for
+/// the full default timeout. It must also stay well under a minute: the script sweeps a copy left by a killed run once
+/// it is a minute old, which is safe only while no live run is that old.
+pub const HOLDS_KEY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// File content on its way to the `holds-key` check: never shown by `Debug` (requests are logged) and wiped when dropped.
+/// Only this copy is wiped; the writer thread's buffer and the caller's blob are plain vectors (defence in depth only).
+#[derive(Clone)]
+pub struct Held(Vec<u8>);
+
+impl Held {
+    pub fn new(bytes: &[u8]) -> Self {
+        Self(bytes.to_vec())
+    }
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        for b in self.0.iter_mut() {
+            // SAFETY: a valid, aligned, exclusive reference into the buffer.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 /// How long a campaign write gets after SIGTERM before SIGKILL (16.5a).
 pub const KILL_GRACE: Duration = Duration::from_secs(5);
@@ -127,6 +178,9 @@ pub struct Bridge {
     /// The cwd of the run record's campaign calls: the core's own empty git dir (`record::record_dir`), so the
     /// active pointer `create` sets is one no user session reads. A record campaign call is refused without it.
     pub record_cwd: Option<PathBuf>,
+    /// Where an isolated git call makes its private common dir (`gitsafe`): a folder under the app's data dir, which no
+    /// agent sandbox may write. `None`: every git call but `--version` is refused.
+    pub git_scratch: Option<PathBuf>,
 }
 
 const GIT_READ_ONLY: [&str; 7] = ["--version", "rev-parse", "merge-base", "status", "log", "diff", "ls-files"];
@@ -142,11 +196,18 @@ impl Bridge {
             home: None,
             jq_candidates: ["/usr/bin/jq", "/opt/homebrew/bin/jq", "/usr/local/bin/jq", "/bin/jq"].iter().map(PathBuf::from).collect(),
             record_cwd: None,
+            git_scratch: None,
         }
     }
 
     pub fn with_home(mut self, home: PathBuf) -> Self {
         self.home = Some(home);
+        self
+    }
+
+    /// Isolated git calls make their private dirs in `dir` (`git_scratch`).
+    pub fn with_git_scratch(mut self, dir: PathBuf) -> Self {
+        self.git_scratch = Some(dir);
         self
     }
 
@@ -166,6 +227,12 @@ impl Bridge {
                 (script("vajra-campaign.sh"), vec!["verify".into(), name(slug)?], None)
             }
             Request::VerifyDigest { .. } => (script("vajra-campaign.sh"), vec!["verify-digest".into()], None),
+            Request::HoldsKey { content } => {
+                if content.0.len() > HOLDS_KEY_CAP {
+                    return Err(BridgeError::Invalid(format!("holds-key reads at most {HOLDS_KEY_CAP} bytes")));
+                }
+                (script("vajra-campaign.sh"), vec!["holds-key".into()], None)
+            }
             Request::FeaturesDef { .. } => (
                 self.find_jq().ok_or_else(|| BridgeError::Invalid("jq not found".into()))?,
                 vec!["-cS".into(), "[.features[] | {id, description}]".into()],
@@ -225,9 +292,64 @@ impl Bridge {
                     Some(repo.clone()),
                 )
             }
+            Request::KbPending { repo, all } => {
+                let mut argv = vec!["-I".into(), script("vajra_kb.py").to_string_lossy().into_owned(), "pending".into()];
+                if *all {
+                    argv.push("--all".into());
+                }
+                argv.push("--json".into());
+                (self.python.clone(), argv, Some(repo.clone()))
+            }
+            Request::AtmanReview => (script("atman.sh"), vec!["review".into()], None),
+            Request::KbExport { cwd } => {
+                if !cwd.is_absolute() {
+                    return Err(BridgeError::Invalid("export runs in an absolute folder".into()));
+                }
+                (self.python.clone(), vec!["-I".into(), script("vajra_kb.py").to_string_lossy().into_owned(), "export".into()], Some(cwd.clone()))
+            }
+            Request::KbShow { id, repo } => {
+                // Only a record id (`kb-` and 6 lower hex) ever reaches the script's argv.
+                let ok = id.len() == 9 && id.starts_with("kb-") && id[3..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+                if !ok {
+                    return Err(BridgeError::Invalid(format!("not a kb record id: {id:?}")));
+                }
+                (
+                    self.python.clone(),
+                    vec!["-I".into(), script("vajra_kb.py").to_string_lossy().into_owned(), "show".into(), "--json".into(), id.clone()],
+                    Some(repo.clone()),
+                )
+            }
             Request::Doctor => (script("vajra-doctor.sh"), vec![], None),
             Request::Git { cwd, args } => {
                 let sub = args.first().map(String::as_str).unwrap_or("");
+                // `cat-file` only as `cat-file -t <rev>:<path>` or `cat-file blob <rev>:<path>`: one object read from
+                // git's store, never the working tree, never a filter or textconv (no `--filters`, `--textconv`,
+                // `--batch` or any other flag can be added), and replace refs are not followed.
+                if sub == "cat-file" {
+                    let ok = args.len() == 3
+                        && matches!(args[1].as_str(), "-t" | "blob")
+                        && !args[2].starts_with('-')
+                        && args[2].split_once(':').is_some_and(|(rev, path)| {
+                            // A full object id only (sha1 or sha256): no ref names, no `@{...}`, no `:/search`.
+                            matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) && !path.is_empty()
+                        });
+                    if !ok {
+                        return Err(BridgeError::Invalid("git cat-file is allowed only as -t or blob of one <full commit id>:<path>".into()));
+                    }
+                    let argv: Vec<String> =
+                        ["--no-pager", "--no-replace-objects", "-c", "core.fsmonitor=", "cat-file"].iter().map(|s| s.to_string()).chain(args[1..].iter().cloned()).collect();
+                    return Ok((self.git.clone(), argv, Some(cwd.clone())));
+                }
+                // `worktree` only as `worktree list --porcelain -z`: the one read-only form (US-1.4 import). No other
+                // `worktree` verb (add, move, remove, prune, repair, lock) and no other flag.
+                if sub == "worktree" {
+                    if args.len() != 4 || args[1] != "list" || args[2] != "--porcelain" || args[3] != "-z" {
+                        return Err(BridgeError::Invalid("git worktree is allowed only as list --porcelain -z".into()));
+                    }
+                    let mut argv = gitsafe::prefix();
+                    argv.extend(args.iter().cloned());
+                    return Ok((self.git.clone(), argv, Some(cwd.clone())));
+                }
                 if !GIT_READ_ONLY.contains(&sub) {
                     return Err(BridgeError::Invalid(format!("git subcommand not allowed: {sub}")));
                 }
@@ -236,12 +358,11 @@ impl Bridge {
                 }) {
                     return Err(BridgeError::Invalid(format!("git flag not allowed: {bad}")));
                 }
-                // No repo-configured helper ever runs: no fsmonitor hook, and diff
-                // skips diff.external and textconv drivers (a worktree's .git/config
-                // may have been written by an agent).
-                let mut argv: Vec<String> = ["--no-pager", "-c", "core.fsmonitor="].map(String::from).to_vec();
+                // No repo-configured helper ever runs (`gitsafe`): `run` isolates the call from the repo's config, so
+                // no filter, driver, hook or signer is defined; these flags are a second line for diff and log.
+                let mut argv = gitsafe::prefix();
                 argv.push(sub.to_string());
-                if sub == "diff" {
+                if sub == "diff" || sub == "log" {
                     argv.extend(["--no-ext-diff".to_string(), "--no-textconv".to_string()]);
                 }
                 // A submodule is never entered: its own config, hooks and filters are not the core's to run (16.6).
@@ -255,15 +376,43 @@ impl Bridge {
         })
     }
 
+    /// How long `req` may run: the bridge's timeout, but never longer than `HOLDS_KEY_TIMEOUT` for the key check.
+    pub fn timeout_for(&self, req: &Request) -> Duration {
+        match req {
+            Request::HoldsKey { .. } => self.timeout.min(HOLDS_KEY_TIMEOUT),
+            _ => self.timeout,
+        }
+    }
+
     pub fn run(&self, req: &Request) -> Result<Output, BridgeError> {
         let (program, argv, cwd) = self.plan(req)?;
         let stdin = match req {
             Request::VerifyDigest { input } => Some(input.as_slice()),
+            Request::HoldsKey { content } => Some(content.0.as_slice()),
             Request::FeaturesDef { features } => Some(features.as_slice()),
             _ => None,
         };
+        if let Request::Git { cwd: dir, args } = req {
+            // Every git call but `--version` runs with the repo's config files unread (`gitsafe::isolate`), under one
+            // deadline for the setup steps and the call.
+            let deadline = Instant::now() + self.timeout;
+            let iso = if !gitsafe::needs_isolation(args.first().map(String::as_str).unwrap_or("")) {
+                None
+            } else {
+                match gitsafe::isolate(&self.git, dir, self.home.as_deref(), self.git_scratch.as_deref(), deadline) {
+                    Ok(i) => Some(i),
+                    Err(not_run) => return Ok(not_run),
+                }
+            };
+            let env: Vec<(&str, &Path)> = match &iso {
+                Some(i) => i.env(),
+                None => gitsafe::base_env(),
+            };
+            let left = deadline.saturating_duration_since(Instant::now());
+            return run_process_env(&program, &argv, cwd.as_deref(), left, self.home.as_deref(), None, &env);
+        }
         let grace = req.is_campaign_write().then_some(KILL_GRACE);
-        run_process_inner(&program, &argv, cwd.as_deref(), self.timeout, self.home.as_deref(), stdin, &[], bridge_path(), grace)
+        run_process_inner(&program, &argv, cwd.as_deref(), self.timeout_for(req), self.home.as_deref(), stdin, &[], bridge_path(), grace)
     }
 }
 
@@ -286,8 +435,8 @@ impl Bridge {
         if timeout.is_zero() {
             return None;
         }
-        let argv: Vec<String> = ["--no-pager", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-C"].map(String::from).into_iter()
-            .chain([repo.to_string_lossy().into_owned()])
+        let argv: Vec<String> = gitsafe::prefix().into_iter()
+            .chain(["-C".to_string(), repo.to_string_lossy().into_owned()])
             .chain(["config", "--list", "--show-scope", "-z"].map(String::from))
             .collect();
         let out = run_process_env(&self.git, &argv, None, timeout, self.home.as_deref(), None, &[]).ok().filter(|o| o.exit() == Some(0) && !o.truncated)?;
@@ -341,8 +490,8 @@ impl Bridge {
         let result = (|| {
             let git = |args: &[&str], with_index: bool| -> Option<Output> {
                 let left = self.timeout.checked_sub(start.elapsed()).filter(|d| !d.is_zero())?;
-                let argv: Vec<String> = ["--no-pager", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-C"].map(String::from).into_iter()
-                    .chain([top.borrow().to_string_lossy().into_owned()])
+                let argv: Vec<String> = gitsafe::prefix().into_iter()
+                    .chain(["-C".to_string(), top.borrow().to_string_lossy().into_owned()])
                     .chain(args.iter().map(|a| a.to_string()))
                     .collect();
                 let alt = repo_objects.borrow().clone();
@@ -582,11 +731,7 @@ impl Bridge {
 
     /// Git on `git_dir` alone, with replace objects off and no fsmonitor or hook; exit 0 only.
     fn pinned_git(&self, git_dir: &Path, args: &[&str], stdin: Option<&[u8]>) -> Option<Output> {
-        let argv: Vec<String> = ["--no-pager", "--no-replace-objects", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"]
-            .iter()
-            .chain(args)
-            .map(|a| a.to_string())
-            .collect();
+        let argv: Vec<String> = gitsafe::prefix().into_iter().chain(["--no-replace-objects"].iter().chain(args).map(|a| a.to_string())).collect();
         let env = [("GIT_DIR", git_dir), ("GIT_NO_REPLACE_OBJECTS", Path::new("1")), ("GIT_CONFIG_GLOBAL", Path::new("/dev/null"))];
         run_process_env(&self.git, &argv, Some(git_dir), self.timeout, self.home.as_deref(), stdin, &env).ok().filter(|o| o.exit() == Some(0))
     }

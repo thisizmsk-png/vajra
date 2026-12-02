@@ -65,6 +65,17 @@ pub struct EngineRow {
     /// The one-click engine install may be offered (`setup_plan` with id `engine`): only once the security review has
     /// verified it in the catalog (C7), and not while an install is running. The plan decides fresh, update or Repair.
     pub one_click: bool,
+    /// Why there is no Terminal line (`command` is empty): `leftover_folder` (the skills folder exists with no
+    /// installer in it; the user removes it) or `no_bundled_engine` (a clean Mac and no pinned bundle in this build).
+    /// Null while a line is shown.
+    pub reason: Option<&'static str>,
+    /// What the shown line runs, so the small print says exactly that: `bundled` (checks the app's own engine copy,
+    /// puts it in the skills folder, runs its installer) or `skills_copy` (runs the copy already there). Null with no
+    /// line.
+    pub line: Option<&'static str>,
+    /// How many of the agents the installed engine's workflows call are not in Claude Code's agents folder. Null when
+    /// no engine copy is installed (it names them). The engine install adds them; nothing is replaced.
+    pub agents_missing: Option<usize>,
 }
 
 /// The engine-scripts row: `installed` is the file detection, `installing` whether the install lock is held now,
@@ -85,6 +96,9 @@ pub fn engine_row(installed: bool, installing: bool, interrupted: bool, marks: &
         command: cat.map(|c| c.engine_scripts.manual_command.clone()).unwrap_or_default(),
         state,
         one_click: !installing && cat.is_some_and(|c| c.engine_scripts.verified()),
+        reason: None,
+        line: None,
+        agents_missing: None,
     }
 }
 

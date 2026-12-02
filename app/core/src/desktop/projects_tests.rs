@@ -3,6 +3,9 @@ use std::fs;
 use serde_json::Value;
 
 use super::*;
+use crate::crew::redact::Redactor;
+use crate::sessions::SpawnSpec;
+use super::super::Run;
 
 fn setup(name: &str) -> (std::path::PathBuf, App) {
     let root = fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("vajra-projcmd-{name}-{}", std::process::id()));
@@ -192,5 +195,53 @@ fn a_folder_resolves_to_its_project_through_a_symlink_and_a_linked_worktree() {
     assert_eq!(app.project_list(false).unwrap()["projects"].as_array().unwrap().len(), 1);
     assert_eq!(id_of("/no/such/folder"), "p_unsorted");
     assert_eq!(err(app.project_for_folder("relative/dir"))["error"], "invalid_args");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn folder_is_git_says_whether_a_folder_is_a_repository_and_refuses_what_is_not_a_folder() {
+    let (root, app) = setup("isgit");
+    let git = repo(&root, "src/alpha");
+    assert_eq!(app.folder_is_git(&git).unwrap()["git"], true);
+    let plain = root.join("home/src/plain");
+    fs::create_dir_all(&plain).unwrap();
+    assert_eq!(app.folder_is_git(plain.to_str().unwrap()).unwrap()["git"], false);
+    // A `.git` that is only a claim (an empty folder, a file pointing elsewhere) is not a repository.
+    let claim = root.join("home/src/claim");
+    fs::create_dir_all(claim.join(".git")).unwrap();
+    assert_eq!(app.folder_is_git(claim.to_str().unwrap()).unwrap()["git"], false);
+    // Read only: asking registers nothing.
+    assert_eq!(app.project_list(false).unwrap()["projects"].as_array().unwrap().len(), 0);
+    assert_eq!(err(app.folder_is_git("relative/dir"))["error"], "invalid_args");
+    assert_eq!(err(app.folder_is_git("/no/such/folder"))["error"], "invalid_args");
+    let file = root.join("home/src/file.txt");
+    fs::write(&file, "x").unwrap();
+    assert_eq!(err(app.folder_is_git(file.to_str().unwrap()))["error"], "invalid_args");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn archive_is_refused_while_a_run_of_the_project_is_live_and_allowed_once_it_stops() {
+    // The window also refuses, but the core is the one that must: archiving retires the relays a live Run lead waits on.
+    let (root, app) = setup("liverun");
+    let a = repo(&root, "src/alpha");
+    let id = app.project_add(&a, false).unwrap()["project"]["id"].as_str().unwrap().to_string();
+    let other = app.project_add(&repo(&root, "src/beta"), false).unwrap()["project"]["id"].as_str().unwrap().to_string();
+    let sid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let cwd = std::path::PathBuf::from(&a);
+    let stream = format!("run-{sid}");
+    app.sup
+        .spawn(&stream, SpawnSpec { argv: vec!["sleep".into(), "30".into()], cwd: cwd.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() })
+        .unwrap();
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: "20261201-1000".into(), campaign: "c".into(), cwd: cwd.clone(), nonces: Redactor::default() });
+    app.record_run("20261201-1000", &cwd, sid, "c", true, 1).unwrap();
+    let e = err(app.project_archive(&id, None));
+    assert_eq!(e["error"], "project_has_live_run", "{e}");
+    assert_eq!(app.project_list(false).unwrap()["projects"].as_array().unwrap().len(), 2, "nothing was archived");
+    // Another project is not held by it.
+    app.project_archive(&other, None).unwrap();
+    app.stop_run("20261201-1000").unwrap();
+    app.sup.wait(&stream, std::time::Duration::from_secs(5)).unwrap();
+    app.project_archive(&id, None).unwrap();
     let _ = fs::remove_dir_all(root);
 }

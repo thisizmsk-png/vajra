@@ -3,25 +3,31 @@
 // idle: one status read and one stream window when the view opens, then it follows `changed` for its own stream, and
 // polls its status only while a turn is in flight.
 //
-// Every read and action goes through dgApi (FG-02c's project-keyed shapes, each action with its envelope). Until FG-02c
-// lands the core addresses these by a run of the project (`runId`), so a project with no run yet cannot be asked; the
-// view says so.
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import type { RefObject, UIEvent } from "react";
-import type { KeyboardEvent } from "react";
-import { Badge, Button, Icon, Kbd, ariaShortcut } from "../../../components/ui/base";
+// Every read and action goes through dgApi (FG-02c's project-keyed shapes, each action with its envelope). M6: the
+// Director-General is the project's lead chat agent before any run exists, so a registered project is asked by its id,
+// run or none. Only a folder the core has no project for yet needs a run of it; with neither, the view links to the
+// launcher.
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode, UIEvent } from "react";
+import { Badge, Button, Card, Icon, StatusDot, Text } from "../../../components/ui/base";
 import { S } from "../../../strings";
+import type { StatusKey } from "../../../strings";
 import { errorText } from "../../ipc";
-import type { InboxItem, LeadStatus } from "../../ipc";
+import type { InboxItem, Line, LeadStatus, Relay } from "../../ipc";
 import { useCurrentProject } from "../../projects/current";
+import { useProjects } from "../../projects/store";
+import { StopRunButton } from "../crew/RunControls";
 import { useCommands } from "../../palette";
 import { toHash } from "../../router";
 import { Empty, LoadingRows, Problem } from "../states";
 import type { ProposalOverride } from "../../accountsContract";
 import { Home } from "../home/Home";
+import { SandboxSheet } from "../settings/SandboxSheet";
 import { actionId, dg, envelope, useDgReload } from "./dgApi";
 import type { Outcome, Target } from "./dgApi";
-import { turns } from "./transcript";
+import { toolCalls, turnRows } from "./transcript";
+import { Composer } from "./Composer";
+import { SteerScopeContext } from "./steerScope";
 import "./dg.css";
 
 // The per-worker provider editor loads only for a proposal that carries workers (it brings the accounts and pickers with it).
@@ -30,21 +36,61 @@ const ProposalWorkers = lazy(() => import("./ProposalWorkers"));
 const END_SLACK_PX = 24;
 
 const WINDOW_ROWS = 400;
+/** Rows asked for each time the reader pages to earlier turns. */
+const PAGE_ROWS = 200;
+/** The most rows read in one go to close a gap between the held rows and the newest window. */
+const MAX_BRIDGE_ROWS = 20000;
 const BUSY_POLL_MS = 2000;
+/** How often the relay cards are read again while one is queued or held. */
+export const RELAY_POLL_MS = 3000;
 const EVENT_MIN_GAP_MS = 500;
 
 const sentence = (s: string) => (s ? s.slice(0, 1).toUpperCase() + s.slice(1) : s);
 
-export function DirectorGeneral() {
-  const { project, dgRun, proposals = [] } = useCurrentProject();
+/**
+ * `embedded`: the same conversation shown as a run's Lead on the Workers screen. It has the run's name over it, its
+ * workers as cards that open their chats, and no proposals or palette commands (the Director-General view has those).
+ */
+export type Embedded = { title: string; status?: ReactNode; agents: SubAgents; banner?: ReactNode; intro?: ReactNode; /** The run on screen, asked by its id when its folder is not a registered project. */ runId?: string };
+
+export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
+  const ctx = useCurrentProject();
+  const P = useProjects();
+  const { project, dgRun } = ctx;
+  const proposals = embedded ? [] : ctx.proposals ?? [];
+  // Who the view talks to (M6): a registered project by its core id, whether or not it has a run; else a run of the folder.
+  const coreProject = project?.registered ? project.id : null;
+  const runOnly = coreProject ? null : embedded?.runId ?? dgRun ?? null;
+  // One key for "the conversation this view is on": a switch of project or run resets the view.
+  const dgKey = coreProject ? `p:${coreProject}` : runOnly ? `r:${runOnly}` : null;
   const [st, setSt] = useState<LeadStatus | null>(null);
   const [loadErr, setLoadErr] = useState("");
   const [stream, setStream] = useState<string | null>(null);
   const [generation, setGeneration] = useState<number | null>(null);
-  const [lines, setLines] = useState<string[]>([]);
+  // The newest WINDOW_ROWS rows (re-read as the conversation grows), and the older rows the reader paged in above them.
+  // Every row keeps its stream seq, so a turn has the same id however many pages are held (V07).
+  const [tail, setTail] = useState<Line[]>([]);
+  const [older, setOlder] = useState<Line[]>([]);
+  const tailRef = useRef<Line[]>([]);
+  const olderRef = useRef<Line[]>([]);
+  olderRef.current = older;
+  /** The oldest seq the core still keeps for this stream; rows before the oldest held one exist while it is lower. */
+  const [firstSeq, setFirstSeq] = useState(0);
+  const [paging, setPaging] = useState<"" | "busy" | "failed">("");
+  /** Output arrived while the reader was away from the bottom. */
+  const [unseen, setUnseen] = useState(false);
+  const newest = useRef(-1);
+  const rows = useMemo(() => {
+    const from = tail[0]?.seq ?? Infinity;
+    return [...older.filter((r) => r.seq < from), ...tail];
+  }, [older, tail]);
+  const lines = useMemo(() => rows.map((r) => r.text), [rows]);
+  const hasEarlier = rows.length > 0 && rows[0].seq > firstSeq;
   const [echo, setEcho] = useState<string | null>(null);
   const [askId, setAskId] = useState<string | null>(null);
   const [askErr, setAskErr] = useState("");
+  // AC-3.4.10: the ask was refused because the OS sandbox is off; the window offers the reviewed change.
+  const [needsSandbox, setNeedsSandbox] = useState(false);
   const [sending, setSending] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const pane = useRef<HTMLDivElement>(null);
@@ -75,30 +121,65 @@ export function DirectorGeneral() {
     setStream(s);
   }, []);
 
+  const clearRows = useCallback(() => {
+    tailRef.current = [];
+    setTail([]); setOlder([]); setFirstSeq(0); setPaging(""); setUnseen(false);
+    newest.current = -1;
+  }, []);
+
   const readStream = useCallback(async (s: string) => {
     const n = ++reads.current.asked;
     try {
       const w = await dg.window(s, WINDOW_ROWS);
+      const got = Array.isArray(w?.lines) ? w.lines : [];
+      // The reader paged to earlier turns and the window moved on by more than it holds (the output came while the
+      // window was hidden, say): fetch the rows between what is held and the new window, so no hole opens.
+      const first0 = got[0]?.seq;
+      const bridge: Line[] = [];
+      if (first0 !== undefined && olderRef.current.length && tailRef.current.length) {
+        let next = tailRef.current[tailRef.current.length - 1].seq + 1;
+        while (next < first0 && bridge.length < MAX_BRIDGE_ROWS) {
+          const part = await dg.windowFrom(s, next, first0 - next);
+          if (s !== active.current) return;
+          const rows = (Array.isArray(part?.lines) ? part.lines : []).filter((l) => l.seq >= next && l.seq < first0);
+          if (!rows.length) break; // the core no longer keeps them
+          bridge.push(...rows);
+          next = rows[rows.length - 1].seq + 1;
+        }
+      }
       if (s !== active.current || n <= reads.current.applied) return;
       reads.current.applied = n;
-      setLines(Array.isArray(w?.lines) ? w.lines.map((l) => l.text) : []);
+      const top = got.length ? got[got.length - 1].seq : -1;
+      // Output the reader has not seen: newer than anything held, while they are reading further up.
+      if (newest.current >= 0 && top > newest.current && !atEnd.current) setUnseen(true);
+      newest.current = Math.max(newest.current, top);
+      setFirstSeq(Number.isSafeInteger(w?.first_seq) ? w.first_seq : 0);
+      // The tail is the newest window, so it slides forward as the conversation grows. Once the reader has paged to
+      // earlier turns, the rows that slid out of it join the held older rows: nothing between them is ever lost.
+      const first = got[0]?.seq;
+      if (first !== undefined) {
+        const slid = [...tailRef.current, ...bridge].filter((r) => r.seq < first);
+        if (slid.length) setOlder((o) => (o.length ? [...o, ...slid.filter((r) => r.seq > o[o.length - 1].seq)] : o));
+      }
+      tailRef.current = got;
+      setTail(got);
     } catch {
       /* the status line already says whether it can be reached; an unreadable window leaves the last one */
     }
   }, []);
 
-  // The run (so the project) the view is on now. `still(run, at)` holds while the view is on that run and nothing
-  // has switched since `at` (an epoch).
-  const onRun = useRef(dgRun);
-  onRun.current = dgRun;
-  const still = (run: string | null | undefined, at: number) => onRun.current === run && epoch.current === at;
+  // The conversation (project, or run of an unregistered folder) the view is on now. `still(key, at)` holds while the
+  // view is on it and nothing has switched since `at` (an epoch).
+  const onKey = useRef(dgKey);
+  onKey.current = dgKey;
+  const still = (key: string | null, at: number) => onKey.current === key && epoch.current === at;
   const readStatus = useCallback(async () => {
-    if (!dgRun) return;
+    if (!dgKey) return;
     const n = ++statusReads.current.asked;
     const at = epoch.current;
-    const current = () => onRun.current === dgRun && epoch.current === at && n > statusReads.current.applied;
+    const current = () => onKey.current === dgKey && epoch.current === at && n > statusReads.current.applied;
     try {
-      const s = await dg.status({ projectId: null, runId: dgRun });
+      const s = await dg.status({ projectId: coreProject, runId: runOnly });
       if (!current()) return;
       statusReads.current.applied = n;
       setSt(s);
@@ -110,10 +191,10 @@ export function DirectorGeneral() {
     } catch (e) {
       if (current()) setLoadErr(errorText(e));
     }
-  }, [dgRun, follow]);
+  }, [dgKey, coreProject, runOnly, follow]);
 
   useEffect(() => {
-    setSt(null); follow(null); setGeneration(null); setLines([]); setEcho(null); setAskId(null); setAskErr("");
+    setSt(null); follow(null); setGeneration(null); clearRows(); setEcho(null); setAskId(null); setAskErr("");
     void readStatus();
   }, [readStatus, follow]);
   useEffect(() => { if (stream) void readStream(stream); }, [stream, readStream]);
@@ -129,7 +210,44 @@ export function DirectorGeneral() {
     return () => clearInterval(t);
   }, [busy, readStatus, readStream, stream]);
 
-  const shown = turns(lines);
+  const shown = useMemo(() => turnRows(rows), [rows]);
+
+  // Older turns: the rows just before the oldest one held, asked for by seq (the same read the worker stream pages with).
+  // The scroll anchor is kept: what the reader was looking at stays where it was while rows land above it.
+  const anchor = useRef<{ height: number; top: number } | null>(null);
+  const earlier = async () => {
+    const s = active.current;
+    const first = rows[0]?.seq;
+    if (!s || first === undefined || paging === "busy" || first <= firstSeq) return;
+    const from = Math.max(firstSeq, first - PAGE_ROWS);
+    setPaging("busy");
+    try {
+      const w = await dg.windowFrom(s, from, first - from);
+      if (s !== active.current) return;
+      const got = (Array.isArray(w?.lines) ? w.lines : []).filter((l) => l.seq < first);
+      const el = pane.current;
+      if (el) anchor.current = { height: el.scrollHeight, top: el.scrollTop };
+      // The core may have dropped these rows meanwhile (its log is capped): then there is nothing earlier to show.
+      if (got.length === 0 && Number.isSafeInteger(w?.first_seq)) setFirstSeq(Math.max(firstSeq, w.first_seq, first));
+      setOlder((o) => [...got, ...o]);
+      setPaging("");
+    } catch {
+      if (s === active.current) setPaging("failed");
+    }
+  };
+  useLayoutEffect(() => {
+    const a = anchor.current;
+    const el = pane.current;
+    if (!a || !el) return;
+    anchor.current = null;
+    el.scrollTop = a.top + (el.scrollHeight - a.height);
+    lastTop.current = el.scrollTop;
+  }, [older]);
+  const toNewest = () => {
+    atEnd.current = true;
+    setUnseen(false);
+    pin();
+  };
   const lastYou = [...shown].reverse().find((t) => t.role === "you");
   const showEcho = echo !== null && lastYou?.text !== echo;
   // New lines, the reader's own question and a new proposal bring the end into view, but only while the reader is at
@@ -147,7 +265,7 @@ export function DirectorGeneral() {
     });
   }, []);
   useEffect(() => () => { if (frame.current) cancelAnimationFrame(frame.current); frame.current = 0; }, []);
-  useEffect(() => { if (atEnd.current) pin(); }, [lines.length, showEcho, proposals.length, pin]);
+  useEffect(() => { if (atEnd.current) pin(); }, [tail, showEcho, proposals.length, pin]);
   // A proposal's worker table and a long answer arrive after that scroll and push the newest turn (and Start run) below
   // the fold. While the reader is at the end, growth keeps them there; once they scroll up, nothing moves them.
   // A callback ref, not a mount effect: the column only exists once there is a project with a run, which can be long
@@ -166,29 +284,33 @@ export function DirectorGeneral() {
   // scroll event by its distance from the end would unpin on our own scroll when more content lands before the event.)
   const onScroll = (e: UIEvent<HTMLDivElement>) => {
     const s = e.currentTarget;
-    if (s.scrollHeight - s.scrollTop - s.clientHeight <= END_SLACK_PX) atEnd.current = true;
+    if (s.scrollHeight - s.scrollTop - s.clientHeight <= END_SLACK_PX) { atEnd.current = true; setUnseen(false); }
     else if (s.scrollTop < lastTop.current) atEnd.current = false;
     lastTop.current = s.scrollTop;
   };
 
   const available = st?.available === true;
   const canAsk = available && !busy && !sending;
-  // The core's id once it has answered with one (the T1 project id); the run serves the interim calls.
-  const target: Target = { projectId: st?.project_id ?? null, runId: dgRun ?? null };
+  // A registered project's core id; for an unregistered folder, the core's id once it has answered with one, and the run.
+  const target: Target = { projectId: coreProject ?? (runOnly ? st?.project_id ?? null : null), runId: runOnly };
+  // Commands go to the project when it is registered, else to the run: never the core's id for a run-only folder, which
+  // the status read has not proven is this view's.
+  const callTarget: Target = { projectId: coreProject, runId: runOnly };
 
   // Optimistic: the question shows at once (the composer clears its own draft) and the answer only confirms it. A refusal
   // takes the echo back and returns false, so the composer puts the text back. Returns whether the ask was taken.
   const send = async (raw: string): Promise<boolean> => {
     const text = raw.trim();
-    if (!dgRun || !text || !canAsk) return false;
-    const run = dgRun, at = epoch.current;
+    if (!dgKey || !text || !canAsk) return false;
+    const key = dgKey, at = epoch.current;
     setSending(true);
     setAskErr("");
     atEnd.current = true;
     setEcho(text);
-    const r = await dg.ask(target, envelope(target, actionId(), generation), text);
+    const r = await dg.ask(callTarget, envelope(target, actionId(), generation), text);
     setSending(false);
-    if (!still(run, at)) return false;
+    if (!still(key, at)) return false;
+    setNeedsSandbox(!r.ok && r.action === "enable_sandbox");
     if (!r.ok) { setEcho(null); setAskErr(r.outcome.text); return false; }
     setAskId(r.value.ask_id);
     if (typeof r.value.generation === "number") setGeneration(r.value.generation);
@@ -202,43 +324,46 @@ export function DirectorGeneral() {
   const onSend = useCallback((text: string) => sendRef.current(text), []);
   const cancel = async () => {
     if (!askId) return;
-    const run = dgRun, at = epoch.current;
-    const r = await dg.cancel(target, envelope(target, actionId(), null), askId);
-    if (!still(run, at)) return;
+    const key = dgKey, at = epoch.current;
+    const r = await dg.cancel(callTarget, envelope(target, actionId(), null), askId);
+    if (!still(key, at)) return;
     if (!r.ok) setAskErr(r.outcome.text);
     void readStatus();
   };
   const fresh = async () => {
-    if (!dgRun || busy) return;
-    const run = dgRun, at = epoch.current;
-    const r = await dg.newConversation(target, envelope(target, actionId(), generation));
-    if (!still(run, at)) return;
+    if (!dgKey || busy) return;
+    const key = dgKey, at = epoch.current;
+    const r = await dg.newConversation(callTarget, envelope(target, actionId(), generation));
+    if (!still(key, at)) return;
     if (!r.ok) { setAskErr(r.outcome.text); return; }
     setGeneration(r.value.generation);
     follow(r.value.stream);
-    setLines([]);
+    clearRows();
     setEcho(null);
   };
   const cancelRef = useRef(cancel);
   cancelRef.current = cancel;
   const onCancel = useCallback(() => void cancelRef.current(), []);
 
-  useCommands(dgRun ? [
+  useCommands(dgKey && !embedded ? [
     { id: "dg-ask", label: S.dg.ask, run: () => field.current?.focus() },
     { id: "dg-new", label: S.dg.newConversation, run: () => void fresh() },
   ] : []);
 
   const launch = project ? toHash("launch", {}, project.id) : "#/launch";
+  const setupHref = project ? toHash("launch", { setup: "1" }, project.id) : "#/launch";
   // No project yet (first run): there is no Director-General to talk to; the launcher is how a project begins.
-  if (!project) return <Home />;
+  if (!project && !embedded) return <Home />;
   const name = project?.name ?? "";
 
-  if (!dgRun) {
+  // A folder the core has no project for, and no run of it: nothing to address yet. A registered project never lands
+  // here (M6), run or none.
+  if (!dgKey) {
     return (
       <section className="v-screen v-dgv" aria-label={S.dg.title(name)}>
         <div className="v-dgv__state">
-          <Empty title={S.dg.noRun} action={<a className="v-dgv__link" href={launch}>{S.dg.startYourself}</a>}>
-            {S.dg.noRunHint}
+          <Empty title={S.dg.noProject} action={<a className="v-dgv__link" href={launch}>{S.dg.startYourself}</a>}>
+            {S.dg.noProjectHint}
           </Empty>
         </div>
         <Proposals items={proposals} target={target} />
@@ -249,93 +374,161 @@ export function DirectorGeneral() {
   const stateKey = !st ? null : !available ? "unavailable" : busy ? "thinking" : st.state === "running" ? "running" : "idle";
   const stateLine = !st ? "" : !available ? (st.read_only_reason ?? S.dg.state.unavailable) : busy ? sentence(st.reason && st.busy ? st.reason : S.dg.thinking) : sentence(st.reason ?? "");
 
+  const agents = embedded?.agents;
+  // The live runs this header can stop: the embedded run, else every live run of this project (or of this folder's run).
+  const stoppable = embedded?.runId ? [embedded.runId]
+    : Object.entries(P.liveRunInfo ?? {}).filter(([id, r]) => (project ? P.byCampaign[r.campaign] === project.id : id === runOnly)).map(([id]) => id);
   return (
-    <section className="v-screen v-dgv" aria-label={S.dg.title(name)}>
+    <section className={embedded ? "v-crew__pane v-dgv v-dgv--embedded" : "v-screen v-dgv"} aria-label={embedded ? embedded.title : S.dg.title(name)}>
       <header className="v-dgv__head">
         <div className="v-dgv__who">
-          <h1 className="v-dgv__name">{S.views.orch}</h1>
-          {stateKey && <span className={`v-dgv__state-line v-dgv__state-line--${stateKey}`}><i aria-hidden="true" />{stateLine}</span>}
+          {embedded ? <h2 className="v-dgv__name">{embedded.title}</h2> : <h1 className="v-dgv__name">{S.views.orch}</h1>}
+          {embedded?.status}
+          {stateKey && (!embedded || stateKey === "thinking" || stateKey === "unavailable") && <span className={`v-dgv__state-line v-dgv__state-line--${stateKey}`}><i aria-hidden="true" />{stateLine}</span>}
         </div>
         <div className="v-dgv__acts">
           {generation !== null && <span className="v-dgv__gen" title={S.dg.generationHint}>{S.dg.generation(generation)}</span>}
           <Button size="sm" variant="ghost" disabled={busy || !available} onClick={() => void fresh()}>{S.dg.newConversation}</Button>
-          <a className="v-dgv__link" href={launch}>{S.dg.startYourself}</a>
+          {/* P-03: only the human stops a run, from here; the Director-General itself never can. */}
+          {stoppable.map((r) => <StopRunButton key={r} runId={r} />)}
+          {!embedded && <a className="v-dgv__link" href={launch}>{S.dg.startYourself}</a>}
         </div>
       </header>
+      {embedded?.banner}
 
       {loadErr && !st && <div className="v-dgv__state"><Problem title={S.dg.loadFailed} detail={loadErr} retry={() => void readStatus()} /></div>}
 
       <div className="v-dgv__scroll" ref={pane} onScroll={onScroll}>
         <div className="v-dgv__col" ref={col}>
+          {embedded && <p className="v-subagents__lede">{S.dg.leadIs}</p>}
+          {embedded?.intro}
+          {!embedded && ctx.setup && <SetupStep href={setupHref} next={ctx.setupNext ?? "other"} />}
+          {agents && <SubAgentList agents={agents} />}
           <div role="log" aria-label={S.dg.transcript} aria-live="polite" className="v-dgv__log">
             {shown.length === 0 && !showEcho && st && (
-              <div className="v-dgv__empty"><p className="v-dgv__empty-t">{S.dg.empty}</p><p>{S.dg.emptyHint}</p></div>
+              <div className="v-dgv__empty"><p className="v-dgv__empty-t">{S.dg.empty}</p><p>{embedded ? S.dg.emptyHintLead : S.dg.emptyHint}</p></div>
             )}
-            {shown.map((t, i) => <TurnView key={i} role={t.role} text={t.text} />)}
+            {hasEarlier && (
+              <div className="v-dgv__earlier">
+                <Button size="sm" variant="ghost" busy={paging === "busy"} onClick={() => void earlier()}>{S.dg.showEarlier}</Button>
+                {paging === "failed" && <span role="alert" className="v-dgv__err">{S.dg.earlierFailed}</span>}
+              </div>
+            )}
+            {shown.map((t) => <TurnView key={t.id} role={t.role} text={t.text} agents={agents} />)}
             {showEcho && <TurnView role="you" text={echo!} />}
             {busy && <p className="v-dgv__thinking" role="status"><i aria-hidden="true" />{S.dg.thinking}</p>}
           </div>
-          <Proposals items={proposals} target={target} />
+          {needsSandbox && <SandboxOffer onOn={() => { setNeedsSandbox(false); setAskErr(""); }} />}
+          {unseen && (
+            <div className="v-dgv__fresh">
+              <Button size="sm" variant="secondary" onClick={toNewest}>{S.dg.newOutput}</Button>
+            </div>
+          )}
+          {!embedded && <Relays target={callTarget} tick={tail.length + (busy ? 1 : 0)} />}
+          <Proposals items={proposals} target={target} setupHref={ctx.setup ? setupHref : undefined} />
           <div aria-hidden="true" />
         </div>
       </div>
 
-      <Composer field={field} available={available} canAsk={canAsk} cancellable={busy && !!askId} sending={sending} askErr={askErr} onSend={onSend} onCancel={onCancel} />
+      {/* Beside the box: which project this message goes to (embedded, the Workers screen already says it with the run). */}
+      {(() => {
+        const box = (
+          <Composer id={embedded ? "lead-ask" : "dg-ask"} label={S.dg.ask} placeholder={embedded ? S.dg.askLeadPlaceholder : S.dg.askPlaceholder}
+            field={field} available={available} canAsk={canAsk} cancellable={busy && !!askId} sending={sending} askErr={askErr} onSend={onSend} onCancel={onCancel}
+            draftKey={`${embedded ? "lead" : "dg"}:${dgKey}`} key={`${embedded ? "lead" : "dg"}:${dgKey}`} />
+        );
+        return embedded || !project ? box : <SteerScopeContext.Provider value={{ project: project.name, run: null }}>{box}</SteerScopeContext.Provider>;
+      })()}
     </section>
   );
 }
 
-type ComposerProps = {
-  field: RefObject<HTMLTextAreaElement>;
-  available: boolean;
-  canAsk: boolean;
-  cancellable: boolean;
-  sending: boolean;
-  askErr: string;
-  /** Resolves to whether the ask was taken; false puts the text back. */
-  onSend: (text: string) => Promise<boolean>;
-  onCancel: () => void;
-};
-
-/** The composer owns its draft and takes only stable props, so a streaming transcript re-rendering its parent never
- *  re-renders it, and a keystroke re-renders nothing else. */
-const Composer = memo(function Composer({ field, available, canAsk, cancellable, sending, askErr, onSend, onCancel }: ComposerProps) {
-  const [draft, setDraft] = useState("");
-  const submit = async () => {
-    const text = draft;
-    if (!text.trim() || !canAsk) return;
-    setDraft("");
-    if (!(await onSend(text))) setDraft((now) => now || text);
-  };
-  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(); }
-  };
+/** The sandbox is off (AC-3.4.10): a "Turn on the sandbox" action that opens the reviewed change right here. After a
+ *  passing check the refusal clears and the user can ask again. */
+function SandboxOffer({ onOn }: { onOn: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [on, setOn] = useState(false);
   return (
-    <form className="v-dgv__composer" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-      <div className="v-dgv__box">
-        <label className="v-sr" htmlFor="dg-ask">{S.dg.ask}</label>
-        <textarea id="dg-ask" ref={field} className="v-dgv__field" rows={2} value={draft} placeholder={S.dg.askPlaceholder}
-          onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey} readOnly={!available}
-          aria-disabled={!available || undefined} aria-describedby={askErr ? "dg-ask-err" : undefined}
-          aria-keyshortcuts={ariaShortcut(["⌘", "↵"])} />
-        <div className="v-dgv__bar">
-          {askErr ? <span id="dg-ask-err" className="v-dgv__err" role="alert">{askErr}</span> : <span className="v-dgv__hint"><Kbd keys={["⌘", "↵"]} decorative /></span>}
-          {cancellable
-            ? <Button size="sm" variant="secondary" onClick={onCancel}>{S.dg.cancel}</Button>
-            : <Button size="sm" variant="primary" type="submit" disabled={!canAsk || !draft.trim()} busy={sending}>{S.dg.send}</Button>}
-        </div>
-      </div>
-    </form>
+    <Card className="v-dgv__sandbox">
+      {!open && <Button size="sm" onClick={() => setOpen(true)}>{S.sandbox.turnOn}</Button>}
+      {open && <SandboxSheet start done={(r) => { if (r.outcome === "applied") setOn(true); }} />}
+      {on && <Button size="sm" variant="ghost" onClick={onOn}>{S.dg.sandboxAskAgain}</Button>}
+    </Card>
   );
-});
+}
 
-const TurnView = memo(function TurnView({ role, text }: { role: "you" | "dg" | "tool" | "error"; text: string }) {
+/** A sub-agent the Lead can link to: its readable name, its status and how to open its chat. */
+export type SubAgent = { id: string; name: string; task: string | null; status: StatusKey; statusLabel: string; last?: string };
+/** What an embedded Lead chat knows about the run's workers. */
+export type SubAgents = { list: SubAgent[]; open: (id: string) => void };
+
+/** A link to one worker's chat: who, what it is on, its status and, while it works, its newest line. */
+export function SubAgentCard({ agent, verb, text, onOpen, href }: { agent: SubAgent | null; verb: string; text?: string; onOpen?: () => void; href?: string }) {
+  const body = (
+    <>
+      <span className="v-subagent__top">
+        <span className="v-subagent__verb">{verb}</span>
+        <span className="v-subagent__name">{agent?.name ?? ""}</span>
+        {/* A worker this run's tree does not list (another run's, or gone) has no status to show. */}
+        {agent?.statusLabel && <StatusDot status={agent.status} label={agent.statusLabel} className="v-subagent__dot" />}
+      </span>
+      {agent?.task && <span className="v-subagent__task">{agent.task}</span>}
+      {text && <span className="v-subagent__text">{text}</span>}
+      {!text && agent?.last && <span className="v-subagent__text">{agent.last}</span>}
+      <span className="v-subagent__open">{S.dg.openChat}</span>
+    </>
+  );
+  return onOpen
+    ? <button type="button" className="v-subagent" onClick={onOpen}>{body}</button>
+    : <a className="v-subagent" href={href}>{body}</a>;
+}
+
+/** While setup is unfinished: one line naming the step that needs you, and the way to it. Beside the chat, never in
+ *  place of it. A run can't start until setup is done; asking and getting a proposal work now. */
+function SetupStep({ href, next }: { href: string; next: string }) {
+  return (
+    <p className="v-dgv__setup" role="status">
+      <span>{S.dg.setup.next[next] ?? S.dg.setup.next.other}</span>
+      <a className="v-dgv__link" href={href}>{S.dg.setup.open}</a>
+    </p>
+  );
+}
+
+/** Every worker of the run as a card that opens its chat. */
+export function SubAgentList({ agents }: { agents: SubAgents }) {
+  if (agents.list.length === 0) return null;
+  return (
+    <section className="v-subagents" aria-label={S.dg.startedWorkers(agents.list.length)}>
+      <p className="v-subagents__lede">{S.dg.startedWorkers(agents.list.length)}</p>
+      <ul className="v-subagents__list">
+        {agents.list.map((a) => <li key={a.id}><SubAgentCard agent={a} verb={S.dg.workerVerb.start} onOpen={() => agents.open(a.id)} /></li>)}
+      </ul>
+    </section>
+  );
+}
+
+const TurnView = memo(function TurnView({ role, text, agents }: { role: "you" | "dg" | "tool" | "error"; text: string; agents?: SubAgents }) {
   if (role === "tool") {
+    // A call that messaged, redirected, inspected or stopped a worker is a card that opens that worker's chat; the rest
+    // fold away as before.
+    const calls = toolCalls(text);
+    const rest = calls.filter((c) => !c.worker).map((c) => c.line);
     return (
-      <details className="v-turn v-turn--tool">
-        <summary>{S.dg.tools}</summary>
-        <p className="v-turn__t">{text}</p>
-      </details>
+      <>
+        {calls.filter((c) => c.worker).map((c, i) => {
+          const a = agents?.list.find((w) => w.id === c.worker || w.id === `agent:${c.worker}`) ?? null;
+          const shown = a ?? { id: c.worker!, name: c.worker!.replace(/^agent:/, ""), task: null, status: "unknown" as StatusKey, statusLabel: "" };
+          const open = a && agents ? () => agents.open(a.id) : undefined;
+          return <SubAgentCard key={i} agent={shown} verb={S.dg.workerVerb[c.action]} text={c.text ?? undefined}
+            onOpen={open} href={open ? undefined : toHash("crew", { worker: shown.id.replace(/^agent:/, "") })} />;
+        })}
+        {rest.length > 0 && (
+          <details className="v-turn v-turn--tool">
+            <summary>{S.dg.tools}</summary>
+            <p className="v-turn__t">{rest.join("\n")}</p>
+          </details>
+        )}
+      </>
     );
   }
   const who = role === "you" ? S.dg.you : role === "error" ? S.dg.problem : S.views.orch;
@@ -347,12 +540,78 @@ const TurnView = memo(function TurnView({ role, text }: { role: "you" | "dg" | "
   );
 });
 
-function Proposals({ items, target }: { items: InboxItem[]; target: Target }) {
+/**
+ * The Director-General's messages to run leads (bhishma steer verdict M4): the run, the exact text and where it is.
+ * A held one (M3: no message of yours asked for it) waits for you to send or drop it; nothing reaches the Run lead
+ * before that. Read again whenever the conversation moves, so a card follows its message to delivered or expired.
+ */
+function Relays({ target, tick }: { target: Target; tick: number }) {
+  const [items, setItems] = useState<Relay[]>([]);
+  const [again, setAgain] = useState(0);
+  const projectId = target.projectId;
+  useEffect(() => {
+    let live = true;
+    dg.relays({ projectId, runId: null }).then((r) => { if (live) setItems(r); }, () => { /* the chat itself shows reachability */ });
+    return () => { live = false; };
+  }, [projectId, tick, again]);
+  // A queued or held relay settles in the core on its own (delivered, expired, refused), often after the chat turn has
+  // ended and nothing above changes: keep reading while one is open, busy or not (steering PR review).
+  const open = items.some((r) => r.state === "queued" || r.state === "awaiting_human_confirm");
+  useEffect(() => {
+    if (!open) return;
+    const t = setInterval(() => setAgain((n) => n + 1), RELAY_POLL_MS);
+    return () => clearInterval(t);
+  }, [open]);
+  if (items.length === 0) return null;
+  return (
+    <section className="v-props" aria-label={S.dg.relay.list}>
+      {items.map((r) => <RelayCard key={r.action_id} item={r} onSettled={() => setAgain((n) => n + 1)} />)}
+    </section>
+  );
+}
+
+function RelayCard({ item, onSettled }: { item: Relay; onSettled: () => void }) {
+  const [out, setOut] = useState<Outcome | null>(null);
+  const held = item.state === "awaiting_human_confirm";
+  const pending = out?.kind === "pending";
+  const act = async (what: "send" | "drop") => {
+    if (pending) return;
+    setOut({ kind: "pending", text: S.dg.receipt.pending });
+    const r = what === "send" ? await dg.confirmRelay(item.action_id) : await dg.cancelRelay(item.action_id);
+    setOut(r);
+    onSettled();
+  };
+  return (
+    <article className={held ? "v-prop" : "v-prop v-prop--quiet"} aria-label={S.dg.relay.card(item.run_id)}>
+      <header className="v-prop__head">
+        <h2 className="v-prop__t">{S.dg.relay.runLead(item.run_id)}</h2>
+        {held && <Badge status="warning">{S.board.needsYou}</Badge>}
+      </header>
+      <p className="v-prop__label">{S.dg.relay.text}</p>
+      <p className="v-prop__ask">{item.text}</p>
+      <dl className="v-prop__kv">
+        <dt>{S.dg.relay.to}</dt><dd>{S.dg.relay.runLead(item.run_id)}</dd>
+        <dt>{S.dg.relay.status}</dt><dd>{S.dg.relay.state[item.state] ?? item.state}</dd>
+      </dl>
+      {held && <p className="v-props__lede">{S.dg.relay.heldHint}</p>}
+      {(held || out) && (
+        <footer className="v-prop__foot">
+          <p role="status" className={out ? `v-prop__out v-prop__out--${out.kind}` : "v-prop__out"}>{out?.text ?? ""}</p>
+          {held && <Button size="sm" variant="ghost" disabled={pending} onClick={() => void act("drop")}>{S.dg.relay.drop}</Button>}
+          {held && <Button size="sm" variant="primary" disabled={pending} onClick={() => void act("send")}>{S.dg.relay.send}</Button>}
+        </footer>
+      )}
+    </article>
+  );
+}
+
+/** `setupHref`: setup is unfinished, so Start is held and the card links to the step that needs you. */
+function Proposals({ items, target, setupHref }: { items: InboxItem[]; target: Target; setupHref?: string }) {
   if (items.length === 0) return null;
   return (
     <section className="v-props" aria-label={S.dg.proposals}>
       <p className="v-props__lede">{S.dg.proposalLede}</p>
-      {items.map((p) => <ProposalCard key={p.id} item={p} target={target} />)}
+      {items.map((p) => <ProposalCard key={p.id} item={p} target={target} setupHref={setupHref} />)}
     </section>
   );
 }
@@ -372,7 +631,8 @@ function threadLine(workers: unknown): string | null {
   return n === 0 ? null : S.dg.threadCount(n, [...by].map(([r, c]) => `${c} ${r}`).join(", "));
 }
 
-function ProposalCard({ item, target }: { item: InboxItem; target: Target }) {
+function ProposalCard({ item, target, setupHref }: { item: InboxItem; target: Target; setupHref?: string }) {
+  const whyId = useId();
   const [out, setOut] = useState<Outcome | null>(null);
   // One action id per click. After an unknown outcome the same click is retried with the same id, so the core answers
   // it once (it may already have started); any settled answer retires the id.
@@ -416,8 +676,10 @@ function ProposalCard({ item, target }: { item: InboxItem; target: Target }) {
       )}
       <footer className="v-prop__foot">
         <p role="status" className={out ? `v-prop__out v-prop__out--${out.kind}` : "v-prop__out"}>{out?.text ?? ""}</p>
+        {/* A held Start says why, with the way to fix it: never a dead button. */}
+        {setupHref && !out && <span id={whyId} className="v-prop__hold">{S.dg.startNeedsSetup} <a className="v-dgv__link" href={setupHref}>{S.dg.setup.open}</a></span>}
         <Button size="sm" variant="ghost" disabled={pending || settled} onClick={() => void act("dismiss")}>{S.dg.dismiss}</Button>
-        <Button size="sm" variant="primary" disabled={pending || settled} onClick={() => void act("start")}>{S.dg.start}</Button>
+        <Button size="sm" variant="primary" disabled={pending || settled || !!setupHref} aria-describedby={setupHref && !out ? whyId : undefined} onClick={() => void act("start")}>{S.dg.start}</Button>
       </footer>
     </article>
   );

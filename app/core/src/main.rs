@@ -8,14 +8,15 @@
 //! data with `tail` / `read_spill`.
 //!
 //! ADR-9: closing the window hides it; runs keep going in this process.
-//! The menu bar item and the Cmd-Q prompt are M4.
+//! A menu bar item shows the live run count (POS-2.1), and a quit with runs live asks first (POS-2.1a); the decisions
+//! and the words are in `quit_gate`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
 use std::time::Instant;
 
-use tauri::{Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent, State, WindowEvent, webview::PageLoadEvent};
 
 use vajra_desktop::control::{self, mcp};
 use serde_json::Value;
@@ -133,6 +134,47 @@ fn labs_set(app: State<'_, App>, project: String, on: bool) -> Res {
     app.labs_set(&project, on)
 }
 
+// The Files panel (desktop/files.rs): read-only, one project's folder or one of its run worktrees. The UI names the
+// project and the worktree; the core picks the root and checks every path against it.
+
+#[tauri::command(async)]
+fn files_roots(app: State<'_, App>, project_id: String) -> Res {
+    app.files_roots(&project_id)
+}
+
+#[tauri::command(async)]
+fn files_list(app: State<'_, App>, project_id: String, worktree: Option<String>, path: String, show_ignored: bool) -> Res {
+    app.files_list(&project_id, worktree.as_deref(), &path, show_ignored)
+}
+
+#[tauri::command(async)]
+fn files_index(app: State<'_, App>, project_id: String, worktree: Option<String>) -> Res {
+    app.files_index(&project_id, worktree.as_deref())
+}
+
+#[tauri::command(async)]
+fn files_read(app: State<'_, App>, project_id: String, worktree: Option<String>, path: String) -> Res {
+    app.files_read(&project_id, worktree.as_deref(), &path)
+}
+
+#[tauri::command(async)]
+fn files_changed(app: State<'_, App>, project_id: String, worktree: Option<String>) -> Res {
+    app.files_changed(&project_id, worktree.as_deref())
+}
+
+/// Open a web link from a rendered Markdown file, once the person confirmed it in the UI. http and https only.
+#[tauri::command(async)]
+fn files_open_link(url: String) -> Res {
+    vajra_desktop::files::link::open_link(&url)
+        .map(|()| serde_json::json!({"opened": true}))
+        .map_err(|e| serde_json::json!({"error": "invalid_args", "detail": e.to_string()}))
+}
+
+#[tauri::command(async)]
+fn files_diff(app: State<'_, App>, project_id: String, worktree: Option<String>, path: String) -> Res {
+    app.files_diff(&project_id, worktree.as_deref(), &path)
+}
+
 /// Settings: the disk the worker copies use. A walk of the copies' folder, off the event thread.
 #[tauri::command(async)]
 fn worker_disk(app: State<'_, App>) -> Res {
@@ -185,13 +227,27 @@ fn act_start_run(app: State<'_, App>, envelope: Envelope, ask: String, max_round
 
 /// The Director-General's actions as receipts (FG-02c, decision Q2); see `desktop::lead_acts`.
 #[tauri::command(async)]
-fn act_ask_lead(app: State<'_, App>, envelope: Envelope, run_id: String, text: String) -> Value {
-    app.act_ask_lead(&envelope, &run_id, &text)
+fn act_ask_lead(app: State<'_, App>, envelope: Envelope, run_id: Option<String>, project_id: Option<String>, text: String) -> Value {
+    match (run_id, project_id) {
+        (Some(r), None) => app.act_ask_lead(&envelope, &r, &text),
+        (None, Some(p)) => app.act_ask_lead_for_project(&envelope, &p, &text),
+        _ => one_target_refused(),
+    }
 }
 
 #[tauri::command(async)]
-fn act_new_conversation(app: State<'_, App>, envelope: Envelope, run_id: String) -> Value {
-    app.act_new_conversation(&envelope, &run_id)
+fn act_new_conversation(app: State<'_, App>, envelope: Envelope, run_id: Option<String>, project_id: Option<String>) -> Value {
+    match (run_id, project_id) {
+        (Some(r), None) => app.act_new_conversation(&envelope, &r),
+        (None, Some(p)) => app.act_new_conversation_for_project(&envelope, &p),
+        _ => one_target_refused(),
+    }
+}
+
+/// An act with both or neither of `runId` and `projectId`: refused before anything is stored, as an act whose target
+/// cannot be resolved is (`receipt: null`).
+fn one_target_refused() -> Value {
+    serde_json::json!({"receipt": null, "error": {"error": "invalid_args", "detail": "give runId or projectId"}})
 }
 
 #[tauri::command(async)]
@@ -231,8 +287,23 @@ fn project_for_folder(app: State<'_, App>, path: String) -> Res {
 }
 
 #[tauri::command(async)]
+fn folder_is_git(app: State<'_, App>, path: String) -> Res {
+    app.folder_is_git(&path)
+}
+
+#[tauri::command(async)]
 fn project_discover(app: State<'_, App>, extra: Option<Vec<String>>) -> Res {
     app.project_discover(&extra.unwrap_or_default())
+}
+
+#[tauri::command(async)]
+fn import_scan(app: State<'_, App>, extra: Option<Vec<String>>) -> Res {
+    app.import_scan(&extra.unwrap_or_default())
+}
+
+#[tauri::command(async)]
+fn import_confirm(app: State<'_, App>, items: Vec<serde_json::Value>) -> Res {
+    app.import_confirm(&items)
 }
 
 #[tauri::command(async)]
@@ -318,6 +389,17 @@ fn provider_list(app: State<'_, App>) -> Res {
 #[tauri::command(async)]
 fn provider_accounts(app: State<'_, App>) -> Res {
     app.provider_accounts()
+}
+
+/// Per-project agent settings (default, per-role choice, allowed set), read from and saved to the preferences store.
+#[tauri::command(async)]
+fn provider_agents(app: State<'_, App>, project_id: String) -> Res {
+    app.provider_agents(&project_id)
+}
+
+#[tauri::command(async)]
+fn provider_agents_save(app: State<'_, App>, project_id: String, agents: Value) -> Res {
+    app.provider_agents_save(&project_id, agents)
 }
 
 /// Stored API keys (D3). The key arrives once, goes to the Keychain through stdin, and is never sent back: every answer
@@ -521,6 +603,25 @@ fn setup_run(app: State<'_, App>, id: String, token: String) -> Res {
     app.setup_run(&id, &token)
 }
 
+/// AC-3.4.10: the exact change that turns on Claude Code's OS sandbox with the engine's policy, as a list of changes.
+/// Read only. Main window only: the app manifest guards it and only the main window's capability allows it.
+#[tauri::command(async)]
+fn sandbox_plan(app: State<'_, App>) -> Res {
+    app.sandbox_plan()
+}
+
+/// The user's Apply click on the sandbox plan whose hash is `hash`: a single-use consent token. Main window only.
+#[tauri::command(async)]
+fn sandbox_consent(app: State<'_, App>, hash: String) -> Res {
+    app.sandbox_consent(&hash)
+}
+
+/// Apply the consented sandbox change: backup, atomic merge, doctor, rollback on failure. Main window only.
+#[tauri::command(async)]
+fn sandbox_apply(app: State<'_, App>, token: String) -> Res {
+    app.sandbox_apply(&token)
+}
+
 /// A CLI's own sign-in in a user terminal tab. The UI names a catalog harness id, never a program; the core builds the
 /// argv from the compiled catalog and the binary detection found.
 #[tauri::command(async)]
@@ -667,6 +768,21 @@ fn cancel_stop(app: State<'_, App>, action_id: String) -> Res {
 }
 
 #[tauri::command(async)]
+fn confirm_relay(app: State<'_, App>, action_id: String) -> Res {
+    app.confirm_relay(&action_id)
+}
+
+#[tauri::command(async)]
+fn cancel_relay(app: State<'_, App>, action_id: String) -> Res {
+    app.cancel_relay(&action_id)
+}
+
+#[tauri::command(async)]
+fn relays(app: State<'_, App>, project_id: Option<String>, run_id: Option<String>) -> Res {
+    app.relays(project_id.as_deref(), run_id.as_deref())
+}
+
+#[tauri::command(async)]
 fn resume_worker(app: State<'_, App>, worker: String) -> Res {
     app.resume_worker(&worker)
 }
@@ -681,14 +797,44 @@ fn kb_search(app: State<'_, App>, query: String, k: u32, repo: String) -> Res {
     app.kb_search(&query, k, &repo)
 }
 
+/// J7 Memory inbox (AC-7.1.1): read-only. There is no approval command: approving, rejecting and forgetting happen in
+/// the owner's own terminal through the engine's human gate (AC-7.1.7).
+#[tauri::command(async)]
+fn memory_inbox(app: State<'_, App>, repo: String) -> Res {
+    app.memory_inbox(&repo)
+}
+
+/// J7 Rules (AC-7.2.1): read-only; Retire and Supersede happen in the owner's own terminal (AC-7.2.2).
+#[tauri::command(async)]
+fn memory_rules(app: State<'_, App>, repo: String) -> Res {
+    app.memory_rules(&repo)
+}
+
+/// J7 Rules (AC-7.2.3): the read-only stale flag of the visible rules.
+#[tauri::command(async)]
+fn memory_rules_stale(app: State<'_, App>, repo: String, ids: Vec<String>) -> Res {
+    app.memory_rules_stale(&repo, &ids)
+}
+
 #[tauri::command(async)]
 fn take_over(app: State<'_, App>, stream: String, on: bool) -> Res {
     app.take_over(&stream, on)
 }
 
+/// Keys the human typed or pasted into a run's terminal; refused unless they turned Take over on for it (P-01).
 #[tauri::command(async)]
-fn ask_lead(app: State<'_, App>, run_id: String, text: String) -> Res {
-    app.ask_lead(&run_id, &text)
+fn run_input(app: State<'_, App>, stream: String, data: String, paste: Option<bool>) -> Res {
+    app.run_input(&stream, &data, paste.unwrap_or(false))
+}
+
+/// By run (`runId`) or, with no run, by project (`projectId`, M6): exactly one of them.
+#[tauri::command(async)]
+fn ask_lead(app: State<'_, App>, run_id: Option<String>, project_id: Option<String>, text: String) -> Res {
+    match (run_id, project_id) {
+        (Some(r), None) => app.ask_lead(&r, &text),
+        (None, Some(p)) => app.ask_lead_for_project(&p, &text),
+        _ => Err(serde_json::json!({"error": "invalid_args", "detail": "give runId or projectId"})),
+    }
 }
 
 #[tauri::command(async)]
@@ -719,10 +865,15 @@ fn dismiss_proposal(app: State<'_, App>, id: String) -> Res {
     app.dismiss_proposal(&id)
 }
 
-/// ADR-15 2.5: the Director-General of the run's project starts a new conversation (generation n+1).
+/// ADR-15 2.5: the Director-General of the run's project, or of `projectId` with no run (M6), starts a new conversation
+/// (generation n+1). Exactly one of them.
 #[tauri::command(async)]
-fn new_conversation(app: State<'_, App>, run_id: String) -> Res {
-    app.new_conversation(&run_id)
+fn new_conversation(app: State<'_, App>, run_id: Option<String>, project_id: Option<String>) -> Res {
+    match (run_id, project_id) {
+        (Some(r), None) => app.new_conversation(&r),
+        (None, Some(p)) => app.new_conversation_for_project(&p),
+        _ => Err(serde_json::json!({"error": "invalid_args", "detail": "give runId or projectId"})),
+    }
 }
 
 #[tauri::command(async)]
@@ -730,7 +881,18 @@ fn active_runs(app: State<'_, App>) -> Res {
     app.active_runs()
 }
 
-/// ADR-15 D5: the run caps (1 per project, `max_runs` in the app, the worker ceiling).
+#[tauri::command(async)]
+fn run_failures(app: State<'_, App>) -> Res {
+    app.run_failures()
+}
+
+/// Stop a run this app started, by its run id (a live run only; anything else is refused).
+#[tauri::command(async)]
+fn stop_run(app: State<'_, App>, run_id: String) -> Res {
+    app.stop_run(&run_id)
+}
+
+/// ADR-15 D5a: the run caps (`max_runs` in the app, the worker ceiling; no cap per project).
 #[tauri::command(async)]
 fn run_limits(app: State<'_, App>) -> Res {
     app.run_limits()
@@ -812,6 +974,15 @@ fn main() {
         })
         .manage(Terminals::with(Default::default(), std::sync::Arc::new(UserPathEnv::app(home.clone()))))
         .setup(move |a| {
+            // V162-6: the main window is built here, from its entry in tauri.conf.json (`create: false` there), so that
+            // it never leaves the app: a top-level navigation must stay on the app's own origin, and no new window
+            // opens at all. A web link goes to the browser only through `files_open_link`, after the person confirms.
+            let conf = a.config().app.windows.iter().find(|w| w.label == "main").cloned().ok_or("no main window in tauri.conf.json")?;
+            let dev = if tauri::is_dev() { a.config().build.dev_url.clone() } else { None };
+            tauri::WebviewWindowBuilder::from_config(a.handle(), &conf)?
+                .on_navigation(move |url| app_origin(url, dev.as_ref()))
+                .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+                .build()?;
             let handle = a.handle().clone();
             // The packed engine (D7) is a bundle resource; without a resource dir the engine install is not offered.
             if let Ok(dir) = handle.path().resource_dir() {
@@ -833,7 +1004,12 @@ fn main() {
             // shortly after launch without opening the Providers page (a slow Keychain delays nothing else).
             let discover = handle.clone();
             std::thread::spawn(move || discover.state::<App>().discover_usage_accounts());
+            // The menu bar item (POS-2.1). Without it the app still works; the window and the Dock icon stay.
+            if let Err(e) = build_tray(&handle) {
+                eprintln!("vajra-desktop: menu bar item: {e}");
+            }
             std::thread::spawn(move || {
+                let mut shown: Option<vajra_desktop::quit_gate::TrayModel> = None;
                 #[cfg(target_os = "macos")]
                 let mut nap = vajra_desktop::nap::NapGuard::new(vajra_desktop::nap::macos::ProcessInfo);
                 // Nothing runs at rest: with no live run (and past `AFTER_RUN`), the loop waits on the bus. A line, the
@@ -874,9 +1050,17 @@ fn main() {
                         }
                         nap.update(app.active_run_count());
                     }
+                    refresh_tray(&handle, &mut shown);
                 }
             });
             Ok(())
+        })
+        .on_page_load(|webview, payload| {
+            // bhishma-331 L2: a fresh page has no Take over on, so the core has none either. A reload otherwise forgets
+            // which run terminal the human took over while that terminal still takes keys.
+            if webview.label() == "main" && payload.event() == PageLoadEvent::Started {
+                webview.app_handle().state::<App>().release_take_overs();
+            }
         })
         .on_window_event(|window, event| {
             // ADR-9: closing the window keeps runs going.
@@ -895,11 +1079,16 @@ fn main() {
             resume_run,
             provider_list,
             provider_accounts,
+            provider_agents,
+            provider_agents_save,
             setup_list,
             setup_sign_in,
             setup_plan,
             setup_consent,
             setup_run,
+            sandbox_plan,
+            sandbox_consent,
+            sandbox_apply,
             provider_key_saved,
             provider_key_save,
             provider_key_replace,
@@ -929,11 +1118,20 @@ fn main() {
             control_stop,
             confirm_stop,
             cancel_stop,
+            confirm_relay,
+            cancel_relay,
+            relays,
             resume_worker,
             ledger,
             kb_search,
+            memory_inbox,
+            memory_rules,
+            memory_rules_stale,
             take_over,
+            run_input,
             active_runs,
+            run_failures,
+            stop_run,
             run_limits,
             set_run_limits,
             ask_lead,
@@ -948,7 +1146,10 @@ fn main() {
             app_info,
             project_list,
             project_for_folder,
+            folder_is_git,
             project_discover,
+            import_scan,
+            import_confirm,
             project_add,
             project_rename,
             project_archive,
@@ -966,6 +1167,13 @@ fn main() {
             core_runs,
             labs_get,
             labs_set,
+            files_roots,
+            files_list,
+            files_index,
+            files_read,
+            files_changed,
+            files_diff,
+            files_open_link,
             act_worker_clean_up,
             record_orphans,
             run_log_since,
@@ -1008,6 +1216,15 @@ fn main() {
                 let _ = w.set_focus();
             }
         }
+        // Cmd-Q, the Dock menu's Quit and the menu bar's Quit come here with no exit code. With runs live the exit is held
+        // and the person is asked; an exit the app asked for itself (code set) is never held.
+        RunEvent::ExitRequested { code, api, .. } => {
+            let n = handle.state::<App>().active_run_count();
+            if let vajra_desktop::quit_gate::ExitGate::Ask(n) = vajra_desktop::quit_gate::gate(code, n) {
+                api.prevent_exit();
+                ask_to_quit(handle, n);
+            }
+        }
         RunEvent::Exit => {
             // The Director-General's asks, then every core run's lead, then core tickets (with their descendants), then
             // every session: `App::quit`.
@@ -1020,9 +1237,208 @@ fn main() {
     });
 }
 
+/// May the main window navigate to `url`? Only within the app's own origin: the bundled frontend (`tauri://localhost`,
+/// or `http(s)://tauri.localhost` where the platform serves it that way) and, in `tauri dev` only, the dev server's
+/// origin. Everything else (a web page, `file:`, a custom scheme, `about:` or `data:`) is refused (V162-6).
+fn app_origin(url: &tauri::Url, dev: Option<&tauri::Url>) -> bool {
+    let host = url.host_str();
+    match url.scheme() {
+        "tauri" => host == Some("localhost") && url.port().is_none(),
+        "http" | "https" if host == Some("tauri.localhost") && url.port().is_none() => true,
+        "http" | "https" => dev.is_some_and(|d| d.origin() == url.origin()),
+        _ => false,
+    }
+}
+
+/// Show the window again (the menu bar's Open Vajra, a click on a run).
+fn show_main(handle: &tauri::AppHandle) {
+    if let Some(w) = handle.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// Set while the question is on screen, so a second Cmd-Q does not stack a second one.
+static ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// "Quit and stop N runs?" with Keep running as the default button (POS-2.1a). The dialog does not block the event loop.
+/// Only the Stop button leads to an exit; closing the dialog any other way keeps the runs.
+fn ask_to_quit(handle: &tauri::AppHandle, n: usize) {
+    use std::sync::atomic::Ordering;
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    use vajra_desktop::quit_gate as q;
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // The question is about what is running, so show what is running behind it.
+    show_main(handle);
+    let h = handle.clone();
+    handle
+        .dialog()
+        .message(q::QUIT_BODY)
+        .title(q::quit_title(n))
+        .kind(MessageDialogKind::Warning)
+        // The first button is the default one: Return keeps the runs. The plugin turns every dismissal (Escape, the close
+        // control, a backend's fallback) into the label of the LAST slot, so the last slot is a harmless Cancel and Stop
+        // sits in the middle one, which a dismissal can never reach.
+        .buttons(MessageDialogButtons::YesNoCancelCustom(q::KEEP_RUNNING.into(), q::STOP_AND_QUIT.into(), q::CANCEL.into()))
+        .show_with_result(move |result| {
+            ASKING.store(false, Ordering::SeqCst);
+            // Only the Stop button's own label ends the runs. Cancel, Yes, No, Ok, an Escape or a closed dialog keep them.
+            let custom = match &result {
+                tauri_plugin_dialog::MessageDialogResult::Custom(s) => Some(s.as_str()),
+                _ => None,
+            };
+            if q::stop_chosen(custom) {
+                h.exit(0);
+            }
+        });
+}
+
+/// Quit from the menu bar: the same question as Cmd-Q when runs are live.
+fn quit_from_tray(handle: &tauri::AppHandle) {
+    match vajra_desktop::quit_gate::gate(None, handle.state::<App>().active_run_count()) {
+        vajra_desktop::quit_gate::ExitGate::Allow => handle.exit(0),
+        vajra_desktop::quit_gate::ExitGate::Ask(n) => ask_to_quit(handle, n),
+    }
+}
+
+const TRAY_ID: &str = "main";
+const OPEN_ID: &str = "open";
+const QUIT_ID: &str = "quit";
+
+fn tray_menu(handle: &tauri::AppHandle, m: &vajra_desktop::quit_gate::TrayModel) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    let menu = Menu::new(handle)?;
+    menu.append(&MenuItem::with_id(handle, OPEN_ID, "Open Vajra", true, None::<&str>)?)?;
+    if !m.lines.is_empty() {
+        menu.append(&PredefinedMenuItem::separator(handle)?)?;
+        // The runs list: shown, not acted on. Open Vajra is the way to a run.
+        for (i, l) in m.lines.iter().enumerate() {
+            menu.append(&MenuItem::with_id(handle, format!("run-{i}"), l, false, None::<&str>)?)?;
+        }
+    }
+    menu.append(&PredefinedMenuItem::separator(handle)?)?;
+    menu.append(&MenuItem::with_id(handle, QUIT_ID, "Quit Vajra", true, Some("CmdOrCtrl+Q"))?)?;
+    Ok(menu)
+}
+
+/// The one-colour menu bar mark, decoded to RGBA.
+fn menubar_mark() -> Result<tauri::image::Image<'static>, String> {
+    let bytes: &[u8] = include_bytes!("../icons/menubar/markTemplate-16@2x.png");
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(png::Transformations::EXPAND);
+    let mut reader = dec.read_info().map_err(|e| e.to_string())?;
+    let size = reader.output_buffer_size().ok_or("the mark is too large")?;
+    let mut buf = vec![0; size];
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return Err("the mark is not 8-bit RGBA".into());
+    }
+    buf.truncate(info.buffer_size());
+    Ok(tauri::image::Image::new_owned(buf, info.width, info.height))
+}
+
+fn build_tray(handle: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::tray::TrayIconBuilder;
+    let model = vajra_desktop::quit_gate::tray_model(0, &[]);
+    let icon = menubar_mark()?;
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(icon)
+        // A one-colour template image: macOS draws it dark or light with the menu bar.
+        .icon_as_template(true)
+        .tooltip(&model.tooltip)
+        .menu(&tray_menu(handle, &model).map_err(|e| e.to_string())?)
+        // A click opens the menu, as every menu bar item does; Open Vajra is its first line.
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            OPEN_ID => show_main(app),
+            QUIT_ID => quit_from_tray(app),
+            _ => {}
+        })
+        .build(handle)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Bring the menu bar item to the live runs. Rebuilt only when what it shows changed.
+fn refresh_tray(handle: &tauri::AppHandle, shown: &mut Option<vajra_desktop::quit_gate::TrayModel>) {
+    use vajra_desktop::quit_gate::{RunLine, tray_model};
+    let app = handle.state::<App>();
+    let count = app.active_run_count();
+    let lines: Vec<RunLine> = app
+        .active_runs()
+        .ok()
+        .and_then(|v| v["runs"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .map(|r| RunLine { run_id: r["run_id"].as_str().unwrap_or("").into(), name: r["campaign"].as_str().unwrap_or("").into() })
+        .collect();
+    let m = tray_model(count, &lines);
+    if shown.as_ref() == Some(&m) {
+        return;
+    }
+    let Some(tray) = handle.tray_by_id(TRAY_ID) else { return };
+    let _ = tray.set_title(m.title.as_deref());
+    let _ = tray.set_tooltip(Some(&m.tooltip));
+    if let Ok(menu) = tray_menu(handle, &m) {
+        let _ = tray.set_menu(Some(menu));
+    }
+    *shown = Some(m);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// V162-6: the main window stays on the app's origin. Only the bundled frontend (and, in dev only, the dev server)
+    /// may load; any web page, file, custom scheme or look-alike host is refused.
+    #[test]
+    fn the_main_window_navigates_only_within_the_app_origin() {
+        let u = |s: &str| tauri::Url::parse(s).unwrap();
+        for ok in ["tauri://localhost", "tauri://localhost/", "tauri://localhost/index.html#/settings", "http://tauri.localhost/", "https://tauri.localhost/x"] {
+            assert!(app_origin(&u(ok), None), "{ok}");
+        }
+        for no in [
+            "https://example.com/osc8-proof",
+            "http://localhost:1420/",
+            "file:///etc/passwd",
+            "about:blank",
+            "data:text/html,hi",
+            "javascript:alert(1)",
+            "vscode://file/x",
+            "tauri://evil.example/",
+            "tauri://localhost:8080/",
+            "http://tauri.localhost.evil.example/",
+            "http://tauri.localhost:1420/",
+            "https://user@tauri.localhost.example/",
+        ] {
+            assert!(!app_origin(&u(no), None), "{no}");
+        }
+        // The dev server, only when the app runs under `tauri dev`, and only its exact origin.
+        let dev = u("http://localhost:1420");
+        assert!(app_origin(&u("http://localhost:1420/#/board"), Some(&dev)));
+        for no in ["http://localhost:1421/", "https://localhost:1420/", "http://127.0.0.1:1420/", "https://example.com/"] {
+            assert!(!app_origin(&u(no), Some(&dev)), "{no}");
+        }
+    }
+
+    /// The window is built in `setup` with the guards, so the config must not create a second, unguarded one.
+    #[test]
+    fn the_config_leaves_the_main_window_to_the_core() {
+        let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let windows = conf["app"]["windows"].as_array().unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!((windows[0]["label"].as_str(), windows[0]["create"].as_bool()), (Some("main"), Some(false)));
+    }
+
+    #[test]
+    fn the_menu_bar_mark_decodes() {
+        let m = menubar_mark().expect("the embedded mark decodes");
+        assert_eq!((m.width(), m.height()), (32, 32));
+        assert_eq!(m.rgba().len(), 32 * 32 * 4);
+    }
 
     #[test]
     fn mcp_flag_is_found_only_after_argv0() {

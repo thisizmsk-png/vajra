@@ -13,7 +13,7 @@ import { S } from "../strings";
 export type IpcError = { error: string; detail?: string; [k: string]: unknown };
 export const isIpcError = (e: unknown): e is IpcError => typeof e === "object" && e !== null && typeof (e as IpcError).error === "string";
 
-const PLAIN = new Set(["agents_off", "lead_guard_missing", "turns_full", "not_a_project", "project_archived", "project_missing"]);
+const PLAIN = new Set(["not_a_git_repo", "agents_off", "lead_guard_missing", "turns_full", "not_a_project", "project_archived", "project_missing", "project_has_live_run", "run_held", "relay_refused", "run_lead_steered"]);
 
 /** A short line safe to show: the code and detail from the core, or a plain fallback. Never a stack. */
 export function errorText(e: unknown): string {
@@ -64,9 +64,15 @@ const tauri: Transport = {
 
 let transport: Transport = tauri;
 /** Tests install a fake; pass nothing to restore the real transport. */
-export const setTransport = (t?: Transport) => void (transport = t ?? tauri);
+export const setTransport = (t?: Transport) => { transport = t ?? tauri; resets.forEach((fn) => fn()); };
+/** State kept across screens that came from the core (the setup facts) is dropped when the core is swapped: another
+ *  transport is another machine as far as a kept answer goes. */
+const resets = new Set<() => void>();
+export const onTransportReset = (fn: () => void) => void resets.add(fn);
 
 const call = <T>(cmd: string, args?: Record<string, unknown>) => transport.call(cmd, args) as Promise<T>;
+/** For a feature's own command module (files/api.ts): the same transport, so `setTransport(fake)` covers it. */
+export const callCore = call;
 
 function termStream(cmd: string, args: Record<string, unknown>, onMsg: (m: TermMsg) => void): Promise<TermInfo> {
   if (!transport.channel) return Promise.reject({ error: "no_terminal_transport", detail: "this backend cannot stream" });
@@ -87,7 +93,8 @@ function termStream(cmd: string, args: Record<string, unknown>, onMsg: (m: TermM
 // ---- response shapes (the JSON the core returns) --------------------------------------------------------------------
 /** `action`: a one-click fix the core offers (today only `install_dev_tools`), with its label and what to do after. */
 /** `checked: false` is a check that could not be made (shown as "Not run", never as a pass); `advisory` rows do not stop Start. */
-export type PreflightRow = { name: string; ok: boolean; detail: string; fix: string; advisory?: boolean; checked?: boolean; action?: "install_dev_tools"; action_label?: string; action_note?: string };
+/** `fix_reason`: why an engine row has no command to paste (walkthrough F2); the screen says what to do instead. */
+export type PreflightRow = { name: string; ok: boolean; detail: string; fix: string; fix_reason?: string; advisory?: boolean; checked?: boolean; action?: "install_dev_tools"; action_label?: string; action_note?: string };
 export type Preflight = { rows: PreflightRow[]; start_enabled: boolean };
 export type Campaign = {
   slug: string; goal?: string; status?: string; created?: string; updated?: string; passing?: number; total?: number; error?: string;
@@ -99,7 +106,7 @@ export type ReportIntegrity = "ok" | "no_report" | "integrity_failed" | "not_tex
 export type Report = { slug: string; integrity: ReportIntegrity; text?: string };
 export type Verified = { slug: string; ok: boolean; restore?: string | null };
 export type RunHandle = { stream: string; session_id: string; run_id: string; campaign: string };
-export type CrewNodeDto = { id: string; kind: string; title: string; engine_id: string | null; role?: string | null; /** The provider this worker ran on (from the launch receipt's `effective`); parse with `parseWorkerProvider`. */ provider?: unknown; /** The worker's change set; parse with `parseWorkerDiff`. */ diff?: unknown; /** A `core:` worker's Message, Redirect and Stop as its harness allows them; parse with `parseCoreControls`. */ controls?: unknown; status: string; overlays: unknown[]; children: CrewNodeDto[] };
+export type CrewNodeDto = { id: string; kind: string; title: string; engine_id: string | null; role?: string | null; /** The provider this worker ran on (from the launch receipt's `effective`); parse with `parseWorkerProvider`. */ provider?: unknown; /** The worker's change set; parse with `parseWorkerDiff`. */ diff?: unknown; /** A `core:` worker's Message, Redirect and Stop as its harness allows them; parse with `parseCoreControls`. */ controls?: unknown; /** A core worker's token use as its CLI reported it; parse with `parseTokens`. */ tokens?: unknown; status: string; overlays: unknown[]; children: CrewNodeDto[]; /** On the root only: the stream the run's own Run lead transcript is tailed into, when the app knows its session. */ lead_stream?: string };
 /** What `term_open`, `term_attach` and `term_list` say about a user terminal. `alive` is false once the shell has ended. */
 export type TermInfo = { id: number; cwd: string; root: string; rows: number; cols: number; alive: boolean; /** Set only for a CLI's own sign-in (ADR-17). */ sign_in?: { id: string; name: string } };
 /** `lifecycle`: what keeps running after the window closes, after a quit and after an archive (the core computes it). */
@@ -126,6 +133,14 @@ export type Tail = { lines: Line[]; gap: boolean; head_seq: number; spill_start:
 export type StreamWindow = { lines: Line[]; head_seq: number; first_seq: number; at_start: boolean; at_end: boolean; gap: boolean };
 export type ResumeTarget = { session_id: string; run_id: string; cwd: string; /** The adapter that ran it; absent reads as claude. */ provider?: string };
 export type ActiveRuns = { count: number; runs: unknown[] };
+/** `import_scan`: `recognised`, `absent` (no such source here) or `unrecognised` (there, but not a form the core reads). */
+export type ImportLayout = "recognised" | "absent" | "unrecognised";
+export type ImportSession = { session_id: string; cwd: string; started: string | null; last_activity: number | null; known: boolean };
+export type ImportWorktree = { path: string; branch: string | null; detached: boolean; main: boolean; last_activity: number | null; sessions: ImportSession[] };
+export type ImportRepo = { root: string; name: string; project: boolean; layout: ImportLayout; last_activity: number | null; worktrees: ImportWorktree[] };
+export type ImportScan = { repos: ImportRepo[]; layout: { git: ImportLayout; transcripts: ImportLayout }; truncated: boolean };
+export type ImportItem = { kind: "repo" | "worktree"; path: string } | { kind: "session"; session_id: string; cwd: string };
+export type ImportResult = { kind?: string; path?: string; session_id?: string; outcome: "created" | "existing" | "restored" | "refused"; detail?: string };
 export type Json = Record<string, unknown>;
 export type EvidenceStatus = "pass" | "fail" | "not_run" | "unverified" | "checking" | "stale";
 export type EvidenceRow = {
@@ -151,6 +166,72 @@ export type WorktreeInfo = { worker: string; worktree: string; branch: string | 
 /** ADR-15 2: one Director-General per project; `generation` is its conversation number (1, then +1 per "New conversation"). */
 export type AskStarted = { ask_id: string; state: string; stream: string; lead_session_id: string; project_id: string; project_name?: string | null; generation: number; name: string };
 export type DirectorGeneralState = "idle" | "thinking" | "running";
+/** One Director-General message to a run's Run lead, as the core recorded it. `owner_turn` is the owner message that
+ *  covered it, `owner_confirmed` once the owner confirmed a held one, or null while it is held. */
+/** One Memory inbox proposal (J7, `memory_inbox`). Every text field is the agent's: shown as plain text only. */
+export type MemoryItem = {
+  source: "kb" | "atman";
+  id: string;
+  /** `global` or a project's 16-hex kb store id. */
+  store: string;
+  /** True only for a record in this folder's own store; another project's record is never "this project". */
+  own_store: boolean;
+  /** "here" only for this folder's own record; "global" for the global store and Atman; "other" for another project. */
+  scope: "here" | "global" | "other";
+  /** For "other": the registered project whose store it is, when known; null when unknown. */
+  store_name: string | null;
+  /** True when this kb id is also pending in another store: its commands are then bound to this record's store, or
+   *  withheld when the app can't bind them (another project's store). */
+  same_id_elsewhere?: boolean;
+  type: "rule" | "lesson" | "decision" | "delivery" | "pitfall" | "route" | "skill" | "agent";
+  title: string;
+  body: string;
+  paths: string[];
+  requested_applies: "always" | "on_topic";
+  /** What the agent asked for beyond the narrowest default (AC-7.1.3). */
+  requested_wide: ("always" | "global" | "broad_paths")[];
+  since: string;
+  evidence?: string;
+  warning?: string;
+  trigger: {
+    session: string | null;
+    campaign?: string;
+    run_id?: string;
+    fix_round: { round: number; criterion: string; criterion_id: string | null } | null;
+  };
+  /** The exact command for the owner's own terminal, per action; null when the action does not apply. */
+  commands: { approve: string | null; approve_always: string | null; reject: string | null; forget: string | null };
+};
+/** Items hold this project with global first, then other projects, each capped at 200; `counts` are the totals of each. */
+export type MemoryInbox = { items: MemoryItem[]; total: number; counts: { ours: number; others: number }; problems: ("kb" | "atman")[] };
+
+/** One approved, active record (J7 Rules, `memory_rules`). Text fields are the ledger's: plain text only. */
+export type MemoryRule = {
+  id: string;
+  store: string;
+  type: "rule" | "lesson" | "decision" | "delivery" | "pitfall";
+  title: string;
+  body: string;
+  paths: string[];
+  applies: "always" | "on_topic";
+  tier: "you" | "verified" | "approved_proposal";
+  edited_by_you: boolean;
+  approved_at: string;
+  /** Run in the record's own store folder; the view appends the newer record's id to `supersede`. */
+  commands: { retire: string; supersede: string };
+};
+export type MemoryRules = { rules: MemoryRule[]; total: number; store: string | null; problems: ("kb" | "global" | "too_large" | "global_too_large")[] };
+
+export type Relay = {
+  action_id: string;
+  run_id: string;
+  session_id: string;
+  text: string;
+  owner_turn: string | null;
+  state: "queued" | "awaiting_human_confirm" | "delivered" | "not_delivered" | "delivery_unknown" | "refused";
+  reason: string | null;
+  created: string;
+};
 export type LeadStatus = {
   available: boolean; read_only_reason?: string; busy: boolean; ask_id?: string; name: string;
   state?: DirectorGeneralState; reason?: string; project_id?: string; generation?: number; stream?: string;
@@ -163,7 +244,11 @@ export type LeadStatus = {
 export type NewConversation = { project_id: string; generation: number; stream: string };
 /** ADR-14 (read-only, B1): a task waiting on the human. `body` and `context` are untrusted text, shown as plain text. */
 export type InboxItem = {
-  id: string; kind: "task" | "plan" | "question" | "run_proposal"; campaign?: string;
+  id: string; kind: "task" | "plan" | "question" | "run_proposal" | "prompt" | "stop_request"; campaign?: string;
+  /** `prompt` (P-01): a run stopped at a Claude Code prompt. `stream` is its terminal; `prompt` says which kind. No terminal text. */
+  run_id?: string; stream?: string; prompt?: "permission" | "folder_trust";
+  /** `stop_request` (P-03): a Director-General stop that waits on you. `action_id` goes to `confirm_stop` or `cancel_stop`. */
+  action_id?: string; worker?: string; worker_name?: string; task?: string;
   origin: "app" | "terminal"; status?: string; created: string; age_s: number;
   title: string; body: string; context?: string[]; actions: string[];
   /** B2: plan/question items come from the workflow's own result file, which is unsigned. Show this label with them. */
@@ -384,6 +469,12 @@ export const api = {
   setupConsent: (id: string, hash: string) => call<{ token: string }>("setup_consent", { id, hash }),
   /** Run the consented install; output streams on `setup-<id>`. Parse with `parseSetupRun`. */
   setupRun: (id: string, token: string) => call<unknown>("setup_run", { id, token }),
+  /** `vajra.sandbox_plan/1` (AC-3.4.10): the exact change to Claude Code's settings that turns the OS sandbox on. Read only. */
+  sandboxPlan: () => call<unknown>("sandbox_plan"),
+  /** The user's Apply click on the sandbox plan with `hash`: a single-use consent token. Keep it in a local only. */
+  sandboxConsent: (hash: string) => call<{ token: string }>("sandbox_consent", { hash }),
+  /** Apply the consented change; the core backs up, writes, runs the doctor and rolls back on failure. */
+  sandboxApply: (token: string) => call<unknown>("sandbox_apply", { token }),
   recoverOrphans: (pids: number[]) => call<{ results: { pid: number; result: string | { survived: { remaining: number } } }[] }>("recover_orphans", { pids }),
   diagnosticsPreview: () => call<{ text: string }>("diagnostics_preview"),
   lifecycle: () => call<Lifecycle>("lifecycle"),
@@ -400,20 +491,45 @@ export const api = {
   controlStop: (worker: string, reason?: string) => call<Json>("control_stop", { worker, reason: reason ?? null }),
   confirmStop: (actionId: string) => call<Json>("confirm_stop", { actionId }),
   cancelStop: (actionId: string) => call<Json>("cancel_stop", { actionId }),
+  /** The Director-General's messages to Run leads in a project, newest last (bhishma steer verdict M4). */
+  relays: (projectId: string) => call<{ relays: Relay[] }>("relays", { projectId, runId: null }),
+  /** The same, for one run: what its Run lead pane lists. */
+  runRelays: (runId: string) => call<{ relays: Relay[] }>("relays", { projectId: null, runId }),
+  /** Send a held Director-General message to its Run lead (M3: no owner message covered it). */
+  confirmRelay: (actionId: string) => call<Json>("confirm_relay", { actionId }),
+  /** Drop a held Director-General message: it reaches no one. */
+  cancelRelay: (actionId: string) => call<Json>("cancel_relay", { actionId }),
   resumeWorker: (worker: string) => call<Json>("resume_worker", { worker }),
   ledger: () => call<{ records: Json[] }>("ledger"),
   kbSearch: (query: string, k: number, repo: string) => call<{ hits: unknown; code: number | null }>("kb_search", { query, k, repo }),
+  /** J7 Memory inbox (AC-7.1.1): read-only. Approving happens in the owner's own terminal (AC-7.1.7). */
+  memoryInbox: (repo: string) => call<MemoryInbox>("memory_inbox", { repo }),
+  /** J7 Rules (AC-7.2.1): read-only; Retire and Supersede happen in the owner's terminal (AC-7.2.2). */
+  memoryRules: (repo: string) => call<MemoryRules>("memory_rules", { repo }),
+  /** J7 Rules (AC-7.2.3): the read-only stale flag of at most 50 visible rules. */
+  memoryRulesStale: (repo: string, ids: string[]) => call<{ stale: Record<string, boolean> }>("memory_rules_stale", { repo, ids }),
   takeOver: (stream: string, on: boolean) => call<Json>("take_over", { stream, on }),
+  /** Keys the human typed into a run's terminal (P-01). The core refuses them unless Take over is on for that stream. */
+  runInput: (stream: string, data: string, paste = false) => call<Json>("run_input", { stream, data, paste }),
   /** The session and directory of each campaign this app started (absent: started elsewhere). */
   resumeTargets: () => call<{ targets: Record<string, ResumeTarget> }>("resume_targets"),
   activeRuns: () => call<ActiveRuns>("active_runs"),
+  /** Runs this app started whose workflow ended in error, with the reason in plain words (the core ended their session). */
+  runFailures: () => call<{ runs: { run_id: string; campaign: string; message: string; project: string | null }[] }>("run_failures"),
+  /** Stop a run this app started, by its run id. Refused for a run that is not live in this app. */
+  stopRun: (runId: string) => call<{ run_id: string; stopped: number }>("stop_run", { runId }),
   /** ADR-15 2: one headless turn of the run's project's Director-General per question. The reply streams into
    *  `stream` (`orchestrator-<project>-g<generation>`). */
   askLead: (runId: string, text: string) => call<AskStarted>("ask_lead", { runId, text }),
   cancelAsk: (askId: string) => call<Json>("cancel_ask", { askId }),
   leadStatus: (runId: string) => call<LeadStatus>("lead_status", { runId }),
-  /** The project's Director-General with no run (FG-02c). The stream is rebuilt after a restart only by `leadStatus`. */
+  /** The project's Director-General with no run (FG-02c, M6). Its stream is rebuilt after a restart too. */
   leadStatusForProject: (projectId: string) => call<LeadStatus>("lead_status", { projectId }),
+  /** M6: ask the project's Director-General with no run. Same turn, guards and stream as `askLead`; it can propose a
+   *  run, and only a human starts one. */
+  askLeadForProject: (projectId: string, text: string) => call<AskStarted>("ask_lead", { projectId, text }),
+  /** M6: the project's Director-General starts generation n+1 with no run. */
+  newConversationForProject: (projectId: string) => call<NewConversation>("new_conversation", { projectId }),
   /** Guarded Director-General actions (FG-02c, decision Q2): at most once per `action_id`. `envelope.project_id` is
    *  the run's project and `expect_generation` the conversation shown (`stale_generation` when it moved on). */
   actAskLead: (envelope: Envelope, runId: string, text: string) => call<ActResult<AskStarted>>("act_ask_lead", { envelope, runId, text }),
@@ -439,6 +555,8 @@ export const api = {
   /** Active projects, oldest first; `skipped` counts records that were damaged, foreign or from a newer version. */
   /** The project that owns a folder by the core's identity rules (symlink, linked worktree), else `p_unsorted`. Read only. */
   projectForFolder: (path: string) => call<{ project_id: string }>("project_for_folder", { path }),
+  /** Whether an absolute folder is a git repository, by the same rule the project store uses. Read only; a run needs one. */
+  folderIsGit: (path: string) => call<{ git: boolean }>("folder_is_git", { path }),
   /** The system folder picker (D5): one folder's absolute path, or null when the person cancels. The dialog plugin's
    *  `open` is the only plugin command the main window is granted. */
   chooseFolder: (title: string, defaultPath?: string) =>
@@ -446,6 +564,10 @@ export const api = {
   projectList: (includeArchived = false) => call<{ projects: Project[]; skipped: number; truncated: boolean }>("project_list", { includeArchived }),
   /** Git repositories on this Mac that are not projects yet, from the common code folders and any `extra` absolute folders. Read only; `truncated` means the scan stopped early. */
   projectDiscover: (extra: string[] = []) => call<{ found: { root: string; name: string; worktrees: number }[]; truncated: boolean }>("project_discover", { extra }),
+  /** Import existing worktrees (US-1.4): repositories, their worktrees and the Claude Code sessions run in them. Read only; selects nothing. */
+  importScan: (extra: string[] = []) => call<ImportScan>("import_scan", { extra }),
+  /** Record only the confirmed items; each is checked again by the core and answered on its own. */
+  importConfirm: (items: ImportItem[]) => call<{ results: ImportResult[] }>("import_confirm", { items }),
   /** Add a folder. Fails `nested` (with `with: {id, name}`) when it overlaps a project unless `confirmNested`; `refused_folder` for home, the Claude folder or Vajra's data. */
   projectAdd: (path: string, confirmNested = false) =>
     call<{ outcome: "created" | "existing" | "restored"; project: Project }>("project_add", { path, confirmNested }),

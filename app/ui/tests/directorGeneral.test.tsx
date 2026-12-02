@@ -7,7 +7,7 @@ import { setTransport } from "../src/ipc";
 import type { InboxItem } from "../src/ipc";
 import { CurrentProject } from "../src/projects/current";
 import type { Current } from "../src/projects/current";
-import { DirectorGeneral } from "../src/screens/orch/DirectorGeneral";
+import { DirectorGeneral, RELAY_POLL_MS } from "../src/screens/orch/DirectorGeneral";
 import { turns } from "../src/screens/orch/transcript";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
@@ -110,6 +110,37 @@ describe("Director-General conversation", () => {
     fireEvent.click(screen.getByRole("button", { name: S.dg.send }));
     expect(await screen.findByText(S.dg.busy)).toBeTruthy();
     expect((composer() as HTMLTextAreaElement).value).toBe("Again?");
+  });
+
+  it("Given the OS sandbox is off, When I ask, Then Turn on the sandbox opens the reviewed change, and after it passes I can ask again", async () => {
+    const plan = { schema: "vajra.sandbox_plan/1", busy: false, plan: { settings: "/Users/me/.claude/settings.json", policy: "/Users/me/.claude/skills/vajra/config/sandbox.json", exists: true, changes: [{ path: "sandbox.filesystem.denyWrite", op: "append", after: "~/Library/Application Support/VajraDesktop" }], hash: "cd".repeat(32) } };
+    const { f } = mount({
+      ask_lead: () => { throw { error: "lead_guard_missing", detail: "Asking the Director-General needs Claude Code's OS sandbox.", action: "enable_sandbox" }; },
+      sandbox_plan: plan,
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: { outcome: "applied", reason: null, backup: null, doctor: { active: true, lines: [] } },
+    });
+    await screen.findByRole("log", { name: S.dg.transcript });
+    fireEvent.change(composer(), { target: { value: "Plan the next run" } });
+    fireEvent.click(screen.getByRole("button", { name: S.dg.send }));
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.turnOn }));
+    // The exact change is shown before anything is written.
+    expect((await screen.findByLabelText(S.sandbox.diffLabel)).textContent).toContain("VajraDesktop");
+    expect(f.calls.some((c) => c.cmd === "sandbox_apply")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: S.sandbox.apply }));
+    expect(await screen.findByText(S.sandbox.outcome.applied)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: S.dg.sandboxAskAgain }));
+    expect(screen.queryByRole("button", { name: S.sandbox.turnOn })).toBeNull();
+    expect((composer() as HTMLTextAreaElement).value).toBe("Plan the next run");
+  });
+
+  it("Given another guard refusal, Then no sandbox action is offered", async () => {
+    mount({ ask_lead: () => { throw { error: "lead_guard_missing", detail: "pre-tool-use.sh is missing" }; } });
+    await screen.findByRole("log", { name: S.dg.transcript });
+    fireEvent.change(composer(), { target: { value: "Hi" } });
+    fireEvent.click(screen.getByRole("button", { name: S.dg.send }));
+    expect(await screen.findByText(/pre-tool-use.sh is missing/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: S.sandbox.turnOn })).toBeNull();
   });
 
   it("New conversation starts the next generation on an empty transcript, and is off while it is thinking", async () => {
@@ -414,7 +445,7 @@ describe("Director-General conversation", () => {
     };
     try {
       const r = mount({}, cur({ dgRun: null }));
-      expect(screen.getByText(S.dg.noRun)).toBeTruthy();
+      expect(screen.getByText(S.dg.noProject)).toBeTruthy();
       expect(made).toEqual([]);
 
       r.rerender(<CurrentProject.Provider value={cur()}><DirectorGeneral /></CurrentProject.Provider>);
@@ -444,13 +475,74 @@ describe("Director-General conversation", () => {
     expect(composer().getAttribute("aria-disabled")).toBe("true");
   });
 
-  it("Given a project with no run yet, Then it says so plainly and offers to start a run yourself", async () => {
+  it("Given a folder that is not a project yet and has no run, Then it says so plainly and links to the launcher", async () => {
     const f = fakeIpc({});
     setTransport(f.transport);
     render(<CurrentProject.Provider value={cur({ dgRun: null })}><DirectorGeneral /></CurrentProject.Provider>);
-    expect(screen.getByText(S.dg.noRun)).toBeTruthy();
-    expect(screen.getByRole("link", { name: S.dg.startYourself })).toBeTruthy();
+    expect(screen.getByText(S.dg.noProject)).toBeTruthy();
+    expect(screen.getByRole("link", { name: S.dg.startYourself }).getAttribute("href")).toBe("#/p/p_1/launch");
     expect(f.calls).toEqual([]);
+  });
+});
+
+// M6 (red team G2, F-G2-6): the Director-General is the project's lead chat agent before any run exists. A registered
+// project is addressed by its core id, run or none; it proposes runs, and only a human click starts one.
+describe("a project with no run (M6)", () => {
+  const registered = { ...project, id: "p_01JC3H0000000000000000000A", registered: true as const };
+  const noRun = (o: Partial<Current> = {}) => cur({ project: registered, dgRun: null, ...o });
+  const pStatus = (o: Record<string, unknown> = {}) => status({ project_id: registered.id, stream: `orchestrator-${registered.id}-g1`, generation: 1, ...o });
+
+  it("Given a registered project with no run, When the view opens, Then it reads the project's Director-General and the composer is on", async () => {
+    const { f } = mount({ lead_status: pStatus(), stream_window: win([]) }, noRun());
+    expect(await screen.findByText(S.dg.empty)).toBeTruthy();
+    expect(screen.queryByText(S.dg.noProject)).toBeNull();
+    expect(f.calls.find((c) => c.cmd === "lead_status")?.args).toEqual({ projectId: registered.id });
+    expect(composer().getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("Given a registered project with no run, When you ask, Then the ask goes to the project and its answer shows", async () => {
+    let asked = false;
+    const answered = win(["you\tWhat should we build first?", "lead\tA health check. I proposed a run for it."]);
+    const { f } = mount({
+      lead_status: pStatus(),
+      stream_window: () => (asked ? answered : win([])),
+      ask_lead: () => { asked = true; return { ask_id: "01JC3H0000000000000000ASK1", state: "queued", stream: `orchestrator-${registered.id}-g1`, lead_session_id: "s", project_id: registered.id, generation: 1, name: "Director-General" }; },
+    }, noRun());
+    await screen.findByText(S.dg.empty);
+    fireEvent.change(composer(), { target: { value: "What should we build first?" } });
+    fireEvent.click(screen.getByRole("button", { name: S.dg.send }));
+    await waitFor(() => expect(f.calls.find((c) => c.cmd === "ask_lead")?.args).toEqual({ projectId: registered.id, text: "What should we build first?" }));
+    // The answer lands on the project's stream, which the view follows.
+    act(() => { f.emit("changed", { streams: [`orchestrator-${registered.id}-g1`] }); });
+    expect(await screen.findByText("A health check. I proposed a run for it.")).toBeTruthy();
+    expect(f.calls.some((c) => c.cmd === "ask_lead" && "runId" in (c.args as object))).toBe(false);
+  });
+
+  it("Given its proposal, Then nothing starts until a human clicks Start, and Start sends the shown hash", async () => {
+    const item = proposal({ project_id: registered.id, generation: 1 });
+    const { f } = mount({ lead_status: pStatus(), stream_window: win([]), start_proposal: { action_id: "x", state: "delivered", run: {} } }, noRun({ proposals: [item] }));
+    const card = await screen.findByRole("article", { name: S.dg.proposal });
+    expect(within(card).getByText(item.ask!)).toBeTruthy();
+    // Opening, reading and showing the proposal start nothing.
+    expect(f.calls.some((c) => c.cmd === "start_proposal" || c.cmd === "act_start_proposal" || c.cmd === "start_run")).toBe(false);
+    fireEvent.click(within(card).getByRole("button", { name: S.dg.start }));
+    await waitFor(() => expect(f.calls.filter((c) => c.cmd === "start_proposal").length).toBe(1));
+    expect(f.calls.find((c) => c.cmd === "start_proposal")?.args).toMatchObject({ id: item.id, proposalSha256: item.proposal_sha256 });
+    expect(f.calls.some((c) => c.cmd === "start_run")).toBe(false);
+  });
+
+  it("Given a registered project with no run, When you start a new conversation, Then it goes to the project", async () => {
+    const { f } = mount({ lead_status: pStatus(), stream_window: win([]), new_conversation: { project_id: registered.id, generation: 2, stream: `orchestrator-${registered.id}-g2` } }, noRun());
+    await screen.findByText(S.dg.empty);
+    fireEvent.click(screen.getByRole("button", { name: S.dg.newConversation }));
+    await waitFor(() => expect(f.calls.find((c) => c.cmd === "new_conversation")?.args).toEqual({ projectId: registered.id }));
+    expect(await screen.findByText(S.dg.generation(2))).toBeTruthy();
+  });
+
+  it("Given a registered project that also has a run, Then the view still talks to the project, not the run", async () => {
+    const { f } = mount({ lead_status: pStatus() }, noRun({ dgRun: "20261106-2140" }));
+    await screen.findByText("What is left?");
+    expect(f.calls.find((c) => c.cmd === "lead_status")?.args).toEqual({ projectId: registered.id });
   });
 });
 
@@ -514,5 +606,283 @@ describe("run proposals (D4: only a human starts a run)", () => {
     mount({}, cur({ proposals: [proposal()] }));
     await screen.findByRole("log", { name: S.dg.transcript });
     expect(within(card()).queryByText(S.dg.threads)).toBeNull();
+  });
+});
+
+// bhishma steer verdict M3 and M4: every Director-General message to a Run lead is a card the owner sees, with the run,
+// the exact text and where it is. One no owner message asked for waits for the owner; nothing reaches the Run lead first.
+describe("messages to Run leads (the Director-General passes on what you asked)", () => {
+  const registered = { ...project, id: "p_01JC3H0000000000000000000A", registered: true as const };
+  const pStatus = status({ project_id: registered.id, stream: `orchestrator-${registered.id}-g1`, generation: 1 });
+  const relay = (o: Record<string, unknown> = {}) => ({
+    action_id: "a_r1", run_id: "20261106-2140", session_id: "s1", text: "Do the docs task before the limiter.", owner_turn: "01JD0", state: "queued", reason: null, created: "", ...o,
+  });
+  const at = (c: Partial<Current> = {}) => cur({ project: registered, dgRun: null, ...c });
+
+  it("Given a message it passed on, Then the card shows the run, the exact text and its state, and asks nothing of you", async () => {
+    const { f } = mount({ lead_status: pStatus, relays: { relays: [relay({ state: "delivered" })] } }, at());
+    const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+    expect(within(card).getByText("Do the docs task before the limiter.")).toBeTruthy();
+    expect(within(card).getByText(S.dg.relay.state.delivered)).toBeTruthy();
+    expect(within(card).queryByRole("button")).toBeNull();
+    expect(f.calls.find((c) => c.cmd === "relays")?.args).toEqual({ projectId: registered.id, runId: null });
+  });
+
+  // #308 review: a relay settles in the core after the chat turn ended, when nothing in the chat changes. The cards keep
+  // reading while one is queued or held, and stop once none is.
+  it("Given a queued one after the turn ended, When the Run lead takes it, Then the card says delivered without a new chat line", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let state = "queued";
+      const { f } = mount({ lead_status: pStatus, relays: () => ({ relays: [relay({ state })] }) }, at());
+      const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+      expect(within(card).getByText(S.dg.relay.state.queued)).toBeTruthy();
+      state = "delivered";
+      await act(async () => { await vi.advanceTimersByTimeAsync(RELAY_POLL_MS + 100); });
+      await waitFor(() => expect(within(card).getByText(S.dg.relay.state.delivered)).toBeTruthy());
+      const reads = f.calls.filter((c) => c.cmd === "relays").length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(RELAY_POLL_MS * 3); });
+      expect(f.calls.filter((c) => c.cmd === "relays").length).toBe(reads);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Given a held one after the turn ended, When its time runs out, Then Send it goes and the card says not sent", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let held = true;
+      mount({ lead_status: pStatus, relays: () => ({ relays: [relay(held ? { state: "awaiting_human_confirm", owner_turn: null } : { state: "refused", owner_turn: null, reason: "expired" })] }) }, at());
+      const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+      expect(within(card).getByRole("button", { name: S.dg.relay.send })).toBeTruthy();
+      held = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(RELAY_POLL_MS + 100); });
+      await waitFor(() => expect(within(card).getByText(S.dg.relay.state.refused)).toBeTruthy());
+      expect(within(card).queryByRole("button", { name: S.dg.relay.send })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Given one it expired, Then it says not delivered, never sent", async () => {
+    mount({ lead_status: pStatus, relays: { relays: [relay({ state: "not_delivered", reason: "expired" })] } }, at());
+    const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+    expect(within(card).getByText(S.dg.relay.state.not_delivered)).toBeTruthy();
+    expect(within(card).queryByText(S.dg.relay.state.delivered)).toBeNull();
+  });
+
+  it("Given one no message of yours asked for, Then nothing is sent until you click Send it, and Drop it sends nothing", async () => {
+    const held = relay({ state: "awaiting_human_confirm", owner_turn: null });
+    const { f } = mount({ lead_status: pStatus, relays: { relays: [held] }, confirm_relay: { action_id: "a_r1", state: "queued" }, cancel_relay: { action_id: "a_r1", state: "refused" } }, at());
+    const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+    expect(within(card).getByText(S.board.needsYou)).toBeTruthy();
+    expect(within(card).getByText(S.dg.relay.heldHint)).toBeTruthy();
+    expect(f.calls.some((c) => c.cmd === "confirm_relay" || c.cmd === "cancel_relay")).toBe(false);
+    fireEvent.click(within(card).getByRole("button", { name: S.dg.relay.send }));
+    await waitFor(() => expect(f.calls.find((c) => c.cmd === "confirm_relay")?.args).toEqual({ actionId: "a_r1" }));
+    expect(await within(card).findByText(S.dg.relay.sent)).toBeTruthy();
+    expect(f.calls.some((c) => c.cmd === "cancel_relay")).toBe(false);
+  });
+
+  it("Given a held one, When you drop it, Then cancel_relay is sent and it says it reaches no one", async () => {
+    const { f } = mount({ lead_status: pStatus, relays: { relays: [relay({ state: "awaiting_human_confirm", owner_turn: null })] }, cancel_relay: { action_id: "a_r1", state: "refused" } }, at());
+    const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+    fireEvent.click(within(card).getByRole("button", { name: S.dg.relay.drop }));
+    await waitFor(() => expect(f.calls.find((c) => c.cmd === "cancel_relay")?.args).toEqual({ actionId: "a_r1" }));
+    expect(await within(card).findByText(S.dg.relay.dropped)).toBeTruthy();
+    expect(f.calls.some((c) => c.cmd === "confirm_relay")).toBe(false);
+  });
+
+  it("Given a held one the run can no longer take, Then Send it shows the core's reason and nothing is sent", async () => {
+    const why = "the run has no live task worker yet; a message can go once its Run lead has started its workers";
+    mount({ lead_status: pStatus, relays: { relays: [relay({ state: "awaiting_human_confirm", owner_turn: null })] }, confirm_relay: () => { throw { error: "relay_refused", detail: why }; } }, at());
+    const card = await screen.findByRole("article", { name: S.dg.relay.card("20261106-2140") });
+    fireEvent.click(within(card).getByRole("button", { name: S.dg.relay.send }));
+    expect(await within(card).findByText(S.dg.receipt.refused(why))).toBeTruthy();
+  });
+
+  it("Given a folder that is not a project, Then no relay list is read", async () => {
+    const { f } = mount({ relays: { relays: [relay()] } });
+    await screen.findByRole("log", { name: S.dg.transcript });
+    expect(f.calls.some((c) => c.cmd === "relays")).toBe(false);
+    expect(screen.queryByRole("article", { name: S.dg.relay.card("20261106-2140") })).toBeNull();
+  });
+});
+
+// The owner types a few words; the Director-General drafts the run; the owner clicks Start. The Director-General
+// never starts one itself, and what was typed is never what the engine is asked.
+describe("a run drafted by the Director-General", () => {
+  const drafted = "Add a dark mode\n\nPlan:\n1. Add a theme token set\n2. Wire the toggle in Settings\n\nAcceptance criteria:\n- The toggle switches every screen\n- Contrast stays at 4.5:1";
+
+  it("shows the drafted title, plan and acceptance criteria as one proposal, and only Start run starts it", async () => {
+    const item = proposal({ title: "Add a dark mode", ask: drafted, body: drafted });
+    const { f } = mount({ stream_window: win(["you\tdark mode", "lead\tI drafted a run for it."]), start_proposal: { action_id: "x", state: "started", run: {} } }, cur({ proposals: [item] }));
+    const card = await screen.findByRole("article", { name: S.dg.proposal });
+    // The three-word ask the person typed is in the transcript; the card carries the drafted run.
+    expect(screen.getByText("dark mode")).toBeTruthy();
+    expect(within(card).getByRole("heading", { name: "Add a dark mode" })).toBeTruthy();
+    const ask = card.querySelector(".v-prop__ask")!;
+    expect(ask.textContent).toBe(drafted);
+    expect(ask.textContent).toMatch(/Plan:[\s\S]*Acceptance criteria:/);
+    expect(screen.getByText(S.dg.proposalLede)).toBeTruthy();
+    // Reading it starts nothing.
+    expect(f.calls.some((c) => /start/.test(c.cmd))).toBe(false);
+    fireEvent.click(within(card).getByRole("button", { name: S.dg.start }));
+    await waitFor(() => expect(f.calls.filter((c) => c.cmd === "start_proposal")).toHaveLength(1));
+    expect(f.calls.find((c) => c.cmd === "start_proposal")?.args).toMatchObject({ id: item.id, proposalSha256: item.proposal_sha256 });
+  });
+
+  it("takes an ask of any length: three letters are sent as typed, with no minimum shown", async () => {
+    const { f } = mount({ ask_lead: { ask_id: "k1", stream: STREAM, generation: 3 } });
+    const box = composer();
+    await waitFor(() => expect(box.hasAttribute("readonly")).toBe(false));
+    fireEvent.change(box, { target: { value: "fix" } });
+    fireEvent.click(screen.getByRole("button", { name: S.dg.send }));
+    await waitFor(() => expect(f.calls.some((c) => c.cmd === "ask_lead")).toBe(true));
+    expect((f.calls.find((c) => c.cmd === "ask_lead")?.args as { text: string }).text).toBe("fix");
+    expect(document.body.textContent).not.toMatch(/at least|characters|say a little more/i);
+    expect(box.getAttribute("placeholder")).toBe(S.dg.askPlaceholder);
+  });
+
+  it("while setup is unfinished, Start run is held with the reason and the way to setup beside it; Dismiss still works", async () => {
+    const item = proposal({ title: "Add a dark mode", ask: drafted });
+    const { f } = mount({ dismiss_proposal: { action_id: "x", state: "done" } }, cur({ proposals: [item], setup: true, setupNext: "engine" }));
+    const card = await screen.findByRole("article", { name: S.dg.proposal });
+    const start = within(card).getByRole("button", { name: S.dg.start });
+    expect(start.getAttribute("aria-disabled")).toBe("true");
+    const why = within(card).getByText(S.dg.startNeedsSetup, { exact: false });
+    expect(start.getAttribute("aria-describedby")).toBe(why.id);
+    expect(within(card).getByRole("link", { name: S.dg.setup.open }).getAttribute("href")).toBe("#/p/p_1/launch?setup=1");
+    fireEvent.click(start);
+    expect(f.calls.some((c) => c.cmd === "start_proposal")).toBe(false);
+    // The one line above the chat names the step.
+    expect(screen.getByText(S.dg.setup.next.engine)).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: S.dg.dismiss }));
+    await waitFor(() => expect(f.calls.some((c) => c.cmd === "dismiss_proposal")).toBe(true));
+  });
+
+  it("with setup done, there is no setup line and Start run is on", async () => {
+    mount({}, cur({ proposals: [proposal()] }));
+    const card = await screen.findByRole("article", { name: S.dg.proposal });
+    expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).not.toBe("true");
+    expect(screen.queryByRole("link", { name: S.dg.setup.open })).toBeNull();
+  });
+});
+
+// V07: a long conversation can be read from its first turn, a page at a time, without losing the reader's place.
+describe("Director-General scrollback", () => {
+  const row = (seq: number, text: string) => ({ seq, text });
+  const win2 = (lines: { seq: number; text: string }[], first = 1) => ({ lines, head_seq: lines[lines.length - 1]?.seq ?? 0, first_seq: first, at_start: lines[0]?.seq === first, at_end: true, gap: false });
+  const tailRows = [row(101, "you\tQ101"), row(102, "lead\tA102")];
+  const olderRows = [row(98, "you\tQ98"), row(99, "lead\tA99"), row(100, "tool\tRead x")];
+  const stream = (from: number | null, tail = tailRows) => (from === null ? win2(tail, 98) : win2(olderRows.filter((r) => r.seq >= from && r.seq < from + 50), 98));
+
+  it("offers earlier messages, pages them in above by seq, and keeps the turns it already showed", async () => {
+    const { f } = mount({ stream_window: (a: { from: number | null }) => stream(a.from) });
+    const log = await screen.findByRole("log", { name: S.dg.transcript });
+    const q101 = await within(log).findByText("Q101");
+    fireEvent.click(await screen.findByRole("button", { name: S.dg.showEarlier }));
+    await within(log).findByText("Q98");
+    const asked = f.calls.filter((c) => c.cmd === "stream_window").map((c) => c.args as { from: number | null; maxLines: number });
+    // The page ends right before the oldest row held, and never starts before the oldest the core keeps.
+    expect(asked.some((a) => a.from === 98 && a.maxLines === 3)).toBe(true);
+    expect(log.textContent!.indexOf("Q98")).toBeLessThan(log.textContent!.indexOf("A99"));
+    expect(log.textContent!.indexOf("A99")).toBeLessThan(log.textContent!.indexOf("Q101"));
+    // The turn that was on screen is the same element: a stable id, not an index that shifted.
+    expect(within(log).getByText("Q101")).toBe(q101);
+    // Nothing earlier is left, so the control goes.
+    expect(screen.queryByRole("button", { name: S.dg.showEarlier })).toBeNull();
+  });
+
+  // Review of 318: the newest window slides as the conversation grows; rows that slide out must not vanish.
+  it("after paging earlier, new output that slides the window forward leaves no hole", async () => {
+    let tail = tailRows;
+    const { f } = mount({ stream_window: (a: { from: number | null }) => stream(a.from, tail) });
+    const log = await screen.findByRole("log", { name: S.dg.transcript });
+    fireEvent.click(await screen.findByRole("button", { name: S.dg.showEarlier }));
+    await within(log).findByText("Q98");
+    // The window now starts after 102: 101 and 102 are in neither the new window nor the older page.
+    tail = [row(103, "you\tQ103"), row(104, "lead\tA104")];
+    act(() => f.emit("changed", { streams: [STREAM] }));
+    await within(log).findByText("Q103");
+    const text = log.textContent!;
+    for (const t of ["Q98", "A99", "Q101", "A102", "Q103", "A104"]) expect(text).toContain(t);
+    expect(text.indexOf("A102")).toBeLessThan(text.indexOf("Q103"));
+    expect(text.indexOf("Q98")).toBeLessThan(text.indexOf("Q101"));
+  });
+
+  // Review of 318, second round: the window can jump past more rows than it holds; the rows between are fetched.
+  it("after paging earlier, a window that jumps ahead has the rows between it and the held rows fetched", async () => {
+    const mid = [row(103, "you\tQ103"), row(104, "lead\tA104"), row(105, "you\tQ105"), row(106, "lead\tA106")];
+    let tail = tailRows;
+    const all = [...olderRows, ...tailRows, ...mid];
+    const read = (a: { from: number | null; maxLines: number }) => (a.from === null ? win2(tail, 98) : win2(all.filter((r) => r.seq >= a.from! && r.seq < a.from! + a.maxLines), 98));
+    const { f } = mount({ stream_window: read });
+    const log = await screen.findByRole("log", { name: S.dg.transcript });
+    fireEvent.click(await screen.findByRole("button", { name: S.dg.showEarlier }));
+    await within(log).findByText("Q98");
+    tail = [row(107, "you\tQ107"), row(108, "lead\tA108")];
+    act(() => f.emit("changed", { streams: [STREAM] }));
+    await within(log).findByText("Q107");
+    const text = log.textContent!;
+    for (const t of ["Q98", "Q101", "A102", "Q103", "A104", "Q105", "A106", "Q107"]) expect(text).toContain(t);
+    expect(text.indexOf("A106")).toBeLessThan(text.indexOf("Q107"));
+    expect(text.indexOf("A102")).toBeLessThan(text.indexOf("Q103"));
+  });
+
+  it("says when earlier messages could not be loaded, and the button stays to try again", async () => {
+    let fail = true;
+    mount({ stream_window: (a: { from: number | null }) => { if (a.from !== null && fail) throw { error: "boom" }; return stream(a.from); } });
+    fireEvent.click(await screen.findByRole("button", { name: S.dg.showEarlier }));
+    expect(await screen.findByText(S.dg.earlierFailed)).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: S.dg.showEarlier }));
+    expect(await screen.findByText("Q98")).toBeTruthy();
+  });
+
+  it("keeps what the reader was looking at where it was when older rows land above it", async () => {
+    const { container } = mount({ stream_window: (a: { from: number | null }) => stream(a.from) });
+    await screen.findByText("Q101");
+    const pane = container.querySelector(".v-dgv__scroll") as HTMLElement;
+    let top = 40;
+    Object.defineProperty(pane, "scrollTop", { get: () => top, set: (v: number) => { top = v; }, configurable: true });
+    // The older turns add 600 px above the reader: the column is 1000 px before and 1600 px after.
+    Object.defineProperty(pane, "scrollHeight", { get: () => (document.body.textContent?.includes("Q98") ? 1600 : 1000), configurable: true });
+    Object.defineProperty(pane, "clientHeight", { value: 400, configurable: true });
+    // The reader scrolled up from the end to read, so nothing pins them to the bottom.
+    top = 600; fireEvent.scroll(pane);
+    top = 40; fireEvent.scroll(pane);
+    fireEvent.click(await screen.findByRole("button", { name: S.dg.showEarlier }));
+    await screen.findByText("Q98");
+    expect(top).toBe(640);
+  });
+
+  it("tells a reader who is away from the bottom that there is new output, and the button takes them back", async () => {
+    let tail = tailRows;
+    const { container, f } = mount({ stream_window: (a: { from: number | null }) => stream(a.from, tail) });
+    await screen.findByText("Q101");
+    const pane = container.querySelector(".v-dgv__scroll") as HTMLElement;
+    let top = 0;
+    Object.defineProperty(pane, "scrollTop", { get: () => top, set: (v: number) => { top = v; }, configurable: true });
+    Object.defineProperty(pane, "scrollHeight", { value: 2000, configurable: true });
+    Object.defineProperty(pane, "clientHeight", { value: 400, configurable: true });
+    top = 900; fireEvent.scroll(pane);
+    top = 300; fireEvent.scroll(pane); // upward: the reader left the end
+    expect(screen.queryByRole("button", { name: S.dg.newOutput })).toBeNull();
+    tail = [...tailRows, row(103, "lead\tA103 fresh")];
+    act(() => f.emit("changed", { streams: [STREAM] }));
+    const jump = await screen.findByRole("button", { name: S.dg.newOutput });
+    fireEvent.click(jump);
+    expect(screen.queryByRole("button", { name: S.dg.newOutput })).toBeNull();
+  });
+
+  it("does not announce new output to a reader who is at the bottom", async () => {
+    let tail = tailRows;
+    const { f } = mount({ stream_window: (a: { from: number | null }) => stream(a.from, tail) });
+    await screen.findByText("Q101");
+    tail = [...tailRows, row(103, "lead\tA103 fresh")];
+    act(() => f.emit("changed", { streams: [STREAM] }));
+    await screen.findByText(/A103 fresh/);
+    expect(screen.queryByRole("button", { name: S.dg.newOutput })).toBeNull();
   });
 });

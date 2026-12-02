@@ -141,6 +141,21 @@ signature, the Atman practice-log hash chain (`hooks/post-tool-use.sh`), the
 pre-compact event chain, and campaign checkpoints (`scripts/vajra-campaign.sh`,
 which reads the key itself so it never enters model context).
 
+Vajra Desktop never opens or reads the key. It only looks up the key file's
+identity (device and inode) to refuse the key under another name, such as a
+hard link. Its Files panel shows a project's files read-only. It refuses the git
+folder, the app's data folder, the agent home and the key, and walks every path
+without following links. A copy of the key committed into a repository has its
+own identity there, so before the diff view sends what a file held at the base
+commit, the app hands those bytes to `vajra-campaign.sh holds-key` on stdin. The
+script, which already holds the key, answers only yes or no; it keeps its copy of
+those bytes in the key's own folder, never the shared temp folder. The earlier
+content is sent only on a clean no; a yes, an engine without the check, a key
+file that cannot be read, a timeout or any other failure sends the current file
+and changed-line numbers alone. The check finds the key as written, in any case
+and with whitespace anywhere; it does not look for an encoded copy (base64, raw
+bytes, a hex dump), which only someone who could already read the key would make.
+
 ## What is not guaranteed
 
 - **The guard is a heuristic over shell.** Commands assembled at run time
@@ -150,8 +165,18 @@ which reads the key itself so it never enters model context).
   OS sandbox is what holds against a determined attacker.
 - **Same-user trust boundary.** The HMAC key lives under your UID. The guard
   blocks the agent from reading it, and the sandbox `denyRead` entry in
-  `config/sandbox.json` enforces that at the OS level; without the sandbox, the
-  signatures give tamper evidence, not tamper proofing.
+  `config/sandbox.json` enforces that at the OS level. The signatures and the
+  hash chain record changes, but without the sandbox an agent that can read the
+  key can forge them.
+- **The desktop's git reads rest on the data dir being agent-proof.** Vajra
+  Desktop runs its read-only git calls (status, diff, log and the rest) with the
+  repository's own config files unread. Each call gets a private git folder,
+  made in a folder under the app's data dir, so a repo cannot name a filter,
+  diff driver, hook or fetch program for the app to run. That holds only while
+  no agent can write the app's data dir. This is the same launch-blocker
+  condition as the key: the agent sandboxes (the Codex Seatbelt profile and the
+  Claude worker sandbox) must deny writes there. The temp folder is never used,
+  because a sandbox may write it.
 - **Trust on first install.** The local signature records the files as they were
   when you installed. Check what you cloned (`git log`, `git verify-tag`) before
   running `install.sh`.

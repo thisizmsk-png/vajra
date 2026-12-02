@@ -46,6 +46,16 @@ pub struct Tokens {
     pub side: u64,
 }
 
+pub use crate::control::token_receipt::WorkerTokens;
+
+/// The run's total from its workers' figures: each field is the sum of what the workers reported, and stays not
+/// reported when none of them reported it. The per-worker entries add up to this by construction, and a test pins it.
+pub fn run_total<'a>(workers: impl IntoIterator<Item = &'a WorkerTokens>) -> WorkerTokens {
+    let mut t = WorkerTokens::default();
+    workers.into_iter().for_each(|w| t.add(w));
+    t
+}
+
 /// Memory at its peak during the run, in KiB: the app's own footprint, and the largest agent's resident size.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Weight {
@@ -73,6 +83,10 @@ pub enum Kind {
     LeadTurn { turns: u32, tokens: u64 },
     /// W1's receipts: `scope` is `run` or `task:<id>`. `usd_micros` is at API prices.
     Receipt { scope: String, model: String, tokens: Tokens, usd_micros: u64, weight: Option<Weight> },
+    /// One agent session's token use, as its CLI reported it; a field it did not report is null ("not reported"), never 0.
+    WorkerReceipt { task: String, ticket: String, tokens: WorkerTokens },
+    /// The run's token use: the field-by-field sum of its `WorkerReceipt` entries, logged after them (`run_total`).
+    RunReceipt { workers: u32, tokens: WorkerTokens },
     /// The chain head at `seq` (with `hash`) was sent to the signed record.
     Anchored { seq: u64, hash: String },
     /// The app restarted and cut a torn last line (a crash mid-append): nothing else is ever repaired.
@@ -116,9 +130,10 @@ impl Kind {
             Kind::Answer { id, text } => Kind::Answer { id: c(id), text: c(text) },
             Kind::StatusSet { status, reason } => Kind::StatusSet { status: c(status), reason: c(reason) },
             Kind::Receipt { scope, model, tokens, usd_micros, weight } => Kind::Receipt { scope: c(scope), model: c(model), tokens, usd_micros, weight },
+            Kind::WorkerReceipt { task, ticket, tokens } => Kind::WorkerReceipt { task: c(task), ticket: c(ticket), tokens },
             Kind::Anchored { seq, hash } => Kind::Anchored { seq, hash: c(hash) },
             Kind::Noop { what, why } => Kind::Noop { what: c(what), why: c(why) },
-            k @ (Kind::ChecksStarted { .. } | Kind::LeadTurn { .. } | Kind::Recovered { .. }) => k,
+            k @ (Kind::ChecksStarted { .. } | Kind::LeadTurn { .. } | Kind::Recovered { .. } | Kind::RunReceipt { .. }) => k,
         }
     }
 }

@@ -98,6 +98,8 @@ fn a_lead_bound_to_run_a_never_sees_or_steers_run_b() {
     let names: Vec<&str> = list["workers"].as_array().unwrap().iter().map(|w| w["worker"].as_str().unwrap()).collect();
     assert_eq!(names, vec!["aaaa0000aaaa0000a"]);
     assert!(s.call_tool_for_run(Some(RUN_A), "list_workers", &json!({"run_id": RUN_B})).unwrap()["workers"].as_array().unwrap().is_empty());
+    // Inside its own run's owner turn, so the steers below reach the worker lookup.
+    s.begin_run_owner_turn(RUN_A, "01JD0000000000000000000001");
     for (tool, args) in [
         ("inspect_worker", json!({"worker": "bbbb0000bbbb0000b"})),
         ("message_worker", json!({"worker": "bbbb0000bbbb0000b", "text": "x"})),
@@ -106,7 +108,8 @@ fn a_lead_bound_to_run_a_never_sees_or_steers_run_b() {
     ] {
         assert!(matches!(s.call_tool_for_run(Some(RUN_A), tool, &args), Err(ControlError::WorkerNotFound)), "{tool}");
     }
-    // Its own run's `t1` is not ambiguous for it: the other session is out of its scope.
+    // Its own run's `t1` is not ambiguous for it: the other session is out of its scope. A steer needs its run's owner
+    // turn (V162-1), opened above.
     s.call_tool_for_run(Some(RUN_A), "message_worker", &json!({"worker": "t1", "text": "x"})).unwrap();
     assert_eq!((count(&dir, A, "queue"), count(&dir, B, "queue")), (1, 0));
     let _ = fs::remove_dir_all(&dir);
@@ -167,6 +170,7 @@ fn a_director_general_sees_and_steers_only_its_own_projects_runs() {
     s.set_project(A, PA).unwrap();
     s.set_project(B, PB).unwrap();
     s.set_generation(PA, 1).unwrap();
+    s.begin_owner_turn(PA, "01JD0000000000000000000000");
     let list = s.call_tool_for_project(PA, 1, "list_workers", &json!({})).unwrap();
     let names: Vec<&str> = list["workers"].as_array().unwrap().iter().map(|w| w["worker"].as_str().unwrap()).collect();
     assert_eq!(names, vec!["aaaa0000aaaa0000a"]);
@@ -180,6 +184,47 @@ fn a_director_general_sees_and_steers_only_its_own_projects_runs() {
     // `t1` names only its own project's worker.
     s.call_tool_for_project(PA, 1, "message_worker", &json!({"worker": "t1", "text": "x"})).unwrap();
     assert_eq!((count(&dir, A, "queue"), count(&dir, B, "queue")), (1, 0));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_director_general_inspects_only_its_own_projects_run_leads() {
+    let (mut s, dir) = two();
+    s.set_project(A, PA).unwrap();
+    s.set_project(B, PB).unwrap();
+    s.set_generation(PA, 1).unwrap();
+    let na = s.nonce(A).unwrap().to_string();
+    let nb = s.nonce(B).unwrap().to_string();
+    let lines: Vec<String> = (0..60).map(|i| format!("lead line {i}")).chain([format!("echo {na} and {nb}")]).collect();
+    s.set_run_lead(A, lines);
+    s.set_run_lead(B, vec!["run b lead".into()]);
+    let one = s.call_tool_for_project(PA, 1, "inspect_run_lead", &json!({"run_id": RUN_A, "lines": 3})).unwrap();
+    assert_eq!((one["run_id"].as_str(), one["session_id"].as_str(), one["workers"].as_u64()), (Some(RUN_A), Some(A), Some(1)));
+    let got = one["lines"].as_array().unwrap();
+    assert_eq!(got.len(), 3, "{one}");
+    assert!(got.iter().all(|l| l["untrusted"] == true), "{one}");
+    assert_eq!(got[0]["text"], "lead line 58");
+    // Neither run's nonce ever reaches the Director-General.
+    assert!(!one.to_string().contains(&na) && !one.to_string().contains(&nb), "{one}");
+    // The default is 50 lines.
+    assert_eq!(s.call_tool_for_project(PA, 1, "inspect_run_lead", &json!({"run_id": RUN_A})).unwrap()["lines"].as_array().unwrap().len(), 50);
+    // Another project's run is not found, the same as no run at all.
+    for run in [RUN_B, "20261108-0999"] {
+        assert!(matches!(s.call_tool_for_project(PA, 1, "inspect_run_lead", &json!({"run_id": run})), Err(ControlError::RunNotCurrent)), "{run}");
+    }
+    for args in [json!({}), json!({"run_id": "../x"}), json!({"run_id": RUN_A, "lines": 0}), json!({"run_id": RUN_A, "lines": 201}), json!({"run_id": RUN_A, "text": "x"})] {
+        assert!(matches!(s.call_tool_for_project(PA, 1, "inspect_run_lead", &args), Err(ControlError::InvalidArgs(_))), "{args}");
+    }
+    // A stale conversation reads nothing.
+    s.set_generation(PA, 2).unwrap();
+    assert!(matches!(s.call_tool_for_project(PA, 1, "inspect_run_lead", &json!({"run_id": RUN_A})), Err(ControlError::StaleLeadGeneration)));
+    // Each read is one ledger line, on run A's session.
+    let recs = Ledger::read_all(&dir.join("control/ledger.jsonl")).unwrap();
+    let reads: Vec<_> = recs.iter().filter(|r| str_field(r, "kind") == "inspect").collect();
+    assert_eq!(reads.len(), 2);
+    assert!(reads.iter().all(|r| str_field(r, "session_id") == A && str_field(r, "run_id") == RUN_A));
+    // Discovery for a session that is not live is ignored.
+    s.set_run_lead("00000000-0000-4000-8000-000000000000", vec!["x".into()]);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -207,6 +252,7 @@ fn a_director_general_with_no_live_run_sees_no_workers_and_never_falls_back_to_a
     let (mut s, dir) = two();
     // Neither session belongs to PA: the scope is empty, not "every session".
     s.set_generation(PA, 1).unwrap();
+    s.begin_owner_turn(PA, "01JD0000000000000000000000");
     assert!(s.call_tool_for_project(PA, 1, "list_workers", &json!({})).unwrap()["workers"].as_array().unwrap().is_empty());
     assert!(matches!(s.call_tool_for_project(PA, 1, "message_worker", &json!({"worker": "aaaa0000aaaa0000a", "text": "x"})), Err(ControlError::ControlDisabled)));
     assert_eq!(count(&dir, A, "queue") + count(&dir, B, "queue"), 0);
@@ -255,12 +301,12 @@ fn a_proposal_must_be_plain_text_and_a_run_the_form_would_take() {
         json!({"ask": "hidden\u{200B}text"}),
         json!({"ask": "bidi \u{202E}txet"}),
         json!({"ask": long}),
-        json!({"ask": "ok", "rounds": 0}),
-        json!({"ask": "ok", "rounds": 4}),
-        json!({"ask": "ok", "rounds": "2"}),
-        json!({"ask": "ok", "base": "-x"}),
-        json!({"ask": "ok", "base": "a..b"}),
-        json!({"ask": "ok", "extra": 1}),
+        json!({"ask": "a valid ask", "rounds": 0}),
+        json!({"ask": "a valid ask", "rounds": 4}),
+        json!({"ask": "a valid ask", "rounds": "2"}),
+        json!({"ask": "a valid ask", "base": "-x"}),
+        json!({"ask": "a valid ask", "base": "a..b"}),
+        json!({"ask": "a valid ask", "extra": 1}),
     ] {
         assert!(matches!(s.call_tool_for_project(PA, 1, "propose_run", &args), Err(ControlError::InvalidArgs(_))), "{args}");
     }
@@ -279,9 +325,10 @@ fn open_proposals_are_capped_per_project() {
     let (mut s, dir) = two();
     bound(&mut s);
     for i in 0..MAX_OPEN_PROPOSALS {
-        s.call_tool_for_project(PA, 1, "propose_run", &json!({"ask": format!("ask {i}")})).unwrap();
+        s.call_tool_for_project(PA, 1, "propose_run", &json!({"ask": format!("ask number {i}")})).unwrap();
     }
-    assert!(matches!(s.call_tool_for_project(PA, 1, "propose_run", &json!({"ask": "one more"})), Err(ControlError::InvalidArgs(_))));
+    // Long enough to start a run, so the only reason left to refuse it is the cap.
+    assert!(matches!(s.call_tool_for_project(PA, 1, "propose_run", &json!({"ask": "one more ask"})), Err(ControlError::InvalidArgs(m)) if m.contains("already waiting")));
     assert_eq!(s.open_proposals(Some(PA)).unwrap().len(), MAX_OPEN_PROPOSALS);
     let _ = fs::remove_dir_all(&dir);
 }
@@ -290,7 +337,7 @@ fn open_proposals_are_capped_per_project() {
 fn a_decision_closes_a_proposal_unless_it_failed() {
     let (mut s, dir) = two();
     bound(&mut s);
-    for ask in ["first", "second"] {
+    for ask in ["the first ask", "the second ask"] {
         s.call_tool_for_project(PA, 1, "propose_run", &json!({"ask": ask})).unwrap();
     }
     let open = s.open_proposals(None).unwrap();

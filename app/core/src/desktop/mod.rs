@@ -109,8 +109,53 @@ struct LeadCheck {
     after_applied: Option<u8>,
 }
 
+/// bhishma-326 L4: a Codex Lead's marker published before its spawn, not yet tied to a live stream. Dropped while still
+/// armed (a failed launch, an early return or a panic), it takes the marker back out of `lead_markers`: the prune only
+/// drops markers whose stream has ended, so an unbound one would otherwise excuse files for good.
+struct PendingMarker<'a> {
+    markers: &'a Mutex<HashMap<PathBuf, Option<String>>>,
+    marker: std::cell::RefCell<Option<PathBuf>>,
+}
+
+impl<'a> PendingMarker<'a> {
+    fn new(markers: &'a Mutex<HashMap<PathBuf, Option<String>>>) -> Self {
+        Self { markers, marker: std::cell::RefCell::new(None) }
+    }
+
+    /// Publish `marker` as pending; it stays only if `bind` is called.
+    fn publish(&self, marker: PathBuf) {
+        lock(self.markers).insert(marker.clone(), None);
+        *self.marker.borrow_mut() = Some(marker);
+    }
+
+    /// The Lead runs on `stream`: the marker is kept, tied to it, and pruned once that stream ends.
+    fn bind(&self, stream: &str) {
+        if let Some(m) = self.marker.borrow_mut().take() {
+            lock(self.markers).insert(m, Some(stream.to_string()));
+        }
+    }
+}
+
+impl Drop for PendingMarker<'_> {
+    fn drop(&mut self) {
+        if let Some(m) = self.marker.get_mut().take() {
+            lock(self.markers).remove(&m);
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: the next Codex Lead launch on this thread panics right after publishing its marker.
+    pub(crate) static PANIC_AFTER_MARKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// How long a plain Codex Lead may run before its first turn is read back. It may wait on the user first (Codex asks
 /// whether to trust a new folder), so this is generous; past it, a Lead whose session file never showed is ended.
+/// Test seam run mid read-back pass (see `App::lead_scan_hook`).
+#[cfg(test)]
+type LeadScanHook = Box<dyn Fn(&App) + Send>;
+
 pub const LEAD_PROOF_WAIT: Duration = Duration::from_secs(10 * 60);
 
 /// #241 L2: with no sessions folder in the Codex home at all, the Lead's session file is landing somewhere the core
@@ -270,6 +315,12 @@ pub struct App {
     /// Tests only: the write-ledger answer for the proof label, until 6h's ledger is wired (`proof_app::ledger_of`).
     #[cfg(test)]
     proof_ledger: Option<proof::Ledger>,
+    /// Tests: the engine and tool rows the Start checks read, in place of running `claude`, the doctor and PATH lookups.
+    /// Passing by default in unit tests so a test start reaches its launch; `None` runs the real checks (a bench build's
+    /// default). The projects and git-settings rows are never replaced. Absent from a release build: only `cfg(test)` and
+    /// the off-by-default `bench` feature (the profile harness) compile it.
+    #[cfg(any(test, feature = "bench"))]
+    test_check_rows: Mutex<Option<Vec<preflight::Row>>>,
     /// N20 (bhishma M1 on #226): the asks this app made and the answers a person gave, per run, for the app's lifetime
     /// only. The file is display; a consume needs this too, so a record written by hand (or kept over a restart) is void.
     /// Shared with the evidence ticket's `ApprovalDesk` (6i), never copied.
@@ -315,6 +366,9 @@ pub struct App {
     runs: Arc<Mutex<HashMap<String, Run>>>,
     /// Worker transcripts by agent id, tailed into stream `w-<agent_id>`.
     transcripts: Mutex<HashMap<String, Transcript>>,
+    /// Each run's own Run lead transcript by session id, tailed into stream `rl-<session_id>`. Apart from
+    /// `transcripts`, so no worker lookup ever finds one.
+    lead_transcripts: Mutex<HashMap<String, Transcript>>,
     /// Held from the caps check until the run is recorded, so two Start clicks
     /// (or two projects at once) cannot both pass the check on the same count.
     launching: Mutex<()>,
@@ -324,6 +378,16 @@ pub struct App {
     run_workers: Mutex<HashMap<String, u32>>,
     /// Each running plain Codex Lead whose first turn isn't read back yet, by stream (bhishma MUST, S12).
     lead_checks: Mutex<HashMap<String, LeadCheck>>,
+    /// The marker of every plain Codex Lead this app launched, with its stream once known: a project runs many runs at
+    /// once (ADR-15 D5a), and one Lead's session file in the project must not read as an unmarked session to another
+    /// Lead's read-back. A marker is published here before its Lead is spawned (stream `None` until the launch returns),
+    /// and a read-back takes its sibling markers only after its scan, so a sibling's file is never seen without its
+    /// marker (PR 326 review).
+    lead_markers: Mutex<HashMap<PathBuf, Option<String>>>,
+    /// Test seam: runs inside `check_codex_leads` after the pending checks are read and before the session files are
+    /// scanned, so a test can launch a sibling Lead in that window.
+    #[cfg(test)]
+    lead_scan_hook: Mutex<Option<LeadScanHook>>,
     /// Each core run's record, by run id: live until its protocol finalizes, so it is never listed as an orphan
     /// between tickets (6h).
     live_records: Mutex<HashMap<String, std::sync::Weak<record::CoreRecord>>>,
@@ -399,6 +463,8 @@ impl App {
         // A test build never reaches the real Keychain: its default `security` path does not exist.
         let security = Path::new(if cfg!(test) { "/nonexistent/vajra-test/security" } else { crate::providers::keychain::SECURITY });
         paths::ensure_private_dir(data)?;
+        // bhishma #303 M1: the folders every Codex profile must deny, set before anything can start one.
+        crate::adapter::codex_gate::require_denied(home, data);
         // Before anything else (6d2d): the leads and workers an earlier life's crash left running are killed, each re-proved
         // by its recorded pid and start stamp, and their tickets and runs are written ended. Shells wait for the human.
         let owned = Arc::new(crate::owned::Ledger::new(crate::owned::ledger_path(data)));
@@ -454,7 +520,8 @@ impl App {
             shown: Mutex::new(HashMap::new()),
             deciding: Mutex::new(Default::default()),
             _instance: instance,
-            bridge: Bridge::new(claude.join("skills/vajra/scripts")).with_home(home.to_path_buf()),
+            // Isolated git calls make their private dirs under the data dir, which no agent sandbox may write.
+            bridge: Bridge::new(claude.join("skills/vajra/scripts")).with_home(home.to_path_buf()).with_git_scratch(data.join("git-scratch")),
             verify_timeout: LIST_VERIFY_TIMEOUT,
             verify_slots: (Mutex::new(VERIFY_SLOTS), Condvar::new()),
             verify_queue_budget: VERIFY_QUEUE_BUDGET,
@@ -470,6 +537,10 @@ impl App {
             provider_dirs: None,
             #[cfg(test)]
             proof_ledger: None,
+            #[cfg(test)]
+            test_check_rows: Mutex::new(Some(passing_check_rows())),
+            #[cfg(all(feature = "bench", not(test)))]
+            test_check_rows: Mutex::new(None),
             approvals: Arc::new(Mutex::new(HashMap::new())),
             provider_cache: Mutex::new(None),
             keys: crate::providers::keychain::Keys::cli(security, home),
@@ -507,10 +578,14 @@ impl App {
             worker_diffs: Arc::new(worker_diff::WorkerDiffs::default()),
             sweeping: Mutex::new(std::collections::HashSet::new()),
             transcripts: Mutex::new(HashMap::new()),
+            lead_transcripts: Mutex::new(HashMap::new()),
             launching: Mutex::new(()),
             limits: Mutex::new(caps::RunLimits::default()),
             run_workers: Mutex::new(HashMap::new()),
             lead_checks: Mutex::new(HashMap::new()),
+            lead_markers: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            lead_scan_hook: Mutex::new(None),
             live_records: Mutex::new(HashMap::new()),
             live_logs: Mutex::new(HashMap::new()),
             log_anchors: Default::default(),
@@ -600,10 +675,44 @@ impl App {
 
     // ---------------------------------------------------------------- start
 
+    /// bhishma-332 L1: the Start checks, enforced in the core, read from the same rows `preflight` gives the window and
+    /// only those the launch `kind` uses. A launch is refused naming the first required check that failed and its fix.
+    /// The window's disabled button is only a hint; the Director-General never starts or resumes runs either way. Called
+    /// under the launching lock by both launch paths (`launch_kind`, `start_lead_run`), so the check and the spawn are
+    /// one step (bhishma on #337, L2).
+    pub(super) fn start_gate(&self, kind: GateKind<'_>) -> Result<(), Value> {
+        gate_verdict(&self.preflight()?, kind)
+    }
+
+    /// The engine and tool rows of the Start checks (`preflight::run_with`).
+    fn check_rows(&self, allow: &Allowlist, install: &str) -> Vec<preflight::Row> {
+        #[cfg(any(test, feature = "bench"))]
+        if let Some(rows) = lock(&self.test_check_rows).clone() {
+            return rows;
+        }
+        preflight::run_with(allow, &self.bridge, &preflight::path_dirs(), install)
+    }
+
+    /// Bench only (the `bench` feature, never in a release build): the profile harness runs a stand-in agent in a temp
+    /// home with no engine, so its Start checks read all-passing engine and tool rows. The projects and git rows stay real.
+    #[cfg(feature = "bench")]
+    pub fn bench_pass_start_checks(&self) {
+        *lock(&self.test_check_rows) = Some(passing_check_rows());
+    }
+
     pub fn preflight(&self) -> Res {
+        use crate::providers::install::engine::manual::Source;
         let allow = self.allow()?;
-        let rows = preflight::run(&allow, &self.bridge, &preflight::path_dirs());
+        let line = self.engine_line();
+        let rows = self.check_rows(&allow, &line.command);
         let mut out = preflight_json(&rows, self.projects_row());
+        // With no line to paste (walkthrough F2), a failed engine row says what to do instead, in plain words the
+        // screen picks by this code; an empty fix alone would leave the user stuck (review on #302).
+        if let (Source::Leftover | Source::Unavailable, Some(list)) = (line.source, out["rows"].as_array_mut()) {
+            for r in list.iter_mut().filter(|r| r["ok"] == false && r["fix"] == "" && ENGINE_ROWS.contains(&r["name"].as_str().unwrap_or(""))) {
+                r["fix_reason"] = json!(line.source.wire());
+            }
+        }
         if let (Some(row), Some(list)) = (self.workers.preflight_row(), out["rows"].as_array_mut()) {
             list.push(row);
             out["start_enabled"] = json!(false);
@@ -731,16 +840,15 @@ impl App {
         Ok(json!({"campaigns": list}))
     }
 
-    /// ADR-15 D5: may a run in `cwd` with `workers` start now? One run per project, `max_runs` in the app, and the
-    /// worker ceiling across concurrent runs. Over a cap the start is held with a reason (`run_held`), never queued.
-    /// The control service keeps each session apart (per-session nonce, dirs, workers), which is what makes a second
-    /// concurrent run safe; the caps bound what runs at once.
+    /// ADR-15 D5, revised by D5a (owner, 1 Dec 2026): may a run with `workers` start now? `max_runs` in the app and the
+    /// worker ceiling across concurrent runs; another run in the same project never holds it. Over a cap the start is
+    /// held with a reason (`run_held`), never queued. The control service keeps each session apart (per-session nonce,
+    /// dirs, workers) and every path a run writes is keyed by its own run id, which is what makes concurrent runs safe,
+    /// also in one project; the caps bound what runs at once.
     ///
-    /// Projects are the store ids pinned when each run was launched (`launch_project` for the requested start, the guarded
-    /// record for every live run), never re-read from the worker-writable `.git`: rewriting an active worktree's `.git`
-    /// cannot make its project look free or make another one look busy. A live run with no pinned project refuses the
-    /// start. The caps compare the ids as opaque keys.
-    fn within_caps(&self, project: &str, workers: u32) -> Result<(), Value> {
+    /// Every live run must still have its pinned project (the guarded record, never the worker-writable `.git`): the
+    /// Director-General and the Runs list place each run by it, so a live run with none refuses the start, fail closed.
+    fn within_caps(&self, workers: u32) -> Result<(), Value> {
         // A worker count no start may ask for is a bad request, never a full ceiling (#80 review).
         if !(1..=16).contains(&workers) {
             return Err(invalid("maxInFlight", "must be 1 to 16"));
@@ -754,14 +862,14 @@ impl App {
                 let Some(project) = self.pinned_project(&r.run_id).filter(|p| crate::projects::contract::valid_project_id(p)).map(PathBuf::from) else {
                     return Err(fail("project_not_recorded", "a run in progress has no recorded project, so a new start cannot be checked against it"));
                 };
-                v.push(caps::Active { project, workers: per.get(s).copied().unwrap_or(caps::DEFAULT_RUN_WORKERS) });
+                v.push(caps::Active { project, workers: per.get(s).copied().unwrap_or(caps::DEFAULT_RUN_WORKERS), run_id: Some(r.run_id.clone()).filter(|id| !id.is_empty()) });
             }
             v
         };
         // Core runs (a seated proposal's, under its lead) count beside classic runs, so neither kind can start over the other.
         let active: Vec<caps::Active> = active.into_iter().chain(self.lead_runs.active()).collect();
         let limits = *lock(&self.limits);
-        caps::check(limits, &active, Path::new(project), workers).map_err(|h| h.to_json())
+        caps::check(limits, &active, workers).map_err(|h| h.to_json())
     }
 
     /// The run caps and their bounds.
@@ -861,13 +969,64 @@ impl App {
     pub fn reap_runs(&self) {
         self.check_codex_leads();
         // A launch in flight owns the session it just took; it reaps itself.
-        // The guard stays bound until `reap_locked` returns, so a launch cannot install a session in between.
+        // The guard stays bound until `reap_locked` returns, so a launch cannot install a session in between. The same
+        // guard covers failure detection: a resume installs its session under this lock, so it cannot put a fresh
+        // process under a stream between the snapshot of the old run and the kill, and the kill never lands on it.
         let _guard = match self.launching.try_lock() {
             Ok(g) => g,
             Err(std::sync::TryLockError::WouldBlock) => return,
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
         };
+        self.end_errored_runs();
         self.reap_locked();
+    }
+
+    /// A live run whose workflow has returned an error result (an ask it refuses, say) is doing nothing: its session
+    /// sits at the prompt and would hold the project for ever. Record the reason, then end the session so the hold is
+    /// released. The result file is worker-writable (it sits in the user's Claude projects folder, not the app's guarded
+    /// one), so a forged one can end that run's own session and leave a false reason, and nothing else: the folder is
+    /// per session, so it can never end another run. That is no new capability: a worker that can write there with the
+    /// sandbox off can already signal its own session. Tracked for later: also require the session to have been quiet.
+    pub(super) fn end_errored_runs(&self) {
+        let live: Vec<(String, Run)> = lock(&self.runs).iter().filter(|(s, _)| self.sup.is_running(s).unwrap_or(false)).map(|(s, r)| (s.clone(), r.clone())).collect();
+        if live.is_empty() {
+            return;
+        }
+        let Ok(allow) = self.allow() else { return };
+        for (stream, r) in live {
+            let Some(since) = self.read_run_started(&r.run_id) else { continue };
+            let e = runindex::Entry { campaign: r.campaign.clone(), session_id: r.session_id.clone(), run_id: r.run_id.clone(), cwd: r.cwd.clone(), lead_session_id: None, provider: None };
+            if let Ok(Some(msg)) = wfresult::failed_for(&allow, &self.workflows_dir(&e), since) {
+                self.write_run_failure(&r.run_id, &msg);
+                let _ = self.sup.kill(&stream);
+            }
+        }
+    }
+
+    /// Runs this app started whose workflow ended in error, newest last, with the reason in plain words.
+    pub fn run_failures(&self) -> Res {
+        self.reap_runs();
+        let mut out: Vec<Value> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        // The index is worker-writable: it only says WHICH run ids to look at. The campaign comes from the guarded run
+        // record (a row with none is skipped), so an index line can never move one run's failure onto another's view.
+        // Newest first: the first run seen for a campaign is its CURRENT attempt (a resume keeps the campaign and gets a
+        // fresh run id). Only that attempt's failure is listed, so a later attempt that is running or succeeded hides an
+        // earlier failure. This covers every engine, resumable or not, unlike the resume targets.
+        let mut campaigns = std::collections::HashSet::new();
+        for e in runindex::entries(&self.data.join("runs.jsonl")).into_iter().rev().take(50) {
+            if !crate::ids::valid_run_id(&e.run_id) || !seen.insert(e.run_id.clone()) {
+                continue;
+            }
+            let Some((_, _, campaign, _)) = self.read_run_record(&e.run_id) else { continue };
+            if !campaigns.insert(campaign.clone()) {
+                continue;
+            }
+            let Some(m) = self.read_run_failure(&e.run_id) else { continue };
+            out.push(json!({"run_id": e.run_id, "campaign": campaign, "message": m, "project": self.pinned_project(&e.run_id)}));
+        }
+        out.reverse();
+        Ok(json!({"runs": out}))
     }
 
     /// bhishma MUST (S12): each running plain Codex Lead's first turn is read back like a worker's. Its own session file
@@ -875,8 +1034,20 @@ impl App {
     /// reason on its stream. A Lead whose first turn never shows within `LEAD_PROOF_WAIT` is ended too. Runs on every
     /// busy tick (`LIVE_WAIT`), so a failing Lead runs at most about that long after its first turn starts.
     pub fn check_codex_leads(&self) {
-        use crate::adapter::profiles::{LeadVerdict, codex_lead_verdict};
+        use crate::adapter::profiles::{LeadVerdict, codex_lead_verdict_among};
         let pending: Vec<(String, LeadCheck)> = lock(&self.lead_checks).iter().map(|(s, c)| (s.clone(), c.clone())).collect();
+        // ADR-15 D5a: the markers of the other live plain Codex Leads, whose own session files may sit in the same
+        // project. A Lead that ended keeps its marker while any read-back is still pending (PR 326 review): a pending
+        // Lead's window can still list the ended sibling's session file, and without its marker that file would read as
+        // unmarked and end a healthy Lead. Once no check is pending, ended Leads drop out and excuse no file.
+        // A marker whose launch is still in flight (no stream yet) is never pruned.
+        if pending.is_empty() {
+            lock(&self.lead_markers).retain(|_, s| s.as_deref().is_none_or(|s| self.sup.is_running(s).unwrap_or(false)));
+        }
+        #[cfg(test)]
+        if let Some(h) = lock(&self.lead_scan_hook).take() {
+            h(self);
+        }
         for (stream, c) in pending {
             if !self.sup.is_running(&stream).unwrap_or(false) {
                 lock(&self.lead_checks).remove(&stream);
@@ -884,13 +1055,16 @@ impl App {
             }
             use crate::providers::effective::{LEAD_FILES_CAP, lead_rollouts};
             let found = lead_rollouts(&c.codex_home, c.since);
+            // Siblings are read after the scan (PR 326 review): a Lead's marker is published before it is spawned, so
+            // any sibling session file the scan saw already has its marker here, even one launched mid-pass.
+            let siblings: Vec<PathBuf> = lock(&self.lead_markers).keys().filter(|p| **p != c.marker).cloned().collect();
             let waited = |d: Duration| c.since.elapsed().is_ok_and(|e| e >= d);
             let verdict = if found.created > LEAD_FILES_CAP {
                 // #241 re-check L1: fail closed. A Lead launch has no reason to see this many new Codex sessions in its
                 // read-back window, and judging only the newest would let a flood push the Lead's real file out of view.
                 LeadVerdict::NotApplied(format!("more than {LEAD_FILES_CAP} Codex sessions started since the Lead did, so its own session can't be picked out to check its Vajra profile"))
             } else {
-                match codex_lead_verdict(&found.files, &c.want, &c.marker) {
+                match codex_lead_verdict_among(&found.files, &c.want, &c.marker, &siblings) {
                     // After Applied, a pass that no longer finds the marked file means it vanished or changed.
                     LeadVerdict::Pending if c.after_applied.is_some() => {
                         LeadVerdict::NotApplied("the Lead's Codex session file vanished or changed right after its Vajra profile was shown in force".into())
@@ -1004,6 +1178,9 @@ impl App {
         self.workers.refuse()?;
         let _one = lock(&self.launching);
         let _quiet = self.engine_quiet()?;
+        // bhishma-332 L1 and bhishma on #337 (L1, L2): the Start checks, under the launching lock so the check and the
+        // spawn are one step. Every launch of this engine passes here: a start, a resume and the approval-only resume.
+        self.start_gate(GateKind::Classic)?;
         // A session whose process is already running is never launched again: `start_session` would replace its live control
         // session and `resume_session` would rotate its nonce before the spawn is refused, leaving the original run without
         // its control session. Checked under the launching lock, before anything is read or changed (#80 review).
@@ -1011,9 +1188,9 @@ impl App {
             return Err(fail("session_running", "this session is already running; stop it before starting it again"));
         }
         // FG-02c (decision Q1): a run starts only in a project's folder; nothing makes one silently. The run's project: pinned
-        // before any worker of it can touch the repo's `.git` (#80 review), and the one the caps are checked against.
+        // before any worker of it can touch the repo's `.git` (#80 review). Another run in it never holds this one (D5a).
         let (loc, project) = self.launch_project(cwd)?;
-        self.within_caps(&project.id, workers)?;
+        self.within_caps(workers)?;
         // Before any control state changes: which adapter this run is on, and the guarded record with the exact (location,
         // project) checked above. If either cannot be written the launch is refused with the session's control state and
         // nonce untouched: a resume never guesses the provider from the worker-writable index, and a run without its pin
@@ -1029,9 +1206,15 @@ impl App {
         if workflow && self.record_run_workers(run_id, workers).is_err() {
             return Err(fail("io", "could not record the run's worker count"));
         }
+        // The nonce this session had before a resume rotates it: after an app restart only the session's nonce file
+        // still knows it, and the Run lead's transcript carries it (bhishma on #300, L2). Kept in the run's redactor.
+        let mut before: Option<String> = None;
         let nonce = {
             let mut svc = lock(&self.control);
             ctl(svc.start_session(session_id, run_id))?;
+            if rotate {
+                before = svc.nonce(session_id).map(str::to_string);
+            }
             // The run's project's Director-General sees and steers it (ADR-15 2.3).
             if let Err(e) = svc.set_project(session_id, &project.id) {
                 svc.end_session(session_id);
@@ -1048,19 +1231,41 @@ impl App {
         };
         let stream = format!("run-{session_id}");
         let mut nonces = lock(&self.runs).get(&stream).map(|r| r.nonces.clone()).unwrap_or_default();
+        nonces.add(before.as_deref());
         nonces.add(Some(&nonce));
-        let spawned = argv(&nonce).and_then(|argv| {
+        let mut framed = false;
+        let spawned = argv(&nonce).and_then(|mut argv| {
+            // A Run lead can take a Director-General relay only when it was told how to read one (bhishma steer verdict
+            // M6, M7): a Claude launch whose argv carries the fixed framing. Read from the argv itself, so the flag can
+            // never say "framed" for a launch that was not.
+            framed = engine == Engine::Claude && argv.windows(2).any(|w| w[0] == "--append-system-prompt" && w[1] == argv::RUN_LEAD_FRAMING);
+            // #186 L1: a Claude launch (a classic run, its resume, an approve-resume) runs the file chosen here. The bare
+            // word is resolved once, on the dirs the supervisor's PATH is made of, pinned, and passed as an absolute
+            // argv[0]; the supervisor checks the pin again right before the exec. Identity only, no version gate.
+            let pin = if engine == Engine::Claude && argv.first().map(String::as_str) == Some("claude") {
+                let dirs = self.provider_dirs.clone().unwrap_or_else(crate::vajra::preflight::path_dirs);
+                let bin = crate::vajra::preflight::find_on_path("claude", &dirs).ok_or_else(|| fail("spawn_failed", "claude was not found on your PATH"))?;
+                let pin = crate::sessions::BinPin::of(&bin).map_err(|e| fail("spawn_failed", e))?;
+                argv[0] = bin.to_str().ok_or_else(|| fail("spawn_failed", "the claude path is not UTF-8"))?.to_string();
+                Some(pin)
+            } else {
+                None
+            };
             let spec = SpawnSpec { argv, cwd: cwd.to_path_buf(), rows: PTY_ROWS, cols: PTY_COLS, redact: nonces.clone(), extra_env: Vec::new() };
-            self.sup.spawn(&stream, spec).map_err(|e| fail("spawn_failed", e))
+            let r = match pin {
+                Some(pin) => self.sup.spawn_pinned(&stream, spec, pin),
+                None => self.sup.spawn(&stream, spec),
+            };
+            r.map_err(|e| fail(if e == crate::sessions::SessionError::BinaryChanged { crate::adapter::profiles::CLAUDE_CHANGED.reason } else { "spawn_failed" }, e))
         });
         if let Err(e) = spawned {
             lock(&self.control).end_session(session_id);
             return Err(e);
         }
-        // A classic run's harness drives its campaign through its `--mcp` server, a Service client: a recorded root.
-        if let Ok(pid) = self.sup.pid(&stream) {
-            self.run_leads.allow_service(pid);
-        }
+        lock(&self.control).set_steerable(session_id, framed);
+        // V162-1: a classic run's harness is no Service root. The app gives it no `--mcp` server, and its workers run in
+        // its own process, so their shells descend from it: as a root it served every worker tool the steering surface,
+        // and one prompt-injected worker could message, redirect or stop its siblings. Nothing in its tree is served.
         lock(&self.run_workers).insert(stream.clone(), workers);
         lock(&self.runs).insert(
             stream.clone(),
@@ -1141,7 +1346,24 @@ impl App {
         let mut l = crate::providers::setup::list_marked(&self.provider_probe(), engine, &marks);
         use crate::providers::install::engine::flow;
         l.engine = crate::providers::setup::engine_row(engine, flow::installing(&self.home), flow::interrupted(&self.data), &marks);
+        use crate::providers::install::engine::manual::Source;
+        let line = self.engine_line();
+        l.engine.command = line.command;
+        l.engine.agents_missing = crate::providers::install::engine::extras::agents_missing(&self.home);
+        (l.engine.line, l.engine.reason) = match line.source {
+            Source::Bundled | Source::SkillsCopy => (Some(line.source.wire()), None),
+            Source::Leftover | Source::Unavailable => (None, (!l.engine.installed).then_some(line.source.wire())),
+        };
         serde_json::to_value(l).map_err(|e| fail("internal", e))
+    }
+
+    /// The Terminal line that installs the engine by hand (red team G2 M1): from the engine bundled in this app when
+    /// the build pinned it and nothing is at the skills folder yet, the catalog's command when a copy with an installer
+    /// is already there, else no line (walkthrough F2).
+    fn engine_line(&self) -> crate::providers::install::engine::manual::Line {
+        let fallback = crate::providers::catalog::catalog().map_or_else(|_| preflight::INSTALL_CMD.to_string(), |c| c.engine_scripts.manual_command.clone());
+        let resources = lock(&self.resources).clone();
+        crate::providers::install::engine::manual::line(&self.home, resources.as_deref(), &crate::providers::install::engine::Pin::built(), &fallback)
     }
 
     /// Set the app bundle's resources folder (where the packed engine is). The window does this once at start.
@@ -1239,7 +1461,7 @@ impl App {
             })
             .and_then(|r| r)
             .map_err(|c| fail(c, "setup refused"))?;
-        Ok(serde_json::json!({ "stream": run::stream(flow::ID), "report": done.report, "case": done.case, "backup": done.backup }))
+        Ok(serde_json::json!({ "stream": run::stream(flow::ID), "report": done.report, "case": done.case, "backup": done.backup, "kept_skills": done.kept_skills }))
     }
 
     /// `setup_plan` (`vajra.setup_plan/1`): the one-click plan for catalog harness `id` (ADR-17 rule 3: the exact
@@ -1456,6 +1678,7 @@ impl App {
         let workers = input.max_in_flight;
         let engine = self.chosen_engine(input.provider.as_deref())?;
         let check: std::cell::RefCell<Option<LeadCheck>> = std::cell::RefCell::new(None);
+        let pending = PendingMarker::new(&self.lead_markers);
         let r = self.launch_engine(engine, &session_id, &run_id, &campaign, &cwd, |n| {
             if engine == Engine::Claude {
                 argv::build_run_argv_at(&input, n, now, &session_id).map_err(invalid_input)
@@ -1469,18 +1692,32 @@ impl App {
                 // bhishma MUST (S12): the launch's marker names its session file for the first-turn read-back.
                 let marker = profiles::codex_lead_marker(&data, &profile);
                 deny.push(marker.clone());
-                // A second Lead in this project was already held by the one-run-per-project cap, under the launching lock.
+                // Other Leads may run in this project too (ADR-15 D5a): each has its own marker, and each read-back skips
+                // only the files its live siblings' markers name (`lead_markers`).
                 let codex = self.codex_for_lead()?;
                 let a = profiles::codex_run_lead_argv(&codex, &input.ask, &profile, &deny, &project, &tmp).map_err(invalid_input)?;
                 // The pty supervisor passes no CODEX_HOME (`sessions::ENV_ALLOW`), so the Lead's Codex writes under ~/.codex.
                 let want = profiles::CodexWant { cwd: project, ticket_tmp: tmp, network: false, deny };
+                // Published before the spawn (PR 326 review): a sibling's read-back that sees this Lead's file sees
+                // its marker too.
+                pending.publish(marker.clone());
+                #[cfg(test)]
+                if PANIC_AFTER_MARKER.with(|p| p.replace(false)) {
+                    panic!("test: a panic between publishing the marker and binding it");
+                }
                 *check.borrow_mut() = Some(LeadCheck { want, marker, codex_home: self.home.join(".codex"), since: std::time::SystemTime::now(), after_applied: None });
                 Ok(a)
             }
-        }, false, workers)?;
-        if let (Some(c), Some(stream)) = (check.into_inner(), r["stream"].as_str()) {
-            lock(&self.lead_checks).insert(stream.to_string(), c);
+        }, false, workers);
+        let c = check.into_inner();
+        let stream = r.as_ref().ok().and_then(|r| r["stream"].as_str().map(str::to_string));
+        // A failed launch leaves `pending` armed: its drop takes the marker out, since no Lead runs under it.
+        if let (Some(c), Some(stream)) = (c, stream) {
+            pending.bind(&stream);
+            lock(&self.lead_checks).insert(stream, c);
         }
+        drop(pending);
+        let r = r?;
         self.note("run_started", &[]);
         Ok(r)
     }
@@ -1607,7 +1844,17 @@ impl App {
                 .collect();
             self.refresh_worker_diffs(targets);
         }
-        Ok(node_json(&node, &|id| self.worker_diffs.get(id)))
+        let mut out = node_json(&node, &|id| self.worker_diffs.get(id));
+        // The run's own Run lead transcript, tailed like a worker's: the root (the Run lead's node) names its stream.
+        // A run on another provider has no Claude session file to tail: no stream is named, so the pane says the thread
+        // is not available instead of waiting on a stream that never fills (#300 review).
+        if let Some((_, r)) = &run
+            && self.run_lead_readable(r)
+            && self.pump_run_lead(r).is_ok()
+        {
+            out["lead_stream"] = json!(run_lead_stream(&r.session_id));
+        }
+        Ok(out)
     }
 
     /// Count the workers that are due on a background thread; returns at once.
@@ -1660,6 +1907,53 @@ impl App {
                 .collect()
         };
         self.publish_workers(&run.session_id, &run.run_id, &workers, &ctx);
+        // bhishma steer verdict M2: no Director-General relay lands while a plan of this run waits for the owner. Read
+        // the same guarded way the plan inbox reads it. The live-approval refusal in `approve_plan` is the backstop.
+        let entry = runindex::Entry {
+            campaign: run.campaign.clone(),
+            session_id: run.session_id.clone(),
+            run_id: run.run_id.clone(),
+            cwd: run.cwd.clone(),
+            lead_session_id: None,
+            provider: None,
+        };
+        let waiting = self.waiting(&entry).is_some_and(|w| !w.plans.is_empty());
+        lock(&self.control).set_plan_waiting(&run.session_id, waiting);
+        if !self.run_lead_readable(run) {
+            lock(&self.control).set_run_lead_unreadable(&run.session_id);
+        } else if self.pump_run_lead(run).is_ok() {
+            let recent = self.bus.recent(&run_lead_stream(&run.session_id), INSPECT_BYTES);
+            lock(&self.control).set_run_lead(&run.session_id, recent.iter().map(|l| l.text.to_string()).collect());
+        }
+    }
+
+    /// Whether the app can read this run's Run lead thread: only a Claude run's, whose session file is named by the
+    /// app-made session id. The guarded provider record decides (as for `resume_targets`); a run with no record (one
+    /// from an older build) ran on Claude. A Codex run writes its own rollout, which this tail never reads.
+    fn run_lead_readable(&self, run: &Run) -> bool {
+        self.read_run_provider(&run.run_id).unwrap_or(Engine::Claude) == Engine::Claude
+    }
+
+    /// Tail the run's own Run lead transcript (the main session's, beside its `subagents` folder) into its stream, new
+    /// bytes only, through the allowlist and redacted with the run's nonces and its control nonce, like a worker's.
+    fn pump_run_lead(&self, run: &Run) -> Result<(), Value> {
+        let allow = self.allow()?;
+        let stream = run_lead_stream(&run.session_id);
+        if !bus::valid_stream_id(&stream) {
+            return Err(invalid("session_id", "not a stream id"));
+        }
+        let path = self.claude.join("projects").join(project_slug(&run.cwd)).join(format!("{}.jsonl", run.session_id));
+        let mut red = run.nonces.clone();
+        // Every live control nonce and the retired ones (bhishma on #300, L2): a nonce a resume rotated out after an
+        // app restart is known to nothing else, and the Run lead's transcript still holds it.
+        red.absorb(&lock(&self.control).redactor());
+        let mut map = lock(&self.lead_transcripts);
+        let tr = map.entry(run.session_id.clone()).or_insert_with(|| Transcript::new(Tailer::new(allow, path), Redactor::default()));
+        tr.absorb(&red);
+        if let Err(e) = tr.pump(&self.bus, &stream) {
+            self.note("transcript_read_failed", &[("kind", e.kind() as u64)]);
+        }
+        Ok(())
     }
 
     fn discover_workers(&self, run: &Run) -> Result<Vec<Worker>, Value> {
@@ -2366,6 +2660,27 @@ impl App {
         ctl(lock(&self.control).confirm_stop(Actor::Human, action_id))
     }
 
+    /// The owner sends a Director-General message to a Run lead that no owner chat message covered (bhishma steer
+    /// verdict M3). The run is checked again first.
+    pub fn confirm_relay(&self, action_id: &str) -> Res {
+        ctl(lock(&self.control).confirm_relay(Actor::Human, action_id))
+    }
+
+    /// The owner drops such a message: nothing reaches the Run lead.
+    pub fn cancel_relay(&self, action_id: &str) -> Res {
+        ctl(lock(&self.control).cancel_relay(Actor::Human, action_id))
+    }
+
+    /// The Director-General's messages to Run leads, with their state (M4): by project for its chat's cards, or by run
+    /// for that run's Run lead pane. Exactly one of the two.
+    pub fn relays(&self, project_id: Option<&str>, run_id: Option<&str>) -> Res {
+        match (project_id, run_id) {
+            (Some(p), None) if crate::ids::valid_project_ref(p) => Ok(lock(&self.control).relays(p)),
+            (None, Some(r)) if crate::ids::valid_run_id(r) => Ok(lock(&self.control).run_relays(r)),
+            _ => Err(invalid("project_id", "give a project id or a run id")),
+        }
+    }
+
     pub fn cancel_stop(&self, action_id: &str) -> Res {
         ctl(lock(&self.control).cancel_stop(Actor::Human, action_id))
     }
@@ -2698,14 +3013,50 @@ impl App {
         Ok(json!({"stream": stream, "take_over": on}))
     }
 
-    /// The repository roots a terminal may open in: the run directories of the runs this app started or resumed in this
-    /// process (the in-memory map, never `runs.jsonl`, which a worker can write). Each root's own `.claude/worktrees/*`
-    /// folders are allowed too (see `terminal::policy::place`). ADR-15 replaces this with the project records.
+    /// The repository roots a terminal may open in: the roots of the projects the owner registered (the app's own
+    /// project store, written only by the project commands the window calls; never `runs.jsonl` or any other index a
+    /// worker can write), and the run directories of the runs this app started or resumed in this process (the
+    /// in-memory map). An archived project is put away and opens nothing. Each root's own `.claude/worktrees/*` folders
+    /// are allowed too (see `terminal::policy::place`), which is where this app records every worker worktree. A store
+    /// that cannot be read adds nothing: the run roots still stand.
     pub fn terminal_roots(&self) -> Vec<PathBuf> {
         let mut roots: Vec<PathBuf> = lock(&self.runs).values().map(|r| r.cwd.clone()).collect();
+        if let Ok(l) = self.projects.list(false) {
+            roots.extend(l.projects.iter().map(|p| PathBuf::from(&p.root)));
+        }
         roots.sort();
         roots.dedup();
         roots
+    }
+
+    /// Stop a run this app started: end its session (SIGHUP, then SIGKILL after the grace) by its run id. Only a run that
+    /// is live in this app can be stopped: any other id (finished, unknown, malformed) is refused, so it never reaches
+    /// another process. The run leaves `active_runs` and stops holding its project once the session has exited.
+    pub fn stop_run(&self, run_id: &str) -> Res {
+        if !crate::ids::valid_run_id(run_id) {
+            return Err(invalid("run_id", "not a run id"));
+        }
+        self.reap_runs();
+        let sessions: Vec<String> = lock(&self.runs)
+            .iter()
+            .filter(|(s, r)| r.run_id == run_id && self.sup.is_running(s).unwrap_or(false))
+            .map(|(s, _)| s.clone())
+            .collect();
+        if sessions.is_empty() {
+            return Err(fail("not_found", "that run is not running in this app"));
+        }
+        for s in &sessions {
+            self.sup.kill(s).map_err(|e| fail("io_error", e))?;
+        }
+        // `kill` returns after SIGKILL without waiting for the reader to reap the child: wait here, bounded, so Stop
+        // never reports success for a run that is still listed as live. A session that is gone is stopped.
+        for s in &sessions {
+            if matches!(self.sup.wait(s, STOP_WAIT), Ok(None)) {
+                return Err(fail("still_running", "the run did not end; try Stop again"));
+            }
+        }
+        self.reap_runs();
+        Ok(json!({"run_id": run_id, "stopped": sessions.len()}))
     }
 
     pub fn active_runs(&self) -> Res {
@@ -2714,7 +3065,7 @@ impl App {
         let mut active: Vec<Value> = runs
             .iter()
             .filter(|(s, _)| self.sup.is_running(s).unwrap_or(false))
-            .map(|(s, r)| json!({"stream": s, "session_id": r.session_id, "run_id": r.run_id, "campaign": r.campaign}))
+            .map(|(s, r)| json!({"stream": s, "session_id": r.session_id, "run_id": r.run_id, "campaign": r.campaign, "project": self.pinned_project(&r.run_id)}))
             .collect();
         active.sort_by(|a, b| a["stream"].as_str().cmp(&b["stream"].as_str()));
         Ok(json!({"count": active.len(), "runs": active}))
@@ -2723,11 +3074,20 @@ impl App {
 
 // -------------------------------------------------------------------- helpers
 
+/// How long `stop_run` waits for a killed session to be reaped before it says the run is still going.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+
 /// Recent transcript bytes kept for the Lead's `inspect_worker`.
 const INSPECT_BYTES: usize = 16 * 1024;
 
 fn worker_stream(agent_id: &str) -> String {
     format!("w-{agent_id}")
+}
+
+/// The stream a run's own Run lead transcript is tailed into. `run-` is the run's terminal and `lead-` a
+/// Director-General's; agent ids are hex, so `rl-` never meets a worker's key in the transcript map either.
+fn run_lead_stream(session_id: &str) -> String {
+    format!("rl-{session_id}")
 }
 
 /// Longest reason text sent to the UI.
@@ -2907,6 +3267,10 @@ fn node_json(n: &Node, diff_of: &dyn Fn(&str) -> Option<Value>) -> Value {
     if let Some(c) = &n.controls {
         v["controls"] = c.clone();
     }
+    // A core worker's token use, as its CLI reported it; left out while it has reported none.
+    if let Some(t) = &n.tokens {
+        v["tokens"] = t.clone();
+    }
     v
 }
 
@@ -2992,7 +3356,7 @@ mod runlog_tests;
 pub mod worker_host;
 mod instance;
 mod arrivals;
-mod caps;
+pub(crate) mod caps;
 mod closeout;
 pub use closeout::WorktreeTerminals;
 pub use proposals::StartOptions;
@@ -3001,13 +3365,20 @@ mod proposals;
 mod seat_env;
 pub mod seat_start;
 mod inbox;
+pub mod prompt_wait;
 mod projects;
+mod import;
+pub mod files;
+#[cfg(test)]
+mod files_tests;
 mod wfresult;
 mod decide;
 mod lead;
+mod sandbox;
 mod board;
 mod lead_acts;
 mod runindex;
+pub mod memory;
 mod runview;
 pub mod proof;
 mod proof_app;
@@ -3024,6 +3395,55 @@ mod state_tests;
 /// The preflight answer: the checks' rows, then a refused projects folder's row. A refused projects folder is shown
 /// (what, where, what to do) and holds up starting a run: every start reads the project store to find the run's project
 /// (FG-02c), so it would only be refused (#106 review).
+/// The preflight rows whose fix is the engine's Terminal line (`preflight::run_with`'s `install`).
+const ENGINE_ROWS: [&str; 3] = ["vajra doctor", "hooks registered", "workflow"];
+
+/// Which launch the Start checks are read for (bhishma on #337 L1, Claude review on #337).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum GateKind<'a> {
+    /// The classic engine (`launch_kind`: a start, a resume, an approval's resume): every required row.
+    Classic,
+    /// A seated run on its seats' own harnesses (`start_lead_run`): the projects folder, the git settings and git, plus
+    /// the rows of the harnesses its seats run; never the classic engine's own rows (doctor, hooks, workflow, its tools).
+    Seated(&'a [Engine]),
+}
+
+/// The rows every seated run needs, whatever its harnesses.
+const SEATED_ROWS: [&str; 3] = ["Projects folder", "Git settings for agents", "git"];
+/// The rows a seated run needs when one of its seats runs Claude Code.
+///
+/// bhishma on #337 (M1), no policy change: the `sandbox` row is advisory for every start, classic and seated, the same
+/// as on the Start screen, so it is not listed here and never blocks a launch; requiring it is an open owner decision.
+/// A Claude Code seat also skips the doctor and hooks rows: the seat's own settings register the guard hook with
+/// `onFailure: block`, so a missing guard fails closed. Every name in these lists must be a real preflight row (a test
+/// pins it), so a typo cannot silently drop a check.
+const CLAUDE_SEAT_ROWS: [&str; 1] = ["claude"];
+
+/// The gate's answer on a `preflight` result for a launch of `kind`: `Ok` or `start_checks_failed`, naming the first
+/// failing required row of that kind, its detail and its fix. Advisory rows never block.
+fn gate_verdict(pf: &Value, kind: GateKind<'_>) -> Result<(), Value> {
+    let rows = pf["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let needed = |r: &&Value| match kind {
+        GateKind::Classic => true,
+        GateKind::Seated(harnesses) => {
+            let n = r["name"].as_str().unwrap_or("");
+            SEATED_ROWS.contains(&n) || (harnesses.contains(&Engine::Claude) && CLAUDE_SEAT_ROWS.contains(&n))
+        }
+    };
+    if let Some(row) = rows.iter().filter(needed).find(|r| r["ok"] != true && r["advisory"] != true) {
+        let name = row["name"].as_str().unwrap_or("a check");
+        let mut e = fail("start_checks_failed", format!("{name}: {}", row["detail"].as_str().unwrap_or("did not pass")));
+        e["check"] = json!(name);
+        e["fix"] = row["fix"].clone();
+        return Err(e);
+    }
+    // Fail closed: a classic answer that is not enabled with no failing row named is still refused.
+    if matches!(kind, GateKind::Classic) && pf["start_enabled"] != true {
+        return Err(fail("start_checks_failed", "the Start checks did not pass; check again in Settings"));
+    }
+    Ok(())
+}
+
 fn preflight_json(rows: &[preflight::Row], projects_row: Option<Value>) -> Value {
     let mut ok = preflight::start_enabled(rows);
     let mut out: Vec<Value> = rows.iter().map(|r| json!({"name": r.name, "ok": r.ok, "detail": r.detail, "fix": r.fix, "advisory": r.advisory, "checked": r.checked})).collect();
@@ -3032,6 +3452,15 @@ fn preflight_json(rows: &[preflight::Row], projects_row: Option<Value>) -> Value
         ok = false;
     }
     json!({"rows": out, "start_enabled": ok})
+}
+
+/// Tests and the bench: engine and tool rows that all pass (`App::test_check_rows`' default in unit tests).
+#[cfg(any(test, feature = "bench"))]
+pub(crate) fn passing_check_rows() -> Vec<preflight::Row> {
+    ["claude", "vajra doctor", "hooks registered", "git", "python3", "jq", "openssl", "workflow"]
+        .into_iter()
+        .map(|n| preflight::Row { name: n.into(), ok: true, detail: "ok".into(), fix: String::new(), advisory: false, checked: true })
+        .collect()
 }
 
 /// Tests: make `dir` (created if needed) a project in the store under `data`, as the window's "Add project" does.

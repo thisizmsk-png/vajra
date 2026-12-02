@@ -10,6 +10,7 @@
 use std::ffi::OsString;
 
 pub mod claude_selftest;
+pub mod codex_gate;
 pub mod profiles;
 pub mod evidence_runner;
 
@@ -103,15 +104,10 @@ pub trait AgentAdapter: Send + Sync {
     fn billing(&self, env: &dyn Fn(&str) -> Option<OsString>) -> Billing;
 }
 
-/// The launch argv for a Codex-harness account on the `ApiKey` or `Gateway` route. A login account, or a Claude one, is
-/// refused here: it launches through `adapter_for(..).run_argv` and never gets a generated config. Not called by
-/// `start_run` yet; a later PR wires it with `providers::codex_home::write` and account and model selection.
-pub fn gateway_run_argv(account: &Account, ask: &str, model: &str, effort: Option<&str>) -> Result<Vec<String>, InvalidInput> {
-    if account.engine != Engine::Codex || account.route == Route::CliLogin {
-        return Err(InvalidInput { field: "provider", reason: "is not a Codex gateway account" });
-    }
-    argv::build_gateway_argv(ask, model, effort)
-}
+/// bhishma #174 L2: a Codex session starts only through the profile builders in `profiles` (each run's Lead, workers and
+/// verifiers, on either route), never from the stock adapter's argv, which carries no permission profile.
+/// `codex_gate::check` refuses such an argv at the spawn as well.
+pub const CODEX_PROFILE_ONLY: InvalidInput = InvalidInput { field: "provider", reason: "a Codex session starts only under a Vajra permission profile" };
 
 pub fn adapter_for(engine: Engine) -> &'static dyn AgentAdapter {
     match engine {
@@ -177,17 +173,15 @@ impl AgentAdapter for Codex {
             vajra_workflow: false,
         }
     }
-    /// `codex -- <ask>`: `--` keeps an ask like "exec ..." or "--flag" one positional
-    /// prompt. No hook channel, so the nonce is not used.
-    fn run_argv(&self, input: &RunInput, _steer_nonce: &str) -> Result<Vec<String>, InvalidInput> {
-        argv::check_ask(&input.ask)?;
-        Ok(vec!["codex".into(), "--".into(), input.ask.clone()])
+    /// Refused (bhishma #174 L2): a plain `codex -- <ask>` has no permission profile. A Codex run's Lead is built by
+    /// `profiles::codex_run_lead_argv` (`start_run`) or `profiles::codex_lead_launch` (a core run).
+    fn run_argv(&self, _input: &RunInput, _steer_nonce: &str) -> Result<Vec<String>, InvalidInput> {
+        Err(CODEX_PROFILE_ONLY)
     }
-    fn resume_argv(&self, session_id: &str, _run_id: &str, _campaign: &str, _steer_nonce: &str) -> Result<Vec<String>, InvalidInput> {
-        if !crate::ids::valid_session_id(session_id) {
-            return Err(InvalidInput { field: "session_id", reason: "must be a canonical uuid" });
-        }
-        Ok(vec!["codex".into(), "resume".into(), session_id.into()])
+    /// Refused: `codex resume` would start a session with no permission profile, and Codex can't resume an app run anyway
+    /// (`capabilities().resume` is false).
+    fn resume_argv(&self, _session_id: &str, _run_id: &str, _campaign: &str, _steer_nonce: &str) -> Result<Vec<String>, InvalidInput> {
+        Err(CODEX_PROFILE_ONLY)
     }
     fn billing(&self, env: &dyn Fn(&str) -> Option<OsString>) -> Billing {
         billing(&CODEX_KEYS, env)

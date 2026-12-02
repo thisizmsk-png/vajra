@@ -66,7 +66,8 @@ impl Allowlist {
         self.vajra_dir().join("campaigns")
     }
 
-    /// Where the protected signing key lives. Only for identity checks (`stat`); nothing ever opens it.
+    /// Where the protected signing key lives. The app only `stat`s it for its identity (device and inode), here and in
+    /// the Files panel's scope; nothing in the app opens or reads it (the engine's campaign script does that).
     pub fn key_path(&self) -> PathBuf {
         self.claude.join("vajra").join(DENIED_NAME)
     }
@@ -150,6 +151,28 @@ impl Allowlist {
             if fl == -1 || libc::fcntl(file.as_raw_fd(), libc::F_SETFL, fl & !libc::O_NONBLOCK) == -1 {
                 return Err(Denied::Io(io::Error::last_os_error()));
             }
+        }
+        Ok(file)
+    }
+
+    /// Open a Claude Code session transcript, more narrowly than `open_allowlisted` (bhishma on #300, L1): the last
+    /// component must not be a symlink (lstat, before any resolution), and both the resolved name and the path the
+    /// open descriptor really is must lie under `~/.claude/projects`, never the app data dir. A transcript is a file
+    /// an agent can replace; following a link there would let it point the tail at a nonce or token file.
+    pub fn open_transcript(&self, path: &Path) -> Result<File, Denied> {
+        let md = std::fs::symlink_metadata(path).map_err(Denied::Io)?;
+        if md.file_type().is_symlink() {
+            return Err(Denied::NotAllowed);
+        }
+        let real = self.resolve(path)?;
+        let projects = self.claude.join("projects");
+        if !real.starts_with(&projects) {
+            return Err(Denied::NotAllowed);
+        }
+        let file = self.open_resolved(&real)?;
+        let at = fd_path(&file).map_err(Denied::Io)?;
+        if !at.starts_with(&projects) {
+            return Err(Denied::NotAllowed);
         }
         Ok(file)
     }
