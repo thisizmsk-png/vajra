@@ -652,6 +652,29 @@ fn a_change_after_backup_refuses_the_stale_consented_settings() {
 }
 
 #[test]
+fn an_existing_settings_publish_rechecks_after_staging() {
+    for change in ["saved", "malformed", "deleted"] {
+        let h = Home::new();
+        let before = h.write_settings(&json!({"model": "before"}));
+        let p = h.prepared();
+        let path = h.settings();
+        let newer = if change == "malformed" { b"partial external save".to_vec() } else { b"{\"model\":\"newer\"}".to_vec() };
+        let saved = newer.clone();
+        fsx::BEFORE_ATOMIC_PUBLISH.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            if change == "deleted" { std::fs::remove_file(path).unwrap(); }
+            else { std::fs::write(path, saved).unwrap(); }
+        })));
+        let ran = std::cell::Cell::new(false);
+        let r = apply(&h.home(), &h.data(), &p, 90, &|| { ran.set(true); both() });
+        if change == "deleted" { assert!(!h.settings().exists()); }
+        else { assert_eq!(std::fs::read(h.settings()).unwrap(), newer); }
+        assert_eq!(r.reason, Some("settings_changed"));
+        assert!(!ran.get());
+        assert_eq!(std::fs::read(r.backup.unwrap()).unwrap(), before);
+    }
+}
+
+#[test]
 fn a_fresh_settings_publish_cannot_replace_a_file_created_after_the_recheck() {
     let h = Home::new();
     let p = h.prepared();

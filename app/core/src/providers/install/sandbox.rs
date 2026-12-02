@@ -678,7 +678,13 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
         if prep.before.is_none() {
             fsx::write_atomic_new_held(&dir, "settings.json", &prep.after)
         } else {
-            fsx::write_atomic_held(&dir, "settings.json", &prep.after)
+            fsx::write_atomic_checked_held(&dir, "settings.json", &prep.after, || {
+                if current(home).is_ok_and(|now| now.map(|(bytes, _)| bytes).as_deref() == prep.before.as_deref()) {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other("settings_changed"))
+                }
+            })
         }
     }) {
         Ok((_, file)) => file,

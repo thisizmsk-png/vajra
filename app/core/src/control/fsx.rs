@@ -205,16 +205,22 @@ thread_local! {
 /// The same atomic write, retaining the original descriptor as ownership evidence for a later conditional rollback.
 /// Its identity is established before rename and remains held even if another process replaces the target.
 pub fn write_atomic_held(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(PathBuf, File)> {
-    write_atomic_publish(dir, name, bytes, false)
+    write_atomic_publish(dir, name, bytes, false, || Ok(()))
+}
+
+/// Check the consented target after staging and syncing, immediately before replacing it.
+/// A rejected check leaves the target intact and removes the staged file.
+pub fn write_atomic_checked_held(dir: &Path, name: &str, bytes: &[u8], check: impl FnOnce() -> io::Result<()>) -> io::Result<(PathBuf, File)> {
+    write_atomic_publish(dir, name, bytes, false, check)
 }
 
 /// Publish a new file without replacing any entry that appears during staging. The staged file and target are in
 /// the same directory: a hard link publishes atomically with no replacement, then the temporary name is removed.
 pub fn write_atomic_new_held(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(PathBuf, File)> {
-    write_atomic_publish(dir, name, bytes, true)
+    write_atomic_publish(dir, name, bytes, true, || Ok(()))
 }
 
-fn write_atomic_publish(dir: &Path, name: &str, bytes: &[u8], exclusive: bool) -> io::Result<(PathBuf, File)> {
+fn write_atomic_publish(dir: &Path, name: &str, bytes: &[u8], exclusive: bool, check: impl FnOnce() -> io::Result<()>) -> io::Result<(PathBuf, File)> {
     let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let _ = fs::remove_file(&tmp);
     let res = (|| {
@@ -230,6 +236,7 @@ fn write_atomic_publish(dir: &Path, name: &str, bytes: &[u8], exclusive: bool) -
             fs::hard_link(&tmp, &dst)?;
             fs::remove_file(&tmp)?;
         } else {
+            check()?;
             fs::rename(&tmp, &dst)?;
         }
         Ok((dst, f))
