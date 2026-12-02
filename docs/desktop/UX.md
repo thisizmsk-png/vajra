@@ -4,8 +4,17 @@ Status: draft for owner review. Scope: the six MVP jobs (J1 start/resume, J2 cre
 chat and control, J4 run view, J5 approvals, J6 history and knowledge). macOS only. No mobile.
 Visual tokens and components live in [DESIGN.md](DESIGN.md). Story IDs (US-x.y) come from [spec/requirements.md](spec/requirements.md).
 
-The UI shows generic role names only (Lead, Architect, Backend, Frontend, Verifier, Security, and the
-rest). Engine ids appear in one place: the "Engine id" field on a worker's Task tab.
+**Status (2 Dec 2026).** Sections 2, 3 and 7 describe the shipped shell. Section 4 keeps the original
+1280x800 wireframes as design history: they show the first sidebar layout, which was replaced (see the
+renames below), so read them for content and states, not for where things sit. Section 5 flows use the
+new names in the notes under it.
+
+**Names in the app.** The per-project orchestrator is the **Director-General** (code ids stay
+`orchestrator`). The lead of one run is the **Run lead**. The old "Crew view" is **Workers** (the project
+column lists them, and each opened worker gets its own tab). The old "Approvals" is the **Inbox**. The old
+"Chat" is the Director-General view. The UI shows generic role names for workers (Architect, Backend,
+Frontend, Verifier, Security, and the rest). Engine ids appear in one place: the "Engine id" field on a
+worker's Task tab.
 
 ## 1. Principles
 
@@ -25,45 +34,61 @@ rest). Engine ids appear in one place: the "Engine id" field on a worker's Task 
 
 ## 2. Information architecture
 
+Shipped shell (2 Dec 2026). Projects are tabs; each project has a column, a main area with view tabs, an
+optional inspector and a status bar.
+
 ```
 Vajra Desktop window
-├── Sidebar (sections, Cmd-1..6)
-│   ├── 1 Home ............ Start run form, Preflight, Resume list
-│   ├── 2 Crew ............ Crew tree | Worker pane (Stream | Diff | Task | Worktree)
-│   ├── 3 Chat ............ Orchestrator chat, full view (also a dock on 2, 4, 5)
-│   ├── 4 Run ............. Phase timeline, Task graph, Criteria table
-│   ├── 5 Approvals ....... Inbox rows -> Detail (plan, question, blocked task, permission prompt)
-│   ├── 6 History ......... Campaigns -> Delivery report | Knowledge search
-│   └── Settings (Cmd-,) .. Claude path, Theme, Notifications
-├── Chat dock (right, toggle Cmd-J, focus Cmd-L)
+├── Title bar: project tabs (Cmd-1..9 jump to the Nth project), add project, import worktrees
+├── Project column (Cmd-B folds it): the folder, its Director-General, its Workers grouped per live
+│   run, its sessions by day
+├── Main area, with view tabs: Director-General | Board | Review | Inbox (count) | History | Memory | Files
+│   and one tab per worker you opened (with a close button)
+│   ├── Director-General ... chat with the project's Director-General; Start run lives here (a run
+│   │                        proposal waits for Start run); a run's Run lead is the same view for that run
+│   ├── Board ............... the project's runs as columns
+│   ├── Review .............. one run: phase timeline, task graph, criteria with evidence
+│   ├── Inbox ............... plans, questions and blocked tasks waiting for you (approve or reject)
+│   ├── History ............. past runs, delivery reports, knowledge search
+│   ├── Memory .............. what runs propose to learn, waiting for approval; Rules
+│   └── Files ............... read-only folder tree and viewer (also a side panel, Cmd-E; Cmd-P quick open)
+├── Inspector (Cmd-I): facts about what the main area shows; swaps with the Files side panel
+├── Terminal dock (Ctrl-`): the project's terminals
 ├── Command palette (Cmd-K, overlay on every screen)
-└── Action bar (the selection in words, and its actions with their keys)
+├── Status bar (24 px): live run count, usage warnings, the column toggle, Settings
+└── Settings (Cmd-,)
 ```
 
-Cross-links: a task graph node opens that worker in Crew. A criterion row opens its evidence file. An
-action card opens the worker and the audit line. An inbox row for a blocked task opens the worker. A
-history row opens its delivery report and, if the campaign is resumable, offers "Resume".
+First run shows the setup flow in place of the main area until the setup checks pass. The Claude Code
+sandbox is advisory: it never blocks Start run, resume, setup or the Director-General (owner decision,
+2 Dec 2026); it only changes the wording of the proof.
+
+Cross-links: a task graph node opens that worker in a worker tab. A criterion row opens its evidence
+file. An action card opens the worker and the audit line. An Inbox row for a blocked task opens the
+worker. A history row opens its delivery report and, if the run is resumable, offers "Resume".
 
 ## 3. Layout frame and minimum window
 
 Default 1280x800. Minimum 960x600 (the window cannot be made smaller).
 
 ```
-+------+------------------------------------------------------------+-----------------+
-| side | screen content                                             | chat dock       |
-| bar  |                                                            | (optional)      |
-| 240  | min 480                                                    | 320, min 280    |
-|      +------------------------------------------------------------+                 |
-|      | action bar 40 px                                           |                 |
-+------+------------------------------------------------------------+-----------------+
++----------------------------------------------------------------------------------+
+| title bar: project tabs                                                          |
++----------+--------------------------------------------------+-------------------+
+| project  | view tabs                                        | inspector         |
+| column   +--------------------------------------------------+ (or Files panel)  |
+| (folds)  | screen content                                   |                   |
++----------+--------------------------------------------------+-------------------+
+| status bar 24 px                                                                 |
++----------------------------------------------------------------------------------+
 ```
 
-The action bar sits at the foot of each screen, not under the whole window (DESIGN.md "Signature").
-It replaces the 24 px status bar. The run health that sat there (app memory, guard, engine check)
-moves to the sidebar foot, which is not built yet.
+The main area stays the largest region. Below 1100 px wide the project column starts folded (at 960 an
+open column would leave the main area 688 px). Below 1440 px the inspector starts closed. Each is a
+choice you can reverse with Cmd-B and Cmd-I; a choice you made is kept, and the window size decides only
+when you have made none. The Files side panel takes the inspector's place while it is open.
 
-At widths under 1200 the sidebar collapses to 56 px (icons with tooltips and labels for VoiceOver).
-At 960 the chat dock becomes an overlay sheet over the right of the content instead of a column.
+The status bar holds the live run count, any provider usage warning, the column toggle and Settings.
 
 ## 4. Wireframes (1280x800)
 
@@ -368,25 +393,28 @@ When a text field or terminal has focus, only Cmd chords are app shortcuts; sing
 Ctrl-arrows (Mission Control), Cmd-Shift-3/4/5 (screenshots). Ctrl-C in a taken-over terminal goes to
 the process, never to the app.
 
+Shipped keys (2 Dec 2026):
+
 | Keys | Action | Where |
 |---|---|---|
-| Cmd-K | Command palette | Global |
-| Cmd-1 .. Cmd-6 | Home, Crew, Chat, Run, Approvals, History | Global |
-| Cmd-, | Settings | Global (macOS standard) |
-| J / K or Down / Up | Next / previous item | Crew tree, lists |
-| Right / Left | Expand / collapse node | Crew tree |
-| Enter | Open selected | Lists, tree, graph |
-| Cmd-[ / Cmd-] | Back / forward in hop history | Global |
-| Cmd-L | Focus chat (opens dock if closed) | Global |
-| Cmd-J | Toggle chat dock | Global |
-| Cmd-Enter | Send message / submit form | Chat, sheets, Start run |
-| Cmd-. | Stop selected worker (opens confirm) | Crew, Chat |
-| A / R | Approve / Reject selected (opens confirm or reason) | Approvals |
-| / | Focus search or filter | History, lists |
-| Cmd-F | Find in stream or diff | Worker pane |
-| Ctrl-Tab / Ctrl-Shift-Tab | Next / previous worker pane tab | Worker pane |
-| Esc | Close palette, sheet or dialog; clear filter; leave field | Global |
-| Cmd-Shift-T | Take over / release run terminal (confirm) | Run node |
+| Cmd-K | Command palette (rebindable in Settings) | Global |
+| Cmd-, | Settings (rebindable in Settings) | Global (macOS standard) |
+| Cmd-1 .. Cmd-9 | Go to the Nth project tab | Global |
+| Cmd-B | Fold or show the project column | Project views |
+| Cmd-I | Show or hide the inspector | Project views |
+| Cmd-E | Show or hide the Files side panel | Project views except Files and Settings |
+| Cmd-P | Quick open a file | Project views |
+| Ctrl-` | Toggle the terminal dock | Global |
+| Cmd-Enter | Send message, answer a question, submit the Start run form | Director-General, Inbox, Board, Home |
+| Up / Down, Home / End | Move between items | Lists, menus, Board cards, file tree, palette |
+| Left / Right | Collapse / expand a folder; move between columns or tabs | File tree, Board, tab strips |
+| Enter | Open or run the selected item | Lists, palette, file tree |
+| Esc | Close palette, menu, sheet or dialog; leave a field | Global |
+
+Not built yet (kept as the target; the re-review lists them as open): J / K in lists, A / R to approve or
+reject in the Inbox, Cmd-. to stop the selected worker, Cmd-[ and Cmd-] for hop history, Cmd-L and Cmd-J
+for chat (the chat is now the Director-General view, a tab, not a dock), Cmd-F in the worker stream, and
+Ctrl-Tab between worker pane tabs. The old Cmd-1..6 section keys no longer exist: Cmd-1..9 pick projects.
 
 In the stop and approve dialogs, Esc and Cmd-. cancel (macOS convention) and the default button is
 the safe one for Stop.
