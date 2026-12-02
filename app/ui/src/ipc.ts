@@ -95,7 +95,8 @@ function termStream(cmd: string, args: Record<string, unknown>, onMsg: (m: TermM
 /** `checked: false` is a check that could not be made (shown as "Not run", never as a pass); `advisory` rows do not stop Start. */
 /** `fix_reason`: why an engine row has no command to paste (walkthrough F2); the screen says what to do instead. */
 export type PreflightRow = { name: string; ok: boolean; detail: string; fix: string; fix_reason?: string; advisory?: boolean; checked?: boolean; hooks_enabled_override?: boolean; action?: "install_dev_tools"; action_label?: string; action_note?: string };
-export type Preflight = { rows: PreflightRow[]; start_enabled: boolean };
+/** `start_enabled` is the classic engine's answer; `start_for` (P3) is the core's answer for a start on each agent. */
+export type Preflight = { rows: PreflightRow[]; start_enabled: boolean; start_for?: Record<string, boolean> };
 export type Campaign = {
   slug: string; goal?: string; status?: string; created?: string; updated?: string; passing?: number; total?: number; error?: string;
   /** The signature check: ok, failed or unknown (could not run). */

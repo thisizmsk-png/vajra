@@ -717,10 +717,15 @@ impl App {
                 r["fix_reason"] = json!(line.source.wire());
             }
         }
-        if let (Some(row), Some(list)) = (self.workers.preflight_row(), out["rows"].as_array_mut()) {
-            list.push(row);
-            out["start_enabled"] = json!(false);
-        }
+        let agents_off = match (self.workers.preflight_row(), out["rows"].as_array_mut()) {
+            (Some(row), Some(list)) => {
+                list.push(row);
+                out["start_enabled"] = json!(false);
+                true
+            }
+            _ => false,
+        };
+        out["start_for"] = start_for(&out, agents_off);
         Ok(out)
     }
 
@@ -1223,7 +1228,8 @@ impl App {
         let _quiet = self.engine_quiet()?;
         // bhishma-332 L1 and bhishma on #337 (L1, L2): the Start checks, under the launching lock so the check and the
         // spawn are one step. Every launch of this engine passes here: a start, a resume and the approval-only resume.
-        self.start_gate(GateKind::Classic)?;
+        // A Claude launch is the classic engine's; a plain Codex one is checked by its own harness (D2, `GateKind::plain`).
+        self.start_gate(GateKind::plain(engine))?;
         // A session whose process is already running is never launched again: `start_session` would replace its live control
         // session and `resume_session` would rotate its nonce before the spawn is refused, leaving the original run without
         // its control session. Checked under the launching lock, before anything is read or changed (#80 review).
@@ -3451,6 +3457,26 @@ pub(crate) enum GateKind<'a> {
     Seated(&'a [Engine]),
 }
 
+/// Owner decision D2 (2 Dec, recorded by vajra-1): a start with no worker picks on Codex (a plain Codex Run lead) is
+/// checked like a seated Codex run, by its own harness's rows, never the classic engine's (the claude row, the doctor,
+/// hooks, the workflow): a Codex-only Mac can start runs. Its confinement is its own launch's (`codex_run_lead_argv`
+/// and the read-back); a missing codex is still refused by the launch. Set false to put plain Codex starts back
+/// behind the classic gate.
+pub(crate) const PLAIN_CODEX_OWN_GATE: bool = true;
+
+impl GateKind<'static> {
+    /// The checks for a start with no worker picks on `engine` (`launch_kind`: a start, a resume, an approval's resume).
+    pub(crate) fn plain(engine: Engine) -> Self {
+        match engine {
+            Engine::Codex if PLAIN_CODEX_OWN_GATE => GateKind::Seated(&[Engine::Codex]),
+            _ => GateKind::Classic,
+        }
+    }
+}
+
+/// The engines a start with no worker picks can run on, as `preflight` reports them (`start_for`).
+const PLAIN_ENGINES: [Engine; 2] = [Engine::Claude, Engine::Codex];
+
 /// The rows every seated run needs, whatever its harnesses.
 const SEATED_ROWS: [&str; 3] = ["Projects folder", "Git settings for agents", "git"];
 /// The rows a seated run needs when one of its seats runs Claude Code.
@@ -3485,6 +3511,14 @@ fn gate_verdict(pf: &Value, kind: GateKind<'_>) -> Result<(), Value> {
         return Err(fail("start_checks_failed", "the Start checks did not pass; check again in Settings"));
     }
     Ok(())
+}
+
+/// `start_for`: whether a start with no worker picks on each engine would pass the gate now, by engine id, worked out
+/// by the same `gate_verdict` the launch runs, so the window can never enable a Start the core refuses or hold one it
+/// allows. `start_enabled` stays the classic answer. Agents off (the startup git baseline) holds every engine.
+fn start_for(pf: &Value, agents_off: bool) -> Value {
+    let m: serde_json::Map<String, Value> = PLAIN_ENGINES.iter().map(|e| (e.id().to_string(), json!(!agents_off && gate_verdict(pf, GateKind::plain(*e)).is_ok()))).collect();
+    Value::Object(m)
 }
 
 fn preflight_json(rows: &[preflight::Row], projects_row: Option<Value>) -> Value {

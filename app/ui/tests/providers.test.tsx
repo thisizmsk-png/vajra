@@ -234,6 +234,28 @@ describe("Start and Resume use the chosen provider (FG-09)", () => {
     expect(f.calls.find((c) => c.cmd === "act_start_run")!.args).toMatchObject({ provider: "codex" });
   });
 
+  // P3 (owner decision D2): a Mac with only Codex. The classic engine's checks fail, the core says a Codex start passes.
+  const codexOnly = { rows: [
+    { name: "claude", ok: false, detail: "2.1.0", fix: "install Claude Code" },
+    { name: "hooks registered", ok: false, detail: "not registered", fix: "" },
+  ], start_enabled: false, start_for: { claude: false, codex: true } };
+
+  it("starts on Codex when only the classic engine's checks fail, as the core's per-agent answer says", async () => {
+    const f = home("codex", { preflight: codexOnly });
+    await go();
+    await waitFor(() => expect(f.calls.some((c) => c.cmd === "act_start_run")).toBe(true));
+    expect(f.calls.find((c) => c.cmd === "act_start_run")!.args).toMatchObject({ provider: "codex" });
+    expect(screen.queryByText(S.home.startNeedsSetup)).toBeNull();
+  });
+
+  it("still holds a Claude Code start on the same Mac, naming setup", async () => {
+    const f = home("claude", { preflight: codexOnly });
+    await go();
+    expect(await screen.findByText(S.home.startNeedsSetup)).toBeTruthy();
+    expect(screen.getByRole("button", { name: S.home.startButton }).getAttribute("aria-disabled")).toBe("true");
+    expect(f.calls.some((c) => c.cmd === "act_start_run")).toBe(false);
+  });
+
   it("does not start a provider that is not installed, says why, and never swaps to another", async () => {
     const f = home("codex", { provider_list: codexMissing() });
     expect((await screen.findByText(C.startBlocked("Codex CLI"))).closest("[role=alert]")).toBeTruthy();

@@ -380,13 +380,19 @@ const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
   diff: () => ({ code: 0, diff, truncated: false, timed_out: false, untracked: ["test/rateLimit.redis.test.ts"] }),
 };
 
-/** `mode`: "" is a busy day; "empty" is a first run (no campaigns, no run); "blocked" is a first run whose checks stop a start; "down" is a core that does not answer; "parallel" is three live runs in one project (ADR-15 D5a). */
+/** `mode`: "" is a busy day; "empty" is a first run (no campaigns, no run); "blocked" is a first run whose checks stop a start; "codex-only" is a Mac with only Codex (P3); "down" is a core that does not answer; "parallel" is three live runs in one project (ADR-15 D5a). */
 export function installFixture(mode = "") {
   const empty: typeof replies = { list_campaigns: () => ({ campaigns: [] }), resume_targets: () => ({ targets: {} }), active_runs: () => ({ count: 0, runs: [] }), inbox: () => ({ count: 0, items: [] }) };
   const blocked: typeof replies = { ...empty, preflight: () => ({ rows: [
     { name: "Git", ok: true, detail: "2.46.0", fix: "" },
     { name: "Vajra engine", ok: false, detail: "not installed", fix: "bash scripts/install.sh" },
   ], start_enabled: false }) };
+  // P3: a Mac with only Codex. The classic engine's checks fail; the core's per-agent answer lets a Codex start through.
+  const codexOnly: typeof replies = { preflight: () => ({ rows: [
+    { name: "claude", ok: false, detail: "not found", fix: "Install Claude Code" },
+    { name: "hooks registered", ok: false, detail: "not registered", fix: "bash scripts/install.sh" },
+    { name: "git", ok: true, detail: "2.46.0", fix: "" },
+  ], start_enabled: false, start_for: { claude: false, codex: true } }) };
   const stalled: typeof replies = { crew: () => stalledCrew, active_runs: () => ({ count: 0, runs: [] }) };
   // ADR-15 D5a: three runs live at once in harbor-api, for screenshots of the Runs list and the run pickers.
   const PAR = ["20261201-0901", "20261201-0902"];
@@ -406,7 +412,9 @@ export function installFixture(mode = "") {
   };
   const welcome = mode.startsWith("welcome-") ? welcomeFixture(mode.slice("welcome-".length)) : null;
   let revision = 0;
-  let global = mode === "pings" ? { ...DEFAULT_PREFERENCES, ping: { ...DEFAULT_PING, batch_minutes: 0, questions: false } } : { ...DEFAULT_PREFERENCES };
+  let global = mode === "pings" ? { ...DEFAULT_PREFERENCES, ping: { ...DEFAULT_PING, batch_minutes: 0, questions: false } }
+    : mode === "codex-only" ? { ...DEFAULT_PREFERENCES, agent: "codex" as const, theme: new URLSearchParams(location.search).get("theme") === "light" ? "light" as const : "dark" as const }
+    : { ...DEFAULT_PREFERENCES };
   const projects = new Map<string, Record<string, unknown>>();
   const receipts = new Map<string, unknown>();
   // Multi-provider fixture state. A saved key flips the account to "key saved"; the key itself is dropped on the floor.
@@ -457,7 +465,7 @@ export function installFixture(mode = "") {
       if (cmd === "folder_is_git") return { git: true };
       if (cmd === "provider_agents") return agents;
       if (cmd === "provider_agents_save") { agents = { schema: AGENTS.schema, ...(args?.agents as object) }; return agents; }
-      const r = (mode === "empty" || welcome ? empty[cmd] : mode === "blocked" ? blocked[cmd] : mode === "stalled" ? stalled[cmd] : mode === "parallel" ? parallel[cmd] : undefined) ?? replies[cmd] ?? setupReplies[cmd];
+      const r = (mode === "empty" || welcome ? empty[cmd] : mode === "blocked" ? blocked[cmd] : mode === "codex-only" ? codexOnly[cmd] : mode === "stalled" ? stalled[cmd] : mode === "parallel" ? parallel[cmd] : undefined) ?? replies[cmd] ?? setupReplies[cmd];
       if (!r) throw { error: "not_in_fixture", detail: cmd };
       return r(args);
     },
