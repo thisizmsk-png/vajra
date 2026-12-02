@@ -33,11 +33,13 @@ export interface Facts {
   sandbox: SandboxAnswer | null;
   /** The first plan can finish a crashed apply; retain that outcome until a successful apply supersedes it. */
   sandboxRecovered: SandboxResult | null;
+  /** The last apply from this app, kept while it was not applied (L9): a later plan alone can read On after it. */
+  sandboxLastApply: SandboxResult | null;
   /** True once every read has answered (or failed) at least once. */
   settled: boolean;
 }
 
-const EMPTY: Facts = { repos: { at: "loading" }, pre: null, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, sandboxRecovered: null, settled: false };
+const EMPTY: Facts = { repos: { at: "loading" }, pre: null, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, sandboxRecovered: null, sandboxLastApply: null, settled: false };
 let facts: Facts = EMPTY;
 let asked = false;
 let scanned = false;
@@ -93,7 +95,8 @@ export function scanRepos(again = false) {
 }
 
 export function noteSandboxApply(result: SandboxResult) {
-  if (result.outcome === "applied") set({ sandboxRecovered: null });
+  if (result.outcome === "applied") set({ sandboxRecovered: null, sandboxLastApply: null });
+  else set({ sandboxLastApply: result });
 }
 
 const subscribe = (fn: () => void) => { subs.add(fn); return () => void subs.delete(fn); };

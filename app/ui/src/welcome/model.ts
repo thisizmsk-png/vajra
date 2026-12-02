@@ -23,7 +23,7 @@ export type Tools = "ok" | "missing" | "unknown";
 /** A read that has not answered yet, or failed, is its own state: it is never shown as "none installed". */
 export type Read<T> = T | "loading" | "failed";
 /** The safety sandbox as its plan says: on, off, waiting for the engine (its rules come with it), or not read. */
-export type Sandbox = "on" | "off" | "needsEngine" | "unknown";
+export type Sandbox = "on" | "off" | "needsEngine" | "unknown" | "weakened";
 
 /** The agents the core can start a run with (its fixed adapter list). The provider list covers only these; the setup catalog has more. */
 export const STARTABLE: readonly string[] = ["claude", "codex"];
@@ -80,6 +80,8 @@ export interface Inputs {
   engine: Read<EngineRow>;
   sandbox: Read<Sandbox>;
   recovered?: "applied" | "rolled_back" | "broken" | "not_active" | null;
+  /** How the last apply from this app ended, when it was not applied (bhishma-332 L9): the plan alone can't say. */
+  lastApply?: "rolled_back" | "broken" | "not_active" | null;
 }
 
 export function derive(i: Inputs): Model {
@@ -108,10 +110,16 @@ export function derive(i: Inputs): Model {
 
   // The sandbox's rules and the agents both come with the engine, so before it they wait for it; they are not blockers of their own.
   const safety = eng && !eng.installed ? todo("safety", C.afterEngine)
+    // A kept external save can hold Vajra's rules, so the plan reads On though the apply never landed: its own
+    // outcome comes first.
+    : i.lastApply === "broken" ? step("safety", "fail", C.word.fail, C.safety.applyBroken, false)
+    : i.lastApply ? need("safety", C.safety.applyUndone)
     : i.recovered === "broken" ? step("safety", "fail", C.word.fail, C.safety.recoveredBroken, false)
     : i.recovered && i.recovered !== "applied" ? need("safety", C.safety.recoveredUndone)
     : i.sandbox === "loading" || i.sandbox === "failed" ? wait("safety", i.sandbox)
     : i.sandbox === "on" ? pass("safety", C.safety.onSummary)
+    // The owner's own choice: it doesn't hold setup back, but it is never shown as On (bhishma-327 L4).
+    : i.sandbox === "weakened" ? step("safety", "warn", C.safety.weakenedWord, C.safety.weakenedSummary, true)
     : i.sandbox === "needsEngine" ? todo("safety", C.afterEngine)
     : i.sandbox === "unknown" ? todo("safety", C.unread)
     : need("safety", C.safety.offSummary);

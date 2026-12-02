@@ -125,6 +125,21 @@ pub struct Prepared {
     pub plan: Plan,
     pub before: Option<Vec<u8>>,
     pub after: Vec<u8>,
+    /// Every engine file the plan was checked against (relative to HOME) with its sha256: the doctor's PASS counts only
+    /// if they still hold those bytes once it has run (bhishma-327 L1b).
+    pub engine: Vec<(String, String)>,
+}
+
+/// Whether every pinned engine file still holds the bytes the plan was checked against: a regular file at its own
+/// path with no link on the way, read again after the doctor ran.
+fn engine_unchanged(home: &Path, engine: &[(String, String)]) -> bool {
+    let Ok(base) = std::fs::canonicalize(home.join(".claude")) else { return false };
+    engine.iter().all(|(rel, want)| {
+        let path = home.join(rel);
+        std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file())
+            && std::fs::canonicalize(&path).is_ok_and(|real| real == base.join(rel.trim_start_matches(".claude/")))
+            && fsx::read_nofollow_capped(&path, SCRIPT_CAP).is_ok_and(|b| sha(&b) == *want)
+    })
 }
 
 /// A plan, or why the change can't be offered here.
@@ -210,8 +225,17 @@ pub fn policy(home: &Path, pin: &Pinned) -> Result<Map<String, Value>, &'static 
     Ok(m.clone())
 }
 
+/// The exact shape of a registered Vajra hook command: `bash "$HOME/.claude/skills/vajra/hooks/<name>.sh"`, the form
+/// the engine's hooks file uses, and nothing around it. A user's own wrapper that merely names that path is theirs
+/// (bhishma-327 L2): matching it as a substring would strip it.
+pub fn is_vajra_command(command: &str) -> bool {
+    const HEAD: &str = "bash \"$HOME/.claude/skills/vajra/hooks/";
+    let Some(name) = command.strip_prefix(HEAD).and_then(|r| r.strip_suffix(".sh\"")) else { return false };
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 fn is_vajra(handler: &Value) -> bool {
-    handler.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(MARK))
+    handler.get("command").and_then(Value::as_str).is_some_and(is_vajra_command)
 }
 
 /// The script a Vajra hook command runs, relative to the engine folder (`hooks/<name>.sh`), as `install.sh` and the
@@ -408,6 +432,36 @@ pub fn socket_warnings(settings: &Map<String, Value>, home: &Path, data: &Path) 
     out
 }
 
+/// The owner's own sandbox settings the merge keeps that weaken it (bhishma-327 L4). The policy may set none of these
+/// (`loosens`), so each is the owner's: the plan names them and the state reads "your settings weaken this", never On.
+/// The socket keys are `socket_warnings`' business.
+pub fn weakening(settings: &Map<String, Value>) -> Vec<Warning> {
+    let mut out = Vec::new();
+    let Some(sb) = settings.get(SANDBOX) else { return out };
+    let set = |v: &Value| match v {
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+        Value::Bool(false) | Value::Null => false,
+        _ => true,
+    };
+    for (p, path) in [
+        ("/excludedCommands", "sandbox.excludedCommands"),
+        ("/ignoreViolations", "sandbox.ignoreViolations"),
+        ("/enableWeakerNestedSandbox", "sandbox.enableWeakerNestedSandbox"),
+        ("/network/allowUnixSockets", "sandbox.network.allowUnixSockets"),
+    ] {
+        if let Some(v) = sb.pointer(p).filter(|v| set(v)) {
+            out.push(Warning { path: path.into(), code: "weakens", value: v.clone() });
+        }
+    }
+    if let Some(Value::Array(d)) = sb.pointer("/network/allowedDomains") {
+        for x in d.iter().filter(|x| x.as_str().is_none_or(|s| s.is_empty() || s.contains('*'))) {
+            out.push(Warning { path: "sandbox.network.allowedDomains".into(), code: "weakens", value: x.clone() });
+        }
+    }
+    out
+}
+
 fn sha(b: &[u8]) -> String {
     hex(&Sha256::digest(b))
 }
@@ -428,7 +482,10 @@ pub fn plan(home: &Path, data: &Path, pin: &Pinned) -> Offer {
         return Offer::Manual(c);
     }
     let blocks = [SANDBOX, HOOKS_BLOCK].into_iter().filter(|b| changes.iter().any(|c| c.block == *b)).collect();
-    let warnings = socket_warnings(&map, home, data);
+    let mut warnings = socket_warnings(&map, home, data);
+    // An entry over the app's data folder is named once, as the socket warning.
+    let socket_named = warnings.iter().any(|s| s.path == "sandbox.network.allowUnixSockets");
+    warnings.extend(weakening(&map).into_iter().filter(|w| !(socket_named && w.path == "sandbox.network.allowUnixSockets")));
     let mut after = serde_json::to_vec_pretty(&Value::Object(map)).unwrap_or_default();
     after.push(b'\n');
     let settings = home.join(SETTINGS).display().to_string();
@@ -453,7 +510,10 @@ pub fn plan(home: &Path, data: &Path, pin: &Pinned) -> Offer {
         warnings,
         hash,
     };
-    Offer::Plan(Box::new(Prepared { plan, before, after }))
+    // What the doctor's verdict will be measured against: the pinned policy, hooks file and scripts, as checked above.
+    let mut engine = vec![(POLICY.to_string(), sha(pin.policy)), (HOOKS.to_string(), sha(pin.hooks))];
+    engine.extend(pin.scripts.iter().map(|(n, b)| (format!("{ENGINE}{n}"), sha(b))));
+    Offer::Plan(Box::new(Prepared { plan, before, after, engine }))
 }
 
 /// What the doctor said: whether it reports the sandbox rule active and the guard hooks registered, its exit code and
@@ -566,6 +626,10 @@ struct Journal {
     before: Option<String>,
     backup: Option<String>,
     blocks: Vec<String>,
+    /// The pinned engine files (relative to HOME) and their sha256, for the after-doctor re-check (L1b). Missing in a
+    /// journal an older build wrote, which then has nothing to re-check.
+    #[serde(default)]
+    engine: Vec<(String, String)>,
 }
 
 fn write_journal(data: &Path, j: &Journal) -> std::io::Result<()> {
@@ -598,11 +662,71 @@ fn restore(home: &Path, before: Option<&[u8]>, written: &[u8], owner: &std::fs::
     if now.as_deref() != Some(written) || !still_our_write(&path, owner, written) {
         return Restored::Kept;
     }
-    let ok = match before {
-        Some(b) => fsx::write_atomic(&dir, "settings.json", b).is_ok() && std::fs::read(&path).is_ok_and(|now| now == b),
-        None => std::fs::remove_file(&path).is_ok() && std::fs::symlink_metadata(&path).is_err(),
-    };
-    if ok { Restored::Back } else { Restored::Failed }
+    // bhishma-335 N2: the side file's name is random, created new (never one that was there), so nothing can be
+    // planted under it ahead of time.
+    let Ok(id) = crate::ids::uuid_v4() else { return Restored::Failed };
+    let side = dir.join(format!(".settings.json.{id}.side"));
+    match before {
+        // bhishma-335 N1: stage the old bytes first, then exchange them in with one swap rename, so the settings file
+        // always exists. What was swapped out must be our write (L5); if a save landed since the check above, it is
+        // what got swapped out, so it is swapped straight back and kept.
+        Some(b) => {
+            let staged = fsx::create_new(&side).and_then(|mut f| {
+                use std::io::Write;
+                f.write_all(b)?;
+                f.sync_all()
+            });
+            if staged.is_err() {
+                let _ = std::fs::remove_file(&side);
+                return Restored::Failed;
+            }
+            #[cfg(test)]
+            if let Some(hook) = BEFORE_RESTORE_SWAP.with(|h| h.borrow_mut().take()) {
+                hook();
+            }
+            if swap(&side, &path).is_err() {
+                let _ = std::fs::remove_file(&side);
+                return Restored::Failed;
+            }
+            if still_our_write(&side, owner, written) {
+                let _ = std::fs::remove_file(&side);
+                return if fsx::read_nofollow_capped(&path, SETTINGS_CAP).is_ok_and(|now| now == b) { Restored::Back } else { Restored::Failed };
+            }
+            // Not ours: exchange back, so theirs is the settings file again and the staged old bytes go.
+            if swap(&side, &path).is_ok() {
+                let _ = std::fs::remove_file(&side);
+                return Restored::Kept;
+            }
+            Restored::Failed
+        }
+        // No earlier file: the old state is no file, so the move aside is itself the restore. A file that turns out
+        // not to be ours goes back without replacing anything that appeared there since.
+        None => {
+            if std::fs::rename(&path, &side).is_err() {
+                return Restored::Failed;
+            }
+            if still_our_write(&side, owner, written) {
+                let _ = std::fs::remove_file(&side);
+                return Restored::Back;
+            }
+            if std::fs::hard_link(&side, &path).is_ok() && std::fs::remove_file(&side).is_ok() { Restored::Kept } else { Restored::Failed }
+        }
+    }
+}
+
+/// Exchange two existing entries atomically (macOS `RENAME_SWAP`): neither name is ever missing.
+fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let ca = std::ffi::CString::new(a.as_os_str().as_bytes())?;
+    let cb = std::ffi::CString::new(b.as_os_str().as_bytes())?;
+    // SAFETY: two NUL-terminated paths.
+    if unsafe { libc::renamex_np(ca.as_ptr(), cb.as_ptr(), libc::RENAME_SWAP) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Model a save landing after the old bytes are staged, immediately before the restore's swap.
+    pub static BEFORE_RESTORE_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// How a rollback ended.
@@ -638,7 +762,7 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
     let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
     if prep.plan.changes.is_empty() {
         let d = verdict(home, doctor);
-        let ok = d.confirms(&[SANDBOX, HOOKS_BLOCK]);
+        let ok = d.confirms(&[SANDBOX, HOOKS_BLOCK]) && engine_unchanged(home, &prep.engine);
         return done(if ok { "applied" } else { "not_active" }, Some("nothing_to_change"), &None, Some(d));
     }
     // A backup first; no write without one.
@@ -664,6 +788,7 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
         before: prep.before.as_deref().map(sha),
         backup: saved.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
         blocks: prep.plan.blocks.iter().map(|b| b.to_string()).collect(),
+        engine: prep.engine.clone(),
     };
     if write_journal(data, &journal).is_err() {
         return done("rolled_back", Some("journal_failed"), &saved, None);
@@ -701,11 +826,15 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
         return done("broken", Some("settings_changed"), &saved, None);
     }
     let d = verdict(home, doctor);
-    if d.confirms(&prep.plan.blocks) {
+    // L1b: the PASS speaks for the engine files the doctor ran; they must still be the ones the plan was checked
+    // against, or the PASS proves nothing about this build's guard.
+    let engine_ok = engine_unchanged(home, &prep.engine);
+    if d.confirms(&prep.plan.blocks) && engine_ok {
         clear_journal(data);
         return done("applied", None, &saved, Some(d));
     }
-    let (outcome, reason) = rolled(restore(home, prep.before.as_deref(), &prep.after, &written), "doctor_failed");
+    let why = if engine_ok { "doctor_failed" } else { "engine_changed" };
+    let (outcome, reason) = rolled(restore(home, prep.before.as_deref(), &prep.after, &written), why);
     clear_journal(data);
     done(outcome, Some(reason), &saved, Some(d))
 }
@@ -729,15 +858,17 @@ pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<
         clear_journal(data);
         return None;
     };
-    let Some(owner) = owner.filter(|f| still_our_write(&path, f, &now)) else {
-        clear_journal(data);
-        return None;
-    };
     let name_ok = |n: &str| n.starts_with("settings-") && n.ends_with(".json") && !n.contains('/') && !n.contains("..");
     let backup = j.backup.as_deref().filter(|n| name_ok(n)).map(|n| dir.join(n));
     let shown = backup.as_ref().map(|p| p.display().to_string());
+    let Some(owner) = owner.filter(|f| still_our_write(&path, f, &now)) else {
+        // bhishma-332 L10: the bytes are the crashed apply's, but the file can't be shown to be the one it wrote (a
+        // hard link, say). It is neither confirmed nor safe to restore: say so, never drop the journal silently.
+        clear_journal(data);
+        return Some(Applied { outcome: "broken", reason: Some("not_ours"), backup: shown, doctor: None });
+    };
     let d = verdict(home, doctor);
-    if d.confirms(&j.blocks) {
+    if d.confirms(&j.blocks) && engine_unchanged(home, &j.engine) {
         clear_journal(data);
         return Some(Applied { outcome: "applied", reason: Some("recovered"), backup: shown, doctor: Some(d) });
     }

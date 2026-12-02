@@ -23,8 +23,13 @@ impl App {
         self.active_run_count() > 0 || self.sup.any_running_besides_setup() || !lock(&self.lead.active).is_empty() || campaign_open(&self.home) || self.terminals_live()
     }
 
-    /// Finish a crashed apply, if there is one; the caller holds the in-flight slot. Audited like an apply.
+    /// Finish a crashed apply, if there is one; the caller holds the in-flight slot and the engine exclusion. Its
+    /// restore writes the settings file, so like an apply it runs only while nothing is live (bhishma-327 L4); a busy
+    /// moment leaves the journal for a later plan or apply. Audited like an apply.
     fn sandbox_recover(&self) -> Option<Applied> {
+        if self.sandbox_busy() {
+            return None;
+        }
         let doctor = || self.sandbox_doctor();
         let r = sandbox::recover(&self.home, &self.data, &doctor)?;
         self.lead.forget_doctor();
@@ -42,7 +47,16 @@ impl App {
     /// can't be offered (`manual`). `busy` says whether apply would refuse right now; `recovered` is how a crashed apply
     /// was just finished. Read only, but for that recovery.
     pub fn sandbox_plan(&self) -> Res {
-        let recovered = self.consents.begin(sandbox::ID).ok().and_then(|_slot| self.sandbox_recover());
+        // Recovery only with the in-flight slot AND the engine exclusion, so no run launches and no terminal opens
+        // while it may write the settings file (bhishma-327 L4). Either held elsewhere: try again next plan.
+        let recovered = self.consents.begin(sandbox::ID).ok().and_then(|_slot| {
+            let _excl = match self.engine_excl.try_write() {
+                Ok(g) => g,
+                Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return None,
+            };
+            self.sandbox_recover()
+        });
         let mut out = match sandbox::plan(&self.home, &self.data, &Pinned::BUILT) {
             Offer::Plan(p) => json!({ "schema": sandbox::SCHEMA, "plan": p.plan, "busy": self.sandbox_busy() }),
             Offer::Manual(code) => json!({ "schema": sandbox::SCHEMA, "manual": code }),
