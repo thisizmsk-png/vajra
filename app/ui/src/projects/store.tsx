@@ -43,6 +43,8 @@ export type ProjectsView = {
   runs: number;
   /** The run ids the core says are live: a screen polls its run only while it is one of these. */
   liveRuns: string[];
+  /** Each live run's own terminal stream (`run-<session>`, where Take over acts, P-01) and campaign, by run id. */
+  liveRunInfo?: Record<string, { stream: string; campaign: string }>;
   /** The campaigns a process of this app runs now; null or absent when that could not be read. */
   liveCampaigns?: string[] | null;
   /** The project ids the core pinned on the live runs (`active_runs[].project`): a run with no resume target (Codex) is
@@ -172,6 +174,14 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
       const liveRuns = active.status === "fulfilled" && Array.isArray(active.value?.runs)
         ? (active.value.runs as { run_id?: unknown }[]).map((r) => r.run_id).filter((r): r is string => typeof r === "string")
         : [];
+      const liveRunInfo: Record<string, { stream: string; campaign: string }> = {};
+      if (active.status === "fulfilled" && Array.isArray(active.value?.runs)) {
+        for (const r of active.value.runs as { run_id?: unknown; stream?: unknown; campaign?: unknown }[]) {
+          if (typeof r.run_id === "string" && typeof r.stream === "string" && r.stream.startsWith("run-")) {
+            liveRunInfo[r.run_id] = { stream: r.stream, campaign: typeof r.campaign === "string" ? r.campaign : "" };
+          }
+        }
+      }
       // The campaigns a process of this app runs now; null when that could not be read (then nothing reads Stalled).
       const liveCampaigns = active.status === "fulfilled" && Array.isArray(active.value?.runs)
         ? (active.value.runs as { campaign?: unknown }[]).map((r) => r.campaign).filter((c): c is string => typeof c === "string")
@@ -181,7 +191,7 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
       const listed = items.filter((i) => i.kind !== "run_proposal").length;
       const cc = inbox.status === "fulfilled" ? inbox.value?.campaign_count : undefined;
       const campaignCount = typeof cc === "number" && Number.isSafeInteger(cc) && cc >= listed && cc <= (inbox.status === "fulfilled" ? inbox.value.count : listed) ? cc : null;
-      setData({ state: "ok", error: "", down: false, ...index, runIds, campaigns: shown, inbox: items, inboxCount: inbox.status === "fulfilled" && Number.isSafeInteger(inbox.value?.count) && inbox.value.count >= items.length ? inbox.value.count : items.length, inboxCampaignCount: campaignCount, inboxFailed: inbox.status === "rejected", crews, runs, liveRuns, liveCampaigns, liveProjects, summaries: summarize(index, shown, items, crews) });
+      setData({ state: "ok", error: "", down: false, ...index, runIds, campaigns: shown, inbox: items, inboxCount: inbox.status === "fulfilled" && Number.isSafeInteger(inbox.value?.count) && inbox.value.count >= items.length ? inbox.value.count : items.length, inboxCampaignCount: campaignCount, inboxFailed: inbox.status === "rejected", crews, runs, liveRuns, liveRunInfo, liveCampaigns, liveProjects, summaries: summarize(index, shown, items, crews) });
     })();
   }, []);
 

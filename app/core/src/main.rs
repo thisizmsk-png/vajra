@@ -16,7 +16,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use tauri::{Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent, State, WindowEvent, webview::PageLoadEvent};
 
 use vajra_desktop::control::{self, mcp};
 use serde_json::Value;
@@ -821,6 +821,12 @@ fn take_over(app: State<'_, App>, stream: String, on: bool) -> Res {
     app.take_over(&stream, on)
 }
 
+/// Keys the human typed or pasted into a run's terminal; refused unless they turned Take over on for it (P-01).
+#[tauri::command(async)]
+fn run_input(app: State<'_, App>, stream: String, data: String, paste: Option<bool>) -> Res {
+    app.run_input(&stream, &data, paste.unwrap_or(false))
+}
+
 /// By run (`runId`) or, with no run, by project (`projectId`, M6): exactly one of them.
 #[tauri::command(async)]
 fn ask_lead(app: State<'_, App>, run_id: Option<String>, project_id: Option<String>, text: String) -> Res {
@@ -1049,6 +1055,13 @@ fn main() {
             });
             Ok(())
         })
+        .on_page_load(|webview, payload| {
+            // bhishma-331 L2: a fresh page has no Take over on, so the core has none either. A reload otherwise forgets
+            // which run terminal the human took over while that terminal still takes keys.
+            if webview.label() == "main" && payload.event() == PageLoadEvent::Started {
+                webview.app_handle().state::<App>().release_take_overs();
+            }
+        })
         .on_window_event(|window, event| {
             // ADR-9: closing the window keeps runs going.
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -1115,6 +1128,7 @@ fn main() {
             memory_rules,
             memory_rules_stale,
             take_over,
+            run_input,
             active_runs,
             run_failures,
             stop_run,

@@ -53,4 +53,6 @@ export type BoardCard = {
   lane: Lane;
   needsYou: boolean;
   criteria: { pass: number; total: number } | null;
+  /** P-04: a task asking a question that its worker can take a reply to: the core's inbox item id, for `act_answer_question`. */
+  answerId?: string;
 };

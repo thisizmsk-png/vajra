@@ -215,6 +215,18 @@ impl App {
             }
             Ok(())
         })?;
+        // P-01, P-03: a run stopped at a Claude Code prompt, and a Director-General stop that waits on the human. Dated
+        // by first sight like the rest; placed by the run's own folder.
+        {
+            let mut base = |id: &str, kind: &str, key: String, cwd: Option<&std::path::Path>| {
+                let first = *seen.entry(key.clone()).or_insert(now);
+                waiting.insert(key);
+                let created = crate::control::time::iso_secs(std::time::UNIX_EPOCH + std::time::Duration::from_secs(first.max(0) as u64));
+                let project = cwd.map_or_else(|| UNSORTED_PROJECT.to_string(), |c| project_of(self, &mut folders, c));
+                (first, json!({"id": id, "kind": kind, "project_id": project, "origin": "app", "since": SINCE, "created": created, "age_s": (now - first).max(0), "body": ""}))
+            };
+            items.extend(self.control_waits(&mut base));
+        }
         for (slug, e) in &self.plan_origins() {
             let Some(w) = self.waiting(e) else { continue };
             // Same rule as tasks: the time is when the app first saw this exact item waiting (the result file's own
