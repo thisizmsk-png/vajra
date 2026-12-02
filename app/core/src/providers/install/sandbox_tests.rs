@@ -847,6 +847,41 @@ fn the_owners_weakening_settings_are_named_on_the_plan() {
     assert!(h.prepared().plan.warnings.is_empty());
 }
 
+/// bhishma-335 N6: local binding, extra write paths and a proxy of the owner's are named too. The policy sets none of
+/// them, so whatever is there is the owner's and is kept.
+#[test]
+fn local_binding_extra_write_paths_and_an_own_proxy_are_named() {
+    let h = Home::new();
+    h.write_settings(&json!({"sandbox": {"filesystem": {"allowWrite": ["~/scratch"]}, "network": {"allowLocalBinding": true, "httpProxyPort": 8080, "socksProxyPort": 1080}}}));
+    let p = h.prepared();
+    let named: Vec<_> = p.plan.warnings.iter().map(|w| (w.code, w.path.as_str())).collect();
+    for want in [
+        ("weakens", "sandbox.network.allowLocalBinding"),
+        ("weakens", "sandbox.filesystem.allowWrite"),
+        ("own_proxy", "sandbox.network.httpProxyPort"),
+        ("own_proxy", "sandbox.network.socksProxyPort"),
+    ] {
+        assert!(named.contains(&want), "{want:?} in {named:?}");
+    }
+    let after: Value = serde_json::from_slice(&p.after).unwrap();
+    assert_eq!((after["sandbox"]["filesystem"]["allowWrite"].clone(), after["sandbox"]["network"]["httpProxyPort"].clone()), (json!(["~/scratch"]), json!(8080)), "kept");
+    // Off or empty is not named.
+    h.write_settings(&json!({"sandbox": {"filesystem": {"allowWrite": []}, "network": {"allowLocalBinding": false}}}));
+    assert!(h.prepared().plan.warnings.is_empty());
+}
+
+/// bhishma-335 N3: a kept wrapper of the owner's that runs a Vajra hook script is named on the plan, with its event
+/// and command, so the duplicate can be removed. The exact registered entry is Vajra's own and is not named.
+#[test]
+fn a_kept_hook_that_also_runs_a_vajra_hook_is_named() {
+    let h = Home::new();
+    let wrapper = "my-timer bash \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\" --log";
+    h.write_settings(&json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": wrapper}]}], "Stop": [{"hooks": [{"type": "command", "command": "my-notify.sh"}]}]}}));
+    let p = h.prepared();
+    let notes: Vec<_> = p.plan.warnings.iter().filter(|w| w.code == "hook_runs_vajra").map(|w| (w.path.as_str(), w.value.clone())).collect();
+    assert_eq!(notes, vec![("hooks.PreToolUse", json!(wrapper))], "only the wrapper; Vajra's own entries and other hooks are not named");
+}
+
 /// bhishma-327 L2: only the exact registered entry is Vajra's. A user's wrapper that names the engine's hook path is
 /// theirs and is kept; a re-run still replaces a stale exact entry.
 #[test]

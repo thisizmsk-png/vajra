@@ -55,8 +55,11 @@ export function sandboxState(a: SandboxAnswer | null, last?: SandboxResult["outc
   if (a.kind === "manual") return a.code === "engine_missing" ? "needsEngine" : "off";
   if (a.plan.changes.length > 0) return "off";
   // bhishma-327 L4: Vajra's rules are all in, but the owner's own settings weaken them: never plainly On.
-  return a.plan.warnings.length > 0 ? "weakened" : "on";
+  return a.plan.warnings.some((w) => !NOTES.has(w.code)) ? "weakened" : "on";
 }
+
+/** Plan warnings that are notes, not holes: a kept hook of yours that also runs a Vajra hook (bhishma-335 N3). */
+const NOTES = new Set(["hook_runs_vajra"]);
 
 /** The sheet. `start` opens it on its plan at once (the Director-General's action); `done` fires after an apply with
  *  its result; `reload` (the setup step's refresh, same shape as the engine's one-click sheet) runs after any apply. */

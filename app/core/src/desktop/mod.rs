@@ -3418,23 +3418,33 @@ const SEATED_ROWS: [&str; 3] = ["Projects folder", "Git settings for agents", "g
 /// `onFailure: block`, so a missing guard fails closed. Every name in these lists must be a real preflight row (a test
 /// pins it), so a typo cannot silently drop a check.
 const CLAUDE_SEAT_ROWS: [&str; 1] = ["claude"];
+/// The rows a seated run needs when one of its seats runs Codex (bhishma-337 L4). The row is advisory for every other
+/// start, so the gate requires it here even though it is marked advisory.
+const CODEX_SEAT_ROWS: [&str; 1] = ["codex"];
 
 /// The gate's answer on a `preflight` result for a launch of `kind`: `Ok` or `start_checks_failed`, naming the first
 /// failing required row of that kind, its detail and its fix. Advisory rows never block.
 fn gate_verdict(pf: &Value, kind: GateKind<'_>) -> Result<(), Value> {
     let rows = pf["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let codex_seat = |r: &Value| matches!(kind, GateKind::Seated(h) if h.contains(&Engine::Codex)) && CODEX_SEAT_ROWS.contains(&r["name"].as_str().unwrap_or(""));
     let needed = |r: &&Value| match kind {
         GateKind::Classic => true,
         GateKind::Seated(harnesses) => {
             let n = r["name"].as_str().unwrap_or("");
-            SEATED_ROWS.contains(&n) || (harnesses.contains(&Engine::Claude) && CLAUDE_SEAT_ROWS.contains(&n))
+            SEATED_ROWS.contains(&n) || (harnesses.contains(&Engine::Claude) && CLAUDE_SEAT_ROWS.contains(&n)) || codex_seat(r)
         }
     };
-    if let Some(row) = rows.iter().filter(needed).find(|r| r["ok"] != true && r["advisory"] != true) {
+    if let Some(row) = rows.iter().filter(needed).find(|r| r["ok"] != true && (r["advisory"] != true || codex_seat(r))) {
         let name = row["name"].as_str().unwrap_or("a check");
         let mut e = fail("start_checks_failed", format!("{name}: {}", row["detail"].as_str().unwrap_or("did not pass")));
         e["check"] = json!(name);
         e["fix"] = row["fix"].clone();
+        return Err(e);
+    }
+    // Fail closed: a Codex seat with no Codex row read at all is refused, never let through.
+    if matches!(kind, GateKind::Seated(h) if h.contains(&Engine::Codex)) && !rows.iter().any(|r| CODEX_SEAT_ROWS.contains(&r["name"].as_str().unwrap_or(""))) {
+        let mut e = fail("start_checks_failed", "codex: the Codex check did not run; check again in Settings");
+        e["check"] = json!("codex");
         return Err(e);
     }
     // Fail closed: a classic answer that is not enabled with no failing row named is still refused.
@@ -3457,10 +3467,12 @@ fn preflight_json(rows: &[preflight::Row], projects_row: Option<Value>) -> Value
 /// Tests and the bench: engine and tool rows that all pass (`App::test_check_rows`' default in unit tests).
 #[cfg(any(test, feature = "bench"))]
 pub(crate) fn passing_check_rows() -> Vec<preflight::Row> {
-    ["claude", "vajra doctor", "hooks registered", "git", "python3", "jq", "openssl", "workflow"]
+    let mut rows: Vec<preflight::Row> = ["claude", "vajra doctor", "hooks registered", "git", "python3", "jq", "openssl", "workflow"]
         .into_iter()
         .map(|n| preflight::Row { name: n.into(), ok: true, detail: "ok".into(), fix: String::new(), advisory: false, checked: true })
-        .collect()
+        .collect();
+    rows.push(preflight::Row { name: "codex".into(), ok: true, detail: "ok".into(), fix: String::new(), advisory: true, checked: true });
+    rows
 }
 
 /// Tests: make `dir` (created if needed) a project in the store under `data`, as the window's "Add project" does.

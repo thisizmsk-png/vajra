@@ -6637,7 +6637,9 @@ fn start_run_is_refused_by_each_failing_start_check() {
     let app = t.app();
     let cwd = t.0.join("repo").to_string_lossy().into_owned();
     let input = || RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
-    let names: Vec<String> = super::passing_check_rows().into_iter().map(|r| r.name).collect();
+    // Advisory rows (the Codex row, bhishma-337 L4) never stop a classic start; every required one does.
+    let names: Vec<String> = super::passing_check_rows().into_iter().filter(|r| !r.advisory).map(|r| r.name).collect();
+    assert!(!names.is_empty());
     for name in &names {
         let mut rows = super::passing_check_rows();
         let r = rows.iter_mut().find(|r| &r.name == name).unwrap();
@@ -6721,7 +6723,7 @@ fn the_seated_gate_names_real_rows_and_the_sandbox_row_stays_advisory() {
     *lock(&broken.test_check_rows) = None;
     let pf = broken.preflight().unwrap();
     let names: Vec<String> = pf["rows"].as_array().unwrap().iter().filter_map(|r| r["name"].as_str().map(String::from)).collect();
-    for n in super::SEATED_ROWS.iter().chain(super::CLAUDE_SEAT_ROWS.iter()) {
+    for n in super::SEATED_ROWS.iter().chain(super::CLAUDE_SEAT_ROWS.iter()).chain(super::CODEX_SEAT_ROWS.iter()) {
         assert!(names.iter().any(|m| m == n), "{n} is not a preflight row: {names:?}");
     }
     assert!(names.iter().any(|m| m == "sandbox"), "{names:?}");
@@ -6733,6 +6735,27 @@ fn the_seated_gate_names_real_rows_and_the_sandbox_row_stays_advisory() {
     rows.push(crate::vajra::preflight::Row { name: "sandbox".into(), ok: false, detail: "Off".into(), fix: "/sandbox".into(), advisory: true, checked: true });
     *lock(&app.test_check_rows) = Some(rows);
     assert_eq!(app.start_gate(super::GateKind::Seated(&[crate::adapter::Engine::Claude])), Ok(()));
+}
+
+/// bhishma-337 L4: a Codex seat needs the Codex row. A failing (advisory) Codex row refuses a seated run with a Codex
+/// seat, naming the row and its fix, but never a classic start or a Claude-only seated run; no Codex row at all is
+/// refused for a Codex seat (fail closed).
+#[test]
+fn a_codex_seat_needs_the_codex_row_and_nothing_else_does() {
+    use crate::adapter::Engine;
+    let t = Tmp::new();
+    let app = t.app();
+    let mut rows: Vec<_> = super::passing_check_rows().into_iter().filter(|r| r.name != "codex").collect();
+    rows.push(crate::vajra::preflight::Row { name: "codex".into(), ok: false, detail: "Codex isn't installed.".into(), fix: "Install Codex".into(), advisory: true, checked: true });
+    *lock(&app.test_check_rows) = Some(rows.clone());
+    let e = app.start_gate(super::GateKind::Seated(&[Engine::Claude, Engine::Codex])).unwrap_err();
+    assert_eq!((e["error"].as_str(), e["check"].as_str(), e["fix"].as_str()), (Some("start_checks_failed"), Some("codex"), Some("Install Codex")), "{e}");
+    assert_eq!(app.start_gate(super::GateKind::Seated(&[Engine::Claude])), Ok(()));
+    assert_eq!(app.start_gate(super::GateKind::Classic), Ok(()));
+    // No Codex row read at all: a Codex seat is refused, a Claude seat is not.
+    *lock(&app.test_check_rows) = Some(rows.into_iter().filter(|r| r.name != "codex").collect());
+    assert_eq!(app.start_gate(super::GateKind::Seated(&[Engine::Codex])).unwrap_err()["check"], "codex");
+    assert_eq!(app.start_gate(super::GateKind::Seated(&[Engine::Claude])), Ok(()));
 }
 
 /// bhishma on #337, L1: a resume launches a harness too, so it is refused by a failing Start check like a start is.

@@ -269,8 +269,11 @@ fn preflight_all_green() {
     let e = env_with(DOCTOR_OK, true);
     let rows = preflight::run(&e.allow, &e.bridge, std::slice::from_ref(&e.bin));
     let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["claude", "vajra doctor", "hooks registered", "sandbox", "git", "python3", "jq", "openssl", "workflow"]);
+    assert_eq!(names, ["claude", "codex", "vajra doctor", "hooks registered", "sandbox", "git", "python3", "jq", "openssl", "workflow"]);
     assert!(start_enabled(&rows), "{rows:?}");
+    // bhishma-337 L4: no codex in the fixture bin. Its row says so and is advisory, so a classic Start stays enabled.
+    let codex = get(&rows, "codex");
+    assert!(!codex.ok && codex.advisory && !codex.fix.is_empty(), "{codex:?}");
     assert_eq!(get(&rows, "claude").detail, "2.1.0 (Claude Code)");
     // The fixture doctor warns that the OS sandbox is off: shown as not ok, but advisory, so Start stays enabled.
     let sandbox = get(&rows, "sandbox");

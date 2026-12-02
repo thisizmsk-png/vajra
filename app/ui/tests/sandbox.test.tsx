@@ -99,6 +99,11 @@ describe("state of the sandbox", () => {
   it("reads the owner's weakening settings as 'your settings weaken this', never On (L4)", () => {
     const weak = parseSandboxPlan({ ...PLAN, plan: { ...PLAN.plan, changes: [], warnings: [{ path: "sandbox.excludedCommands", code: "weakens", value: ["docker"] }] } });
     expect(sandboxState(weak.ok ? weak.value : null)).toBe("weakened");
+    // bhishma-335 N3: a kept hook that also runs a Vajra hook is a note on the plan, not a hole: still On.
+    const note = parseSandboxPlan({ ...PLAN, plan: { ...PLAN.plan, changes: [], warnings: [{ path: "hooks.PreToolUse", code: "hook_runs_vajra", value: "my-timer bash x" }] } });
+    expect(sandboxState(note.ok ? note.value : null)).toBe("on");
+    expect(S.sandbox.warning.hook_runs_vajra).toBeTruthy();
+    expect(S.sandbox.warning.own_proxy).toBeTruthy();
     const engine = { installed: true, command: "", state: "installed" as const, one_click: true, reason: null, line: null, agents_missing: 0 };
     const claude = { row: { id: "claude", name: "Claude Code", state: "installed" as const, version: "2.1", path: null, reason_code: null, commands: [], docs_url: "https://x.y", can_sign_in: true, one_click: false }, login: "signed_in" as const, startable: true };
     const s = derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [claude], engine, sandbox: "weakened" }).steps.safety;

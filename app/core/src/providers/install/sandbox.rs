@@ -99,8 +99,10 @@ pub struct Change {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Warning {
     pub path: String,
-    /// `sockets_all_open` (every Unix socket is reachable from a sandboxed command) or `socket_app_open` (an entry
-    /// reaches this app's data folder, where its control socket is).
+    /// `sockets_all_open` (every Unix socket is reachable from a sandboxed command), `socket_app_open` (an entry
+    /// reaches this app's data folder, where its control socket is), `weakens` (a key of the owner's that loosens the
+    /// sandbox), `own_proxy` (the owner's proxy decides egress, not the domain list) or `hook_runs_vajra` (a kept hook
+    /// that also runs a Vajra hook script; a note, not a weakening).
     pub code: &'static str,
     pub value: Value,
 }
@@ -444,19 +446,43 @@ pub fn weakening(settings: &Map<String, Value>) -> Vec<Warning> {
         Value::Bool(false) | Value::Null => false,
         _ => true,
     };
-    for (p, path) in [
-        ("/excludedCommands", "sandbox.excludedCommands"),
-        ("/ignoreViolations", "sandbox.ignoreViolations"),
-        ("/enableWeakerNestedSandbox", "sandbox.enableWeakerNestedSandbox"),
-        ("/network/allowUnixSockets", "sandbox.network.allowUnixSockets"),
+    // bhishma-335 N6: the policy sets no `allowLocalBinding`, no `allowWrite` and no proxy, so any of these is the owner's.
+    // A proxy of their own decides which sites a sandboxed command reaches, in place of the domain list: named as such.
+    for (p, path, code) in [
+        ("/excludedCommands", "sandbox.excludedCommands", "weakens"),
+        ("/ignoreViolations", "sandbox.ignoreViolations", "weakens"),
+        ("/enableWeakerNestedSandbox", "sandbox.enableWeakerNestedSandbox", "weakens"),
+        ("/network/allowUnixSockets", "sandbox.network.allowUnixSockets", "weakens"),
+        ("/network/allowLocalBinding", "sandbox.network.allowLocalBinding", "weakens"),
+        ("/filesystem/allowWrite", "sandbox.filesystem.allowWrite", "weakens"),
+        ("/network/httpProxyPort", "sandbox.network.httpProxyPort", "own_proxy"),
+        ("/network/socksProxyPort", "sandbox.network.socksProxyPort", "own_proxy"),
     ] {
         if let Some(v) = sb.pointer(p).filter(|v| set(v)) {
-            out.push(Warning { path: path.into(), code: "weakens", value: v.clone() });
+            out.push(Warning { path: path.into(), code, value: v.clone() });
         }
     }
     if let Some(Value::Array(d)) = sb.pointer("/network/allowedDomains") {
         for x in d.iter().filter(|x| x.as_str().is_none_or(|s| s.is_empty() || s.contains('*'))) {
             out.push(Warning { path: "sandbox.network.allowedDomains".into(), code: "weakens", value: x.clone() });
+        }
+    }
+    out
+}
+
+/// bhishma-335 N3: a hook of the owner's that the merge keeps (it is not the exact registered form, `is_vajra_command`)
+/// but still runs one of Vajra's hook scripts. Vajra's own entry is registered beside it, so that script runs twice:
+/// the plan names it (`hook_runs_vajra`, at `hooks.<event>`, with its command) so the owner can remove the duplicate.
+/// A note, not a weakening: it never makes the sandbox read Weakened.
+pub fn kept_vajra_wrappers(settings: &Map<String, Value>) -> Vec<Warning> {
+    let Some(Value::Object(hooks)) = settings.get(HOOKS_BLOCK) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (ev, groups) in hooks {
+        let handlers = groups.as_array().into_iter().flatten().flat_map(|g| g.get("hooks").and_then(Value::as_array).into_iter().flatten());
+        for c in handlers.filter_map(|h| h.get("command").and_then(Value::as_str)) {
+            if !is_vajra_command(c) && hook_script(c).is_some() {
+                out.push(Warning { path: format!("hooks.{ev}"), code: "hook_runs_vajra", value: Value::String(c.to_string()) });
+            }
         }
     }
     out
@@ -486,6 +512,7 @@ pub fn plan(home: &Path, data: &Path, pin: &Pinned) -> Offer {
     // An entry over the app's data folder is named once, as the socket warning.
     let socket_named = warnings.iter().any(|s| s.path == "sandbox.network.allowUnixSockets");
     warnings.extend(weakening(&map).into_iter().filter(|w| !(socket_named && w.path == "sandbox.network.allowUnixSockets")));
+    warnings.extend(kept_vajra_wrappers(&map));
     let mut after = serde_json::to_vec_pretty(&Value::Object(map)).unwrap_or_default();
     after.push(b'\n');
     let settings = home.join(SETTINGS).display().to_string();

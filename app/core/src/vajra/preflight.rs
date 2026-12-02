@@ -28,6 +28,24 @@ fn row(name: &str, ok: bool, detail: impl Into<String>, fix: &str) -> Row {
     Row { name: name.into(), ok, detail: detail.into(), fix: if ok { String::new() } else { fix.into() }, advisory: false, checked: true }
 }
 
+const CODEX_FIX: &str = "Install Codex in Settings, Providers, or from https://github.com/openai/codex";
+
+/// bhishma-337 L4: the Codex CLI, found and answering `codex --version` with a version. Advisory here: a classic start
+/// and a Claude Code seat never need it. The Start gate requires it for a seated run with a Codex seat.
+fn codex_row(bridge: &Bridge, dirs: &[PathBuf]) -> Row {
+    let r = match find_on_path("codex", dirs) {
+        None => row("codex", false, "Codex isn't installed.", CODEX_FIX),
+        Some(p) => match run_process_on_path(&p, &["--version".to_string()], None, bridge.timeout, dirs) {
+            Ok(o) if o.exit() == Some(0) => match crate::providers::detect::version_of(&o.stdout) {
+                Some((v, _)) => row("codex", true, format!("codex {v}"), ""),
+                None => row("codex", false, "`codex --version` gave no version", CODEX_FIX),
+            },
+            _ => row("codex", false, "`codex --version` failed", CODEX_FIX),
+        },
+    };
+    Row { advisory: true, ..r }
+}
+
 /// "Start run" is enabled only when every required row is ok (AC-1.3.2).
 pub fn start_enabled(rows: &[Row]) -> bool {
     rows.iter().all(|r| r.ok || r.advisory)
@@ -77,6 +95,8 @@ pub fn run_with(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf], install: &
             _ => row("claude", false, "`claude --version` failed", "Reinstall Claude Code: https://claude.com/claude-code"),
         },
     });
+
+    rows.push(codex_row(bridge, dirs));
 
     let doctor = bridge.run(&Request::Doctor);
     let (doctor_ok, text) = match &doctor {
@@ -191,6 +211,28 @@ mod tests {
         assert!(!doc.ok && doc.detail == "The Vajra engine scripts are not installed yet." && !doc.detail.contains("os error"), "{doc:?}");
         let hooks = find("hooks registered");
         assert!(!hooks.ok && hooks.detail.contains("not registered"), "{hooks:?}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// bhishma-337 L4: the Codex row is advisory; it passes only for a codex that answers `--version` with a version.
+    #[test]
+    fn the_codex_row_names_the_version_or_says_what_to_do() {
+        let home = std::env::temp_dir().join(format!("vajra-preflight-codex-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        let home = home.canonicalize().unwrap();
+        let bridge = Bridge::new(home.join("scripts"));
+        let dirs = [home.join("bin"), PathBuf::from("/usr/bin"), PathBuf::from("/bin")];
+        let r = codex_row(&bridge, &[home.join("bin")]);
+        assert!(r.advisory && !r.ok && r.detail == "Codex isn't installed." && r.fix == CODEX_FIX, "{r:?}");
+        exe(&home.join("bin/codex"), "#!/bin/sh\necho 'codex-cli 0.167.1'\n");
+        let r = codex_row(&bridge, &dirs);
+        assert!(r.advisory && r.ok && r.detail == "codex 0.167.1" && r.fix.is_empty(), "{r:?}");
+        exe(&home.join("bin/codex"), "#!/bin/sh\necho 'no version here'\n");
+        assert!(!codex_row(&bridge, &dirs).ok);
+        exe(&home.join("bin/codex"), "#!/bin/sh\nexit 3\n");
+        let r = codex_row(&bridge, &dirs);
+        assert!(!r.ok && r.detail.contains("--version"), "{r:?}");
         let _ = std::fs::remove_dir_all(&home);
     }
 

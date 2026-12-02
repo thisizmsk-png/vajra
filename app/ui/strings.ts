@@ -918,6 +918,7 @@ export const S = {
     /** Plain names for the checks the core reports by its own ids. A check not listed here shows the name the core sent. */
     checkNames: {
       "claude": "Claude Code",
+      "codex": "Codex (for Codex seats)",
       "vajra doctor": "Engine self-check",
       "hooks registered": "Safety hooks",
       "sandbox": "OS sandbox",
@@ -1627,6 +1628,8 @@ export const S = {
       sockets_all_open: "Your settings let sandboxed commands open any local socket, including this app's. Vajra keeps your setting; remove it to close that gap.",
       socket_app_open: "Your settings let sandboxed commands open a socket in this app's data folder. Vajra keeps your setting; remove that entry to close the gap.",
       weakens: "This setting of yours weakens the sandbox. Vajra keeps it; remove it to close the gap.",
+      own_proxy: "Your own proxy decides which sites sandboxed commands can reach, in place of the sandbox's list. Vajra keeps it.",
+      hook_runs_vajra: "This hook of yours also runs one of Vajra's hooks, so that hook runs twice. Vajra keeps yours; you can remove it.",
     } as Record<string, string>,
     warningOther: "One of your sandbox settings stays as it is and weakens the sandbox.",
     recovered: "The last change was interrupted before Vajra could check it. It has now been finished:",
