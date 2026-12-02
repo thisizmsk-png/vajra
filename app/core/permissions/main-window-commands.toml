@@ -64,6 +64,7 @@ permissions = [
   "allow-memory-rules",
   "allow-memory-rules-stale",
   "allow-take-over",
+  "allow-run-input",
   "allow-active-runs",
   "allow-run-failures",
   "allow-stop-run",

@@ -234,11 +234,14 @@ fn handle(mut conn: UnixStream, svc: &Mutex<Service>, runs: &RunRegistry, allowe
         if !take_lead_slot(lead_conn, &mut lead_slot, lead_open) {
             return reply(&mut conn, &json!({"error": "busy", "reason": LEAD_BUSY}));
         }
-        // The Service route needs the very process that connected, still alive, proved to be the app's own client.
+        // The Service route needs the very process that connected, still alive, proved to be the app's own client: the
+        // app itself, or a recorded root's descendant sending that root's token (V162-1).
+        let parsed = serde_json::from_slice::<Value>(&req);
         let peer_live = peer.is_some_and(|p| crate::procid::same_process(p.pid, p.stamp));
-        let scope = if peer_live { runs.service_scope(peer) } else { None };
+        let token = parsed.as_ref().ok().and_then(|v| v.get("token")).and_then(Value::as_str);
+        let scope = if peer_live { runs.service_scope(peer, token) } else { None };
         let service_ok = scope.is_some();
-        let out = match serde_json::from_slice::<Value>(&req) {
+        let out = match parsed {
             Ok(v) if !within_cap(&v, req.len()) => json!({"error": "request_too_large"}),
             // A run lead's call: never into the Service lock, and one per connection.
             Ok(v) if v.get("vajra_run").is_some() => return reply(&mut conn, &runs.serve(&v, peer)),
@@ -344,9 +347,18 @@ pub fn request_for(path: &Path, run: Option<&str>, tool: &str, args: &Value) -> 
 
 /// Like `request`, with an explicit binding.
 pub fn request_bound(path: &Path, binding: &Binding, tool: &str, args: &Value) -> io::Result<Value> {
+    request_with_token(path, binding, None, tool, args)
+}
+
+/// Like `request_bound`, with the Service-root token a `--mcp` server was given (V162-1). Only the app itself is served
+/// without one.
+pub fn request_with_token(path: &Path, binding: &Binding, token: Option<&str>, tool: &str, args: &Value) -> io::Result<Value> {
     let mut s = UnixStream::connect(path)?;
     s.set_read_timeout(Some(READ_TIMEOUT))?;
     let mut req = json!({"tool": tool, "args": args});
+    if let Some(t) = token {
+        req["token"] = json!(t);
+    }
     match binding {
         Binding::None => {}
         Binding::Run(r) => req["run"] = json!(r),

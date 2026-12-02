@@ -16,6 +16,7 @@ import { Empty, Problem, problemDetail } from "../states";
 import { EvidenceApproval } from "./EvidenceApproval";
 import { Proof } from "./Proof";
 import { RunLog } from "./RunLog";
+import { StopRunButton } from "../crew/RunControls";
 import { useTaskActivity } from "./taskActivity";
 import { clock, isWorking, runStalled } from "../crew/crewLive";
 import { ago, parseWhen } from "../when";
@@ -290,6 +291,8 @@ export function Run() {
         <div className="v-run__meta">
           {goal && <span>{S.run.title}</span>}
           <code>{slug}</code>
+          {/* P-03: the live run of this campaign can be stopped here, by the human only. */}
+          {Object.entries(P.liveRunInfo ?? {}).filter(([, r]) => r.campaign === slug).map(([id]) => <StopRunButton key={id} runId={id} />)}
         </div>
       </header>
       {/* The first run from the welcome: one line on what the evidence rows mean. It lives in the link, so it is gone on the next visit. */}

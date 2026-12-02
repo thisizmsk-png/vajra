@@ -17,7 +17,8 @@ import type { Current } from "./projects/current";
 import { ProjectTabs, stateText } from "./shell/ProjectTabs";
 import { ProjectColumn } from "./shell/ProjectColumn";
 import { FindRepos } from "./shell/FindRepos";
-import { ImportWorktrees } from "./shell/ImportWorktrees";
+// Mounted only while open, so its code loads on the first open, not at startup (the idle memory gate).
+const ImportWorktrees = lazy(() => import("./shell/ImportWorktrees").then((m) => ({ default: m.ImportWorktrees })));
 
 // Only unfinished setup needs the setup view, so it is its own chunk: the idle shell never loads it.
 const Welcome = lazy(() => import("./welcome/Welcome").then((m) => ({ default: m.Welcome })));
@@ -158,8 +159,20 @@ function Frame() {
   const onLauncher = route.screen === "orch" && !!route.params.new;
   useEffect(() => {
     if (!adding || !onLauncher) return;
-    const field = main.current?.querySelector<HTMLElement>(".v-launch__repo input");
-    if (field) { field.focus(); setAdding(false); }
+    const root = main.current;
+    if (!root) return;
+    const take = () => {
+      const field = root.querySelector<HTMLElement>(".v-launch__repo input");
+      if (!field) return false;
+      field.focus();
+      setAdding(false);
+      return true;
+    };
+    if (take()) return;
+    // The launcher is a lazy chunk: on a first open its field mounts after this effect. The request waits for it.
+    const watch = new MutationObserver(() => { if (take()) watch.disconnect(); });
+    watch.observe(root, { childList: true, subtree: true });
+    return () => watch.disconnect();
   }, [adding, onLauncher]);
 
   const goProject = (id: string) => go(PORTABLE.has(route.screen) ? route.screen : "orch", route.screen === "settings" ? route.params : {}, id);
@@ -300,7 +313,7 @@ function Frame() {
             )}
             <Search />
             {/* Mounted only while open: nothing of it lives in the idle window. */}
-            {importing && <ImportWorktrees open={true} onClose={() => setImporting(false)} onImported={P.reload} onAddByPath={addProject} />}
+            {importing && <Suspense fallback={null}><ImportWorktrees open={true} onClose={() => setImporting(false)} onImported={P.reload} onAddByPath={addProject} /></Suspense>}
           </header>
           {showColumn && project && (
             <ProjectColumn project={project} campaigns={current.campaigns} crews={crews} route={route} liveCampaigns={P.liveCampaigns ?? null}

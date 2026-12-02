@@ -16,7 +16,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use tauri::{Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent, State, WindowEvent, webview::PageLoadEvent};
 
 use vajra_desktop::control::{self, mcp};
 use serde_json::Value;
@@ -821,6 +821,12 @@ fn take_over(app: State<'_, App>, stream: String, on: bool) -> Res {
     app.take_over(&stream, on)
 }
 
+/// Keys the human typed or pasted into a run's terminal; refused unless they turned Take over on for it (P-01).
+#[tauri::command(async)]
+fn run_input(app: State<'_, App>, stream: String, data: String, paste: Option<bool>) -> Res {
+    app.run_input(&stream, &data, paste.unwrap_or(false))
+}
+
 /// By run (`runId`) or, with no run, by project (`projectId`, M6): exactly one of them.
 #[tauri::command(async)]
 fn ask_lead(app: State<'_, App>, run_id: Option<String>, project_id: Option<String>, text: String) -> Res {
@@ -968,6 +974,15 @@ fn main() {
         })
         .manage(Terminals::with(Default::default(), std::sync::Arc::new(UserPathEnv::app(home.clone()))))
         .setup(move |a| {
+            // V162-6: the main window is built here, from its entry in tauri.conf.json (`create: false` there), so that
+            // it never leaves the app: a top-level navigation must stay on the app's own origin, and no new window
+            // opens at all. A web link goes to the browser only through `files_open_link`, after the person confirms.
+            let conf = a.config().app.windows.iter().find(|w| w.label == "main").cloned().ok_or("no main window in tauri.conf.json")?;
+            let dev = if tauri::is_dev() { a.config().build.dev_url.clone() } else { None };
+            tauri::WebviewWindowBuilder::from_config(a.handle(), &conf)?
+                .on_navigation(move |url| app_origin(url, dev.as_ref()))
+                .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+                .build()?;
             let handle = a.handle().clone();
             // The packed engine (D7) is a bundle resource; without a resource dir the engine install is not offered.
             if let Ok(dir) = handle.path().resource_dir() {
@@ -1040,6 +1055,13 @@ fn main() {
             });
             Ok(())
         })
+        .on_page_load(|webview, payload| {
+            // bhishma-331 L2: a fresh page has no Take over on, so the core has none either. A reload otherwise forgets
+            // which run terminal the human took over while that terminal still takes keys.
+            if webview.label() == "main" && payload.event() == PageLoadEvent::Started {
+                webview.app_handle().state::<App>().release_take_overs();
+            }
+        })
         .on_window_event(|window, event| {
             // ADR-9: closing the window keeps runs going.
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -1106,6 +1128,7 @@ fn main() {
             memory_rules,
             memory_rules_stale,
             take_over,
+            run_input,
             active_runs,
             run_failures,
             stop_run,
@@ -1212,6 +1235,19 @@ fn main() {
         }
         _ => {}
     });
+}
+
+/// May the main window navigate to `url`? Only within the app's own origin: the bundled frontend (`tauri://localhost`,
+/// or `http(s)://tauri.localhost` where the platform serves it that way) and, in `tauri dev` only, the dev server's
+/// origin. Everything else (a web page, `file:`, a custom scheme, `about:` or `data:`) is refused (V162-6).
+fn app_origin(url: &tauri::Url, dev: Option<&tauri::Url>) -> bool {
+    let host = url.host_str();
+    match url.scheme() {
+        "tauri" => host == Some("localhost") && url.port().is_none(),
+        "http" | "https" if host == Some("tauri.localhost") && url.port().is_none() => true,
+        "http" | "https" => dev.is_some_and(|d| d.origin() == url.origin()),
+        _ => false,
+    }
 }
 
 /// Show the window again (the menu bar's Open Vajra, a click on a run).
@@ -1355,6 +1391,47 @@ fn refresh_tray(handle: &tauri::AppHandle, shown: &mut Option<vajra_desktop::qui
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// V162-6: the main window stays on the app's origin. Only the bundled frontend (and, in dev only, the dev server)
+    /// may load; any web page, file, custom scheme or look-alike host is refused.
+    #[test]
+    fn the_main_window_navigates_only_within_the_app_origin() {
+        let u = |s: &str| tauri::Url::parse(s).unwrap();
+        for ok in ["tauri://localhost", "tauri://localhost/", "tauri://localhost/index.html#/settings", "http://tauri.localhost/", "https://tauri.localhost/x"] {
+            assert!(app_origin(&u(ok), None), "{ok}");
+        }
+        for no in [
+            "https://example.com/osc8-proof",
+            "http://localhost:1420/",
+            "file:///etc/passwd",
+            "about:blank",
+            "data:text/html,hi",
+            "javascript:alert(1)",
+            "vscode://file/x",
+            "tauri://evil.example/",
+            "tauri://localhost:8080/",
+            "http://tauri.localhost.evil.example/",
+            "http://tauri.localhost:1420/",
+            "https://user@tauri.localhost.example/",
+        ] {
+            assert!(!app_origin(&u(no), None), "{no}");
+        }
+        // The dev server, only when the app runs under `tauri dev`, and only its exact origin.
+        let dev = u("http://localhost:1420");
+        assert!(app_origin(&u("http://localhost:1420/#/board"), Some(&dev)));
+        for no in ["http://localhost:1421/", "https://localhost:1420/", "http://127.0.0.1:1420/", "https://example.com/"] {
+            assert!(!app_origin(&u(no), Some(&dev)), "{no}");
+        }
+    }
+
+    /// The window is built in `setup` with the guards, so the config must not create a second, unguarded one.
+    #[test]
+    fn the_config_leaves_the_main_window_to_the_core() {
+        let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let windows = conf["app"]["windows"].as_array().unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!((windows[0]["label"].as_str(), windows[0]["create"].as_bool()), (Some("main"), Some(false)));
+    }
 
     #[test]
     fn the_menu_bar_mark_decodes() {

@@ -1601,6 +1601,21 @@ fn a_launch_is_recorded_and_resume_targets_names_its_session_and_cwd() {
     app.sup.kill(&format!("run-{SID}")).unwrap();
 }
 
+/// V162-1: a classic run's harness is no Service root. Its workers run in its own process, so their shells (and any
+/// script a hostile repo talks one into running) descend from it; as a root it served them the steering surface.
+#[test]
+fn a_classic_launch_records_no_service_root_for_its_harness() {
+    let t = Tmp::new();
+    let app = t.app();
+    let cwd = t.0.join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    launch_sleep(&app, SID, "20261106-1000", "camp-a", &cwd, false);
+    let stream = format!("run-{SID}");
+    let pid = app.sup.pid(&stream).unwrap();
+    assert!(!app.run_leads.is_service_root(pid), "the classic harness was recorded as a Service root");
+    app.sup.kill(&stream).unwrap();
+}
+
 #[test]
 fn the_record_survives_a_restart_and_a_resume_updates_the_run_id_only() {
     let t = Tmp::new();

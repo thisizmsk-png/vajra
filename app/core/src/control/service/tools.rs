@@ -21,18 +21,22 @@ impl Service {
     /// A Lead asked about a finished run, or one that outlives its run, can never see or steer another run's workers.
     /// An unbound call is served only while exactly one session is live: with two it could not say which run it means.
     pub fn call_tool_for_run(&mut self, run: Option<&str>, tool: &str, args: &Value) -> Result<Value> {
-        let bound = match run {
+        let (bound, run) = match run {
             Some(r) => {
                 if !crate::ids::valid_run_id(r) {
                     return Err(ControlError::InvalidArgs("run".into()));
                 }
                 let s = self.sessions.values().find(|s| s.run_id == r).ok_or(ControlError::RunNotCurrent)?;
-                Some(vec![s.id.clone()])
+                (Some(vec![s.id.clone()]), Some(r.to_string()))
             }
             None if self.sessions.len() > 1 => return Err(ControlError::RunNotCurrent),
-            None => None,
+            // Unbound with one live session: that session's run is the one whose owner turn gates a steer.
+            None => (None, self.sessions.values().next().map(|s| s.run_id.clone())),
         };
-        self.call_scoped(bound, tool, args)
+        let prev = std::mem::replace(&mut self.bound_run, run);
+        let out = self.call_scoped(bound, tool, args);
+        self.bound_run = prev;
+        out
     }
 
     /// `call_tool` for a project's Director-General (ADR-15 2.3): `VAJRA_LEAD_PROJECT` and `VAJRA_LEAD_GEN` in its MCP

@@ -697,6 +697,15 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Turns Take over off for every session that has it on, the same way `set_take_over` does. Returns how many.
+    pub fn release_take_overs(&self) -> usize {
+        let all: Vec<(String, Arc<Session>)> = lock(&self.sessions).iter().map(|(k, s)| (k.clone(), s.clone())).collect();
+        all.into_iter()
+            .filter(|(_, s)| s.take_over.load(Ordering::SeqCst))
+            .filter(|(id, _)| self.set_take_over(id, false).is_ok())
+            .count()
+    }
+
     pub fn take_over(&self, id: &str) -> Result<bool, SessionError> {
         Ok(self.get(id)?.take_over.load(Ordering::SeqCst))
     }

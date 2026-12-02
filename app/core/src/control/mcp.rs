@@ -35,7 +35,13 @@ pub struct SocketClient {
     binding: Binding,
     /// `SEATS_ENV`: only a project-bound Director-General's client may advertise seat fields.
     seats: bool,
+    /// The Service-root token the app gave this server (`SERVICE_TOKEN_ENV` names its file), sent with every call.
+    /// Without it the app serves nothing but its own process (V162-1).
+    token: Option<String>,
 }
+
+/// The token file's path a Director-General's `mcp.json` sets (never the token itself).
+pub const SERVICE_TOKEN_ENV: &str = "VAJRA_LEAD_TOKEN_FILE";
 
 /// The environment variable an ADR-13 per-run `mcp.json` sets for the Lead's MCP server.
 pub const RUN_ENV: &str = "VAJRA_LEAD_RUN";
@@ -48,24 +54,37 @@ pub const SEATS_ENV: &str = "VAJRA_LEAD_SEATS";
 
 impl SocketClient {
     pub fn new(path: &Path) -> Self {
-        Self { path: path.to_path_buf(), binding: Binding::None, seats: false }
+        Self { path: path.to_path_buf(), binding: Binding::None, seats: false, token: None }
     }
 
     /// A client whose calls are served only while `run` is the app's current run.
     pub fn bound(path: &Path, run: &str) -> Self {
-        Self { path: path.to_path_buf(), binding: Binding::Run(run.to_string()), seats: false }
+        Self { binding: Binding::Run(run.to_string()), ..Self::new(path) }
     }
 
     /// A client whose calls see only `project`'s runs, and only while `generation` is its current conversation.
     pub fn for_project(path: &Path, project: &str, generation: u32) -> Self {
-        Self { path: path.to_path_buf(), binding: Binding::Project(project.to_string(), generation), seats: false }
+        Self { binding: Binding::Project(project.to_string(), generation), ..Self::new(path) }
+    }
+
+    /// This client, sending `token` with every call.
+    pub fn with_token(mut self, token: &str) -> Self {
+        self.token = Some(token.to_string());
+        self
     }
 
     /// The client the environment asks for. A malformed or partial binding is a refusal to start, never "unbound".
     pub fn from_env(path: &Path, get: impl Fn(&str) -> Option<std::ffi::OsString>) -> io::Result<Self> {
         let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{what} is not valid"));
         let text = |k: &str| get(k).map(|v| v.into_string().map_err(|_| bad(k))).transpose();
-        match (text(RUN_ENV)?, text(PROJECT_ENV)?, text(GEN_ENV)?) {
+        // The token file, when the app named one: ours, 0600, not a link (the run token's checks). A named file that
+        // fails them is a refusal to start; with none named the server starts, and the app refuses its calls.
+        let token = match get(SERVICE_TOKEN_ENV).map(PathBuf::from) {
+            None => None,
+            Some(f) if f.is_absolute() => Some(super::runreg::read_token(&f)?),
+            Some(_) => return Err(bad(SERVICE_TOKEN_ENV)),
+        };
+        let client = match (text(RUN_ENV)?, text(PROJECT_ENV)?, text(GEN_ENV)?) {
             (None, None, None) => Ok(Self::new(path)),
             (Some(r), None, None) if crate::ids::valid_run_id(&r) => Ok(Self::bound(path, &r)),
             (None, Some(p), Some(g)) if crate::ids::valid_project_ref(&p) => {
@@ -79,7 +98,8 @@ impl SocketClient {
                 Ok(c)
             }
             _ => Err(bad("the Lead binding")),
-        }
+        }?;
+        Ok(Self { token, ..client })
     }
 }
 
@@ -88,7 +108,7 @@ impl Forward for SocketClient {
         self.seats || crate::providers::launch::CORE_ROUTE_AVAILABLE
     }
     fn call(&mut self, tool: &str, args: &Value) -> Result<Value, Value> {
-        match socket::request_bound(&self.path, &self.binding, tool, args) {
+        match socket::request_with_token(&self.path, &self.binding, self.token.as_deref(), tool, args) {
             Ok(mut v) => match v.get_mut("ok") {
                 Some(ok) => Ok(ok.take()),
                 None => Err(v),

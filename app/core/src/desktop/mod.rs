@@ -1184,11 +1184,9 @@ impl App {
             return Err(e);
         }
         lock(&self.control).set_steerable(session_id, framed);
-        // A classic run's harness drives its campaign through its `--mcp` server, a Service client: a recorded root,
-        // bound to this run (bhishma on #300, L5), so nothing in its tree reaches another run's session.
-        if let Ok(pid) = self.sup.pid(&stream) {
-            self.run_leads.allow_service_for_run(pid, run_id);
-        }
+        // V162-1: a classic run's harness is no Service root. The app gives it no `--mcp` server, and its workers run in
+        // its own process, so their shells descend from it: as a root it served every worker tool the steering surface,
+        // and one prompt-injected worker could message, redirect or stop its siblings. Nothing in its tree is served.
         lock(&self.run_workers).insert(stream.clone(), workers);
         lock(&self.runs).insert(
             stream.clone(),
@@ -3287,6 +3285,7 @@ mod proposals;
 mod seat_env;
 pub mod seat_start;
 mod inbox;
+pub mod prompt_wait;
 mod projects;
 mod import;
 pub mod files;

@@ -8,7 +8,7 @@ import type { Campaign, EvidenceRow, InboxItem, ResumeTarget, RunOverview } from
 import { PROJECT_SCHEMA, validId } from "../projectContract";
 import type { Project as StoreProject } from "../projectContract";
 import { parseWorkerProvider } from "../workerProvider";
-import { runStalled } from "../screens/crew/crewLive";
+import { runStalled } from "../screens/crew/stall";
 import { parseWhen } from "../screens/when";
 import type { ActiveCrew, BoardCard, DayGroup, Lane, Project, ProjectId, ProjectSummary, SessionRow, SessionStatus, TabState } from "./contract";
 
@@ -211,6 +211,17 @@ const TASK: Record<string, StatusKey> = { pending: "pending", ready: "ready", cl
  * The board of one campaign (ADR-15 §4.2, D6 A, D7 read-only): Backlog, Running, Review, Done, plus a needs-you badge.
  * A card reaches Done only when every one of its criteria is verified passing; a worker saying "done" is not enough.
  */
+/**
+ * The core's inbox id of a question task of this campaign, when the inbox lists it. The core names it after the task
+ * graph's own id (`task:<campaign>.<run>.<task>` for a deliver run); a graph whose ids carry no run prefix gives the
+ * bare `task:<campaign>.<task>`, so both are tried, the full id first.
+ */
+function answerIdOf(inbox: InboxItem[], campaign: string, id: string, local: string): { answerId?: string } {
+  const ids = [...new Set([id, local].filter(Boolean))].map((x) => `task:${campaign}.${x}`);
+  const hit = ids.map((want) => inbox.find((i) => i.kind === "task" && i.status === "question" && i.campaign === campaign && i.id === want)).find(Boolean);
+  return hit ? { answerId: hit.id } : {};
+}
+
 export function boardCards(overview: RunOverview, evidence: EvidenceRow[], inbox: InboxItem[]): BoardCard[] {
   const cards: BoardCard[] = overview.graph.tasks.map((t) => {
     const rows = evidence.filter((r) => r.task === t.id || r.task === t.local);
@@ -225,6 +236,8 @@ export function boardCards(overview: RunOverview, evidence: EvidenceRow[], inbox
       key: `task:${t.id}`, kind: "task", local: t.local, title: t.title ?? t.local, owner: t.owner, provider: parseWorkerProvider(t.provider), status, lane,
       needsYou: status === "question" || status === "blocked",
       criteria: rows.length ? { pass, total: rows.length } : null,
+      // Only when the core lists the question: its id is the core's, never built here.
+      ...(status === "question" ? answerIdOf(inbox, overview.slug, t.id, t.local) : {}),
     };
   });
   for (const item of inbox) {

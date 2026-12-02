@@ -231,6 +231,31 @@
 .v-ibx__body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .v-ibx__entry { margin: 0; padding: var(--space-sm); max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 12px/16px var(--font-mono, monospace); border: 1px solid var(--c-border); border-radius: var(--radius-md); }
 .v-ibx__entry:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 1px; }
+/* P-04 reply, P-14 approve dialog. The label sits over the field; the commands repeat in the dialog as plain code. */
+.v-ibx__reply { display: grid; grid-template-columns: 1fr auto; gap: var(--space-xs, 4px) var(--space-sm); align-items: end; }
+.v-ibx__reply .v-ibx__label { grid-column: 1 / -1; }
+.v-ibx__reply textarea { min-width: 0; resize: vertical; }
+.v-ibx__label { color: var(--c-text-secondary); font: 500 12px/16px var(--font-ui); }
+.v-ibx__cmds { margin: 0 0 var(--space-sm); padding-left: var(--space-lg); display: grid; gap: 2px; }
+.v-ibx__cmds code { overflow-wrap: anywhere; font: 400 12px/16px var(--font-mono, monospace); }
+/* P-04 on the Board: a reply under a question card, outside the card's own button. */
+.v-card__reply { padding: 4px 0 0; display: grid; gap: 4px; }
+.v-card__reply form { display: grid; gap: 4px; }
+.v-card__reply textarea { width: 100%; min-width: 0; resize: vertical; }
+.v-card__replyacts { display: flex; gap: var(--space-sm); }
+.v-card__replynote { margin: 0; color: var(--c-text-secondary); font-size: 12px; }
+/* P-01 Take over: a quiet bar over the run's terminal. Taken over, it gets the warning edge so "your keys go to the run"
+ * is never missed; the terminal under it gets the same edge. No colour-only signal: the text and button change too. */
+.v-takeover { display: flex; gap: var(--space-md); align-items: center; justify-content: space-between; padding: var(--space-sm) var(--space-md); margin-bottom: var(--space-sm); border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-panel); }
+.v-takeover--on { border-color: var(--c-warning); background: var(--c-warn-tint); }
+.v-takeover__text { display: grid; gap: 2px; min-width: 0; }
+.v-takeover__term { border-radius: var(--radius-md); }
+.v-takeover__term--on { box-shadow: 0 0 0 2px var(--c-warning); }
+.v-runterm { padding: 0 var(--space-lg) var(--space-md); }
+/* P-03: Stop run and Stop worker sit at the end of a header row. */
+.v-runstop { display: inline-flex; gap: var(--space-sm); align-items: center; margin-left: auto; }
+.v-runstop__note { color: var(--c-text-secondary); font-size: 12px; }
+@media (max-width: 960px) { .v-takeover { flex-wrap: wrap; } .v-runstop { margin-left: 0; } }
 
 /* A tab stops growing at 180 px: the name is cut with an ellipsis and the full name is the tooltip. The strip scrolls to the active tab. */
 .v-ptab { max-width: 180px; min-width: 0; }

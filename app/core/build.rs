@@ -63,6 +63,7 @@ const COMMANDS: &[&str] = &[
     "memory_rules",
     "memory_rules_stale",
     "take_over",
+    "run_input",
     "active_runs",
     "run_failures",
     "stop_run",

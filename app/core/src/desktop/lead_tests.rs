@@ -543,9 +543,21 @@ fn lead_settings_are_written_private_atomic_and_constant() {
     let env = &mcp["mcpServers"]["vajra-desktop"]["env"];
     assert_eq!((env["VAJRA_LEAD_PROJECT"].as_str(), env["VAJRA_LEAD_GEN"].as_str()), (Some(pid(&t).as_str()), Some("1")));
     assert!(env.get("VAJRA_LEAD_RUN").is_none());
+    // V162-1: the server's Service token is in a private file the config names by path, never the token itself.
+    let token_file = dir.join(crate::control::runreg::SERVICE_TOKEN_FILE);
+    assert_eq!(env[crate::control::mcp::SERVICE_TOKEN_ENV].as_str(), Some(token_file.to_string_lossy().as_ref()));
+    assert_eq!(std::fs::metadata(&token_file).unwrap().permissions().mode() & 0o777, 0o600);
+    let first = std::fs::read_to_string(&token_file).unwrap();
+    assert_eq!(first.len(), 64);
+    assert!(!std::fs::read_to_string(dir.join("mcp.json")).unwrap().contains(&first), "the config never holds the token");
     // The argv names exactly those files.
     let argv = std::fs::read_to_string(t.files("argv.").pop().unwrap()).unwrap();
     assert!(argv.contains(&format!("--settings\n{}\n", dir.join("settings.json").display())), "{argv}");
+    assert!(!argv.contains(&first), "nor does the argv");
+    // Every ask gets a fresh one.
+    app.ask_lead(RUN_ID, "again").unwrap();
+    wait_until("the second ask", || idle(&app));
+    assert_ne!(std::fs::read_to_string(&token_file).unwrap(), first, "a later ask reuses no token");
 }
 
 #[test]
