@@ -456,10 +456,10 @@ export const S = {
     cancel: "Stop answering",
     thinking: "Answering",
     empty: "Say what you want built",
-    emptyHint: "The Director-General drafts the run: a title, a plan and how it will be checked. Nothing runs until you press Start run.",
+    emptyHint: "The Director-General drafts the run: a title, a plan and how it will be checked. Nothing runs until you press Start run. The Director-General runs the agent CLI you chose in its headless mode, billed the way that provider bills headless use. For Claude Code that is claude -p.",
     leadIs: "The Director-General oversees this project's runs. It sees each Run lead and every worker, and can message or redirect any worker.",
     askLeadPlaceholder: "Ask the Director-General about this run, or what to change",
-    emptyHintLead: "Ask how this run is going, or what to change. The Director-General can message or redirect any worker; the cards above open each worker's own chat.",
+    emptyHintLead: "Ask how this run is going, or what to change. The Director-General can message or redirect any worker; the cards above open each worker's own chat. The Director-General runs the agent CLI you chose in its headless mode, billed the way that provider bills headless use.",
     /** Sub-agent cards in the Director-General's chat and the Run lead's pane. */
     openChat: "Open chat",
     startedWorkers: (n: number) => `${n} ${n === 1 ? "worker" : "workers"} in this run`,
