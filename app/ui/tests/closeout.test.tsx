@@ -29,7 +29,7 @@ const rows = { workers: [
   { worker: "w-closed", state: "closed" },
   { worker: "w-unsaved", state: "unsaved_work", changed_files: 3, unpushed_commits: 2, no_upstream: false },
 ] };
-const column = () => render(<ProjectColumn project={project} campaigns={[]} crew={crew} route={{ screen: "orch", params: {}, project: "p_1" }} onOrch={() => {}} onWorker={() => {}} onSession={() => {}} />);
+const column = () => render(<ProjectColumn project={project} campaigns={[]} crews={[crew]} route={{ screen: "orch", params: {}, project: "p_1" }} onOrch={() => {}} onWorker={() => {}} onSession={() => {}} />);
 
 describe("closing finished workers: sidebar", () => {
   it("marks closed workers and workers with unsaved work, with the exact counts", async () => {
@@ -38,6 +38,28 @@ describe("closing finished workers: sidebar", () => {
     expect(await screen.findByText(S.closeout.closed)).toBeTruthy();
     const warn = screen.getByText(S.closeout.unsaved);
     expect(warn.getAttribute("title")).toBe("3 changed files, 2 unpushed commits");
+  });
+
+  // P-06 (ADR-15 D5a): with two live runs in the project, both runs' workers show, grouped under their run, each with
+  // its own run's close-out state, and a click opens that worker in its own run.
+  it("lists every live run's workers under its run, with each run's own close-out rows", async () => {
+    const other = { campaign: "c2", runId: "r2", workers: [{ id: "w-open", name: "Second backend", status: "in_progress", statusLabel: "In progress", task: "t9" }] } as never;
+    const picked: string[] = [];
+    setTransport(fakeIpc({ closeout_status: (a?: Record<string, unknown>) => (a?.runId === "r1" ? rows : { workers: [{ worker: "w-open", state: "working" }] }) }).transport);
+    render(<ProjectColumn project={project} campaigns={[]} crews={[other, crew]} route={{ screen: "orch", params: {}, project: "p_1" }} onOrch={() => {}}
+      onWorker={(w, c) => picked.push(`${c.runId}:${w.id}`)} onSession={() => {}} />);
+    const r1 = screen.getByRole("group", { name: S.column.runGroup("r1") });
+    const r2 = screen.getByRole("group", { name: S.column.runGroup("r2") });
+    expect(within(r1).getByText("Backend")).toBeTruthy();
+    expect(within(r2).getByText("Second backend")).toBeTruthy();
+    expect(screen.getByText(S.column.leadingMany(2))).toBeTruthy();
+    expect(screen.getByText(S.column.workersActive(1, 4))).toBeTruthy();
+    // r1's "closed" tag stays on r1's worker; r2's same-id worker is working and gets none.
+    await within(r1).findByText(S.closeout.closed);
+    expect(within(r2).queryByText(S.closeout.closed)).toBeNull();
+    fireEvent.click(within(r2).getByText("Second backend"));
+    fireEvent.click(within(r1).getByText("Backend"));
+    expect(picked).toEqual(["r2:w-open", "r1:w-open"]);
   });
 
   it("Close finished sends one guarded action and lists what it kept and why", async () => {

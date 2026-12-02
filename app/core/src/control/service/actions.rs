@@ -17,9 +17,17 @@ impl Service {
             .flat_map(|s| s.workers.iter().map(move |w| (s.id.as_str(), w)))
             .map(|(sid, w)| self.worker_json(sid, w))
             .collect();
+        // ADR-15 D5a: a project runs many runs at once, so the caller sees every live run in its scope (a
+        // Director-General: all of its project's), each by run id, in a stable order. Counts only; no agent text.
+        let mut runs: Vec<Value> = self
+            .in_scope()
+            .filter(|s| run_id.is_none_or(|r| s.run_id == r))
+            .map(|s| json!({"run_id": s.run_id, "workers": s.workers.len(), "live_workers": s.workers.iter().filter(|w| !w.finished()).count()}))
+            .collect();
+        runs.sort_by(|a, b| a["run_id"].as_str().cmp(&b["run_id"].as_str()));
         let a = self.new_action(Kind::List, actor, None, now)?;
         self.record(&a, State::Done, json!({}), now)?;
-        Ok(json!({"workers": workers}))
+        Ok(json!({"runs": runs, "workers": workers}))
     }
 
     pub(super) fn worker_json(&self, sid: &str, w: &WorkerInfo) -> Value {

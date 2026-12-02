@@ -171,11 +171,12 @@ impl App {
             return Err(quitting());
         }
         self.projects_usable()?;
-        // ADR-15 D5, as for a classic start (`launch_kind`): one launch at a time, and the caps checked (one run per
-        // project, `max_runs`, the worker ceiling) over classic and core runs together. Held until this run is counted.
+        // ADR-15 D5 and D5a, as for a classic start (`launch_kind`): one launch at a time, and the app-wide caps checked
+        // (`max_runs`, the worker ceiling) over classic and core runs together. Held until this run is counted. Other runs
+        // in the same project never hold it: each run's worktrees, branches and log are keyed by its own run id.
         let _one = lock(&self.launching);
         let _quiet = self.engine_quiet()?;
-        self.within_caps(project, input.max_in_flight)?;
+        self.within_caps(input.max_in_flight)?;
         let repo = super::repo_dir(cwd)?;
         let base = self.resolve_base(&repo, &input.base)?;
         let doc = self.read_run_seats(run).ok().flatten().ok_or_else(|| fail("io", "the run's seats were not recorded"))?;

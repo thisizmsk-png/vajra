@@ -1,19 +1,27 @@
-//! Turn on Claude Code's OS sandbox with Vajra's recommended policy (AC-3.4.10, Q10, VD-27).
+//! Turn on Claude Code's OS sandbox and register Vajra's guard hooks with one approved change (AC-3.4.10, Q10, VD-27).
 //!
-//! The policy is the engine's own: the `settings` block of `config/sandbox.json` in the installed engine copy, the same
-//! file `scripts/enable-sandbox.sh` prints. Nothing here carries a policy of its own. `plan` is read-only: it merges that
-//! block into Claude Code's user settings file in memory and lists every change. `apply` runs only after the caller has
-//! spent a consent token on the plan's hash; it backs the file up, writes the merge atomically, reads it back, runs the
-//! doctor and rolls back to the exact old bytes when any step fails.
+//! Two blocks, one plan, one hash, one consent: the `sandbox` block of the engine's `config/sandbox.json` and the
+//! `hooks` block of its `hooks/hooks.json`, the same files `enable-sandbox.sh` prints and `install.sh` merges. Both are
+//! pinned (bhishma L1): the bytes are the ones compiled into this binary, which the build packs into the verified engine
+//! bundle from the same tree, and the installed engine copy must hold exactly those bytes or nothing is offered. The
+//! policy may carry only the `sandbox` key and nothing that loosens it.
 //!
-//! Merge, never replace: an object is merged key by key, a list keeps every entry the user has and gains the policy's
-//! missing ones, and a plain value the policy names is set to the policy's. A key the policy doesn't name is never
-//! touched. Where the user's value has another shape than the policy's (a list where the policy has an object), the
-//! plan refuses rather than overwrite it.
+//! `plan` is read-only: it merges both blocks into Claude Code's user settings file in memory and lists every change.
+//! `apply` runs only after the caller has spent a consent token on the plan's hash; it backs the file up, writes a
+//! journal, writes the merge atomically, reads it back, runs the doctor and rolls back to the exact old bytes unless the
+//! doctor confirms every block the plan changed. `recover` finishes an apply a crash cut short.
+//!
+//! Sandbox block, merge never replace: an object is merged key by key, a list keeps every entry the user has and gains
+//! the policy's missing ones, and a plain value the policy names is set to the policy's. A key the policy doesn't name
+//! is never touched. Where the user's value has another shape than the policy's, the plan refuses.
+//!
+//! Hooks block, as `install.sh` does it: a Vajra hook is one whose command points into the engine's hooks folder. Per
+//! event, when the user's Vajra hooks are already exactly the engine's, nothing changes; otherwise the stale Vajra hooks
+//! are removed and the engine's groups appended. Every other hook the user has is kept where it is.
 
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -25,21 +33,61 @@ pub const ID: &str = "sandbox";
 pub const SCHEMA: &str = "vajra.sandbox_plan/1";
 /// The engine's recommended policy, relative to HOME: the file `enable-sandbox.sh` prints.
 pub const POLICY: &str = ".claude/skills/vajra/config/sandbox.json";
+/// The engine's hooks, relative to HOME: the file `install.sh` merges.
+pub const HOOKS: &str = ".claude/skills/vajra/hooks/hooks.json";
 /// Claude Code's user settings, relative to HOME: the file `vajra-doctor.sh` reads.
 pub const SETTINGS: &str = ".claude/settings.json";
+/// What marks a hook as Vajra's: its command points into the engine's hooks folder (`install.sh`, the doctor).
+pub const MARK: &str = "/.claude/skills/vajra/hooks/";
 /// The policy schema this build understands.
 const POLICY_VERSION: u64 = 1;
-const POLICY_CAP: u64 = 64 * 1024;
+const ENGINE_CAP: u64 = 64 * 1024;
 const SETTINGS_CAP: u64 = 1024 * 1024;
-/// Backups of the settings file, inside the app data dir (0700, the user's own).
+/// Backups of the settings file and the apply journal, inside the app data dir (0700, the user's own).
 pub const BACKUPS: &str = "sandbox-backups";
+/// The journal of an apply in flight: written before the settings file, removed once the apply has ended.
+pub const JOURNAL: &str = "pending.json";
 /// The doctor line that says the rule is active (vajra-doctor.sh; the Director-General needs the same line).
 pub const DOCTOR_ACTIVE: &str = "denyWrite active";
+pub const SANDBOX: &str = "sandbox";
+pub const HOOKS_BLOCK: &str = "hooks";
 
-/// One change the merge makes. `path` is the dotted key path; `op` is `add` (a key that wasn't there), `set` (a plain
-/// value changed) or `append` (one entry added to a list).
+/// The engine files this build approves, byte for byte: the policy, the hooks file, and every hook script the hooks
+/// file names (relative to the engine folder, `hooks/<name>.sh`), so a registered command runs only this build's code.
+pub struct Pinned<'a> {
+    pub policy: &'a [u8],
+    pub hooks: &'a [u8],
+    pub scripts: &'a [(&'a str, &'a [u8])],
+}
+
+impl Pinned<'static> {
+    /// The bytes compiled into this binary: the same tree `build.rs` packs into the bundled engine.
+    pub const BUILT: Pinned<'static> = Pinned {
+        policy: include_bytes!("../../../../../config/sandbox.json"),
+        hooks: include_bytes!("../../../../../hooks/hooks.json"),
+        scripts: &[
+            ("hooks/desktop-control.sh", include_bytes!("../../../../../hooks/desktop-control.sh")),
+            ("hooks/post-tool-use.sh", include_bytes!("../../../../../hooks/post-tool-use.sh")),
+            ("hooks/pre-compact.sh", include_bytes!("../../../../../hooks/pre-compact.sh")),
+            ("hooks/pre-tool-use.sh", include_bytes!("../../../../../hooks/pre-tool-use.sh")),
+            ("hooks/session-start.sh", include_bytes!("../../../../../hooks/session-start.sh")),
+            ("hooks/user-prompt-submit.sh", include_bytes!("../../../../../hooks/user-prompt-submit.sh")),
+        ],
+    };
+}
+
+/// The engine folder, relative to HOME.
+const ENGINE: &str = ".claude/skills/vajra/";
+const SCRIPT_CAP: u64 = 1024 * 1024;
+/// Claude Code's switch that turns every hook off, the guard included.
+pub const HOOKS_OFF: &str = "disableAllHooks";
+
+/// One change the merge makes. `block` is `sandbox` or `hooks`; `path` is the dotted key path; `op` is `add` (a key
+/// that wasn't there), `set` (a plain value changed), `append` (one entry added to a list) or `remove` (a stale Vajra
+/// hook taken out of a list).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Change {
+    pub block: &'static str,
     pub path: String,
     pub op: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,14 +95,28 @@ pub struct Change {
     pub after: Value,
 }
 
-/// What the user approves: the file, whether it exists, every change and the hash the consent binds.
+/// A setting of the user's own that the merge keeps and that leaves a hole the user should know about.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Warning {
+    pub path: String,
+    /// `sockets_all_open` (every Unix socket is reachable from a sandboxed command) or `socket_app_open` (an entry
+    /// reaches this app's data folder, where its control socket is).
+    pub code: &'static str,
+    pub value: Value,
+}
+
+/// What the user approves: the file, whether it exists, every change, the blocks it changes and the hash the consent
+/// binds.
 #[derive(Debug, Clone, Serialize)]
 pub struct Plan {
     pub schema: &'static str,
     pub settings: String,
     pub policy: String,
+    pub hooks: String,
     pub exists: bool,
     pub changes: Vec<Change>,
+    pub blocks: Vec<&'static str>,
+    pub warnings: Vec<Warning>,
     pub hash: String,
 }
 
@@ -71,30 +133,117 @@ pub enum Offer {
     Manual(&'static str),
 }
 
-/// The engine's recommended `settings` block. The file must be a regular file at its own path inside the installed
-/// engine copy (no link anywhere on the way out of `~/.claude`), small, and of the schema this build knows.
-pub fn policy(home: &Path) -> Result<Map<String, Value>, &'static str> {
-    let path = home.join(POLICY);
+/// Check one installed engine file: a regular file at its own path under the canonical `~/.claude` (no link on the way
+/// out), small, and holding exactly `want`.
+fn engine_file(home: &Path, rel: &str, want: &[u8], changed: &'static str, unreadable: &'static str) -> Result<(), &'static str> {
+    engine_file_capped(home, rel, want, changed, unreadable, ENGINE_CAP)
+}
+
+fn engine_file_capped(home: &Path, rel: &str, want: &[u8], changed: &'static str, unreadable: &'static str, cap: u64) -> Result<(), &'static str> {
+    let path = home.join(rel);
     let Ok(meta) = std::fs::symlink_metadata(&path) else { return Err("engine_missing") };
     if !meta.file_type().is_file() {
-        return Err("policy_unreadable");
+        return Err(unreadable);
     }
-    // NFR-SEC-6: the canonical path must be the same file under the canonical `~/.claude`, so a linked skills or
-    // config folder can't point the read somewhere else.
-    let base = std::fs::canonicalize(home.join(".claude")).map_err(|_| "policy_unreadable")?;
-    let real = std::fs::canonicalize(&path).map_err(|_| "policy_unreadable")?;
-    if real != base.join(POLICY.trim_start_matches(".claude/")) {
-        return Err("policy_unreadable");
+    // NFR-SEC-6: the canonical path must be the same file under the canonical `~/.claude`, so a linked skills, config
+    // or hooks folder can't point the read somewhere else.
+    let base = std::fs::canonicalize(home.join(".claude")).map_err(|_| unreadable)?;
+    let real = std::fs::canonicalize(&path).map_err(|_| unreadable)?;
+    if real != base.join(rel.trim_start_matches(".claude/")) {
+        return Err(unreadable);
     }
-    let bytes = fsx::read_nofollow_capped(&path, POLICY_CAP).map_err(|_| "policy_unreadable")?;
-    let v: Value = serde_json::from_slice(&bytes).map_err(|_| "policy_unreadable")?;
+    let bytes = fsx::read_nofollow_capped(&path, cap).map_err(|_| unreadable)?;
+    if bytes != want {
+        return Err(changed);
+    }
+    Ok(())
+}
+
+/// The first value in a sandbox block that loosens it, by its key; `None` when it only tightens. Strict mode must be
+/// explicit, and nothing may exclude commands, open Unix sockets, weaken nested sandboxes, ignore violations or allow a
+/// wildcard domain.
+pub fn loosens(sb: &Value) -> Option<&'static str> {
+    let at = |p: &str| sb.pointer(p);
+    let non_empty = |v: &Value| match v {
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+        Value::Bool(false) | Value::Null => false,
+        _ => true,
+    };
+    if at("/enabled") != Some(&Value::Bool(true)) {
+        return Some("enabled");
+    }
+    if at("/allowUnsandboxedCommands") != Some(&Value::Bool(false)) {
+        return Some("allowUnsandboxedCommands");
+    }
+    for (p, key) in [
+        ("/excludedCommands", "excludedCommands"),
+        ("/ignoreViolations", "ignoreViolations"),
+        ("/enableWeakerNestedSandbox", "enableWeakerNestedSandbox"),
+        ("/network/allowUnixSockets", "allowUnixSockets"),
+        ("/network/allowAllUnixSockets", "allowAllUnixSockets"),
+    ] {
+        if at(p).is_some_and(non_empty) {
+            return Some(key);
+        }
+    }
+    if let Some(d) = at("/network/allowedDomains") {
+        let ok = d.as_array().is_some_and(|a| a.iter().all(|x| x.as_str().is_some_and(|s| !s.is_empty() && !s.contains('*'))));
+        if !ok {
+            return Some("allowedDomains");
+        }
+    }
+    None
+}
+
+/// The engine's recommended `settings` block: pinned, schema 1, the `sandbox` key only, and nothing that loosens it.
+pub fn policy(home: &Path, pin: &Pinned) -> Result<Map<String, Value>, &'static str> {
+    engine_file(home, POLICY, pin.policy, "policy_changed", "policy_unreadable")?;
+    let v: Value = serde_json::from_slice(pin.policy).map_err(|_| "policy_unreadable")?;
     if v.get("schemaVersion").and_then(Value::as_u64) != Some(POLICY_VERSION) {
         return Err("policy_unsupported");
     }
-    match v.get("settings") {
-        Some(Value::Object(m)) if m.get("sandbox").is_some_and(Value::is_object) => Ok(m.clone()),
-        _ => Err("policy_unreadable"),
+    let Some(Value::Object(m)) = v.get("settings") else { return Err("policy_unreadable") };
+    if m.len() != 1 || !m.get(SANDBOX).is_some_and(Value::is_object) || loosens(&m[SANDBOX]).is_some() {
+        return Err("policy_refused");
     }
+    Ok(m.clone())
+}
+
+fn is_vajra(handler: &Value) -> bool {
+    handler.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(MARK))
+}
+
+/// The script a Vajra hook command runs, relative to the engine folder (`hooks/<name>.sh`), as `install.sh` and the
+/// doctor read it.
+pub fn hook_script(command: &str) -> Option<String> {
+    let at = command.find(MARK)? + MARK.len();
+    let rest = &command[at..];
+    let end = rest.find(".sh")? + 3;
+    let name = &rest[..end];
+    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.') && !name.contains("..")).then(|| format!("hooks/{name}"))
+}
+
+/// The engine's `hooks` block: pinned, each event a non-empty list of groups, each group a non-empty list of handlers,
+/// every handler Vajra's own, and every script they run pinned too, the installed copy byte for byte (bhishma-327 L1).
+pub fn hooks(home: &Path, pin: &Pinned) -> Result<Map<String, Value>, &'static str> {
+    engine_file(home, HOOKS, pin.hooks, "hooks_changed", "hooks_unreadable")?;
+    let v: Value = serde_json::from_slice(pin.hooks).map_err(|_| "hooks_unreadable")?;
+    let Some(Value::Object(h)) = v.get("hooks") else { return Err("hooks_unreadable") };
+    let group_ok = |g: &Value| matches!(g.get("hooks"), Some(Value::Array(hs)) if !hs.is_empty() && hs.iter().all(is_vajra));
+    if h.is_empty() || !h.values().all(|gs| matches!(gs, Value::Array(gs) if !gs.is_empty() && gs.iter().all(group_ok))) {
+        return Err("hooks_unreadable");
+    }
+    let mut named = std::collections::BTreeSet::new();
+    for handler in h.values().flat_map(|gs| gs.as_array().into_iter().flatten()).flat_map(|g| g["hooks"].as_array().into_iter().flatten()) {
+        let script = handler.get("command").and_then(Value::as_str).and_then(hook_script).ok_or("hooks_unreadable")?;
+        named.insert(script);
+    }
+    for script in &named {
+        let Some((_, want)) = pin.scripts.iter().find(|(n, _)| n == script) else { return Err("hooks_unreadable") };
+        engine_file_capped(home, &format!("{ENGINE}{script}"), want, "hook_script_changed", "hooks_unreadable", SCRIPT_CAP)?;
+    }
+    Ok(h.clone())
 }
 
 /// The settings file's bytes and its parsed object.
@@ -118,28 +267,28 @@ pub fn current(home: &Path) -> Result<Option<Current>, &'static str> {
     }
 }
 
-/// Merge `policy` into `cur`, recording each change. See the module note for the rules.
+/// Merge the sandbox `policy` into `cur`, recording each change. See the module note for the rules.
 pub fn merge(cur: &mut Map<String, Value>, policy: &Map<String, Value>, at: &str, changes: &mut Vec<Change>) -> Result<(), &'static str> {
     for (k, want) in policy {
         let path = if at.is_empty() { k.clone() } else { format!("{at}.{k}") };
         let plain = |v: &Value| !v.is_object() && !v.is_array();
         match (cur.get_mut(k), want) {
             (None, _) => {
-                changes.push(Change { path, op: "add", before: None, after: want.clone() });
+                changes.push(Change { block: SANDBOX, path, op: "add", before: None, after: want.clone() });
                 cur.insert(k.clone(), want.clone());
             }
             (Some(Value::Object(c)), Value::Object(w)) => merge(c, w, &path, changes)?,
             (Some(Value::Array(c)), Value::Array(w)) => {
                 for x in w {
                     if !c.contains(x) {
-                        changes.push(Change { path: path.clone(), op: "append", before: None, after: x.clone() });
+                        changes.push(Change { block: SANDBOX, path: path.clone(), op: "append", before: None, after: x.clone() });
                         c.push(x.clone());
                     }
                 }
             }
             (Some(c), w) if plain(c) && plain(w) => {
                 if c != w {
-                    changes.push(Change { path, op: "set", before: Some(c.clone()), after: w.clone() });
+                    changes.push(Change { block: SANDBOX, path, op: "set", before: Some(c.clone()), after: w.clone() });
                     *c = w.clone();
                 }
             }
@@ -149,15 +298,125 @@ pub fn merge(cur: &mut Map<String, Value>, policy: &Map<String, Value>, at: &str
     Ok(())
 }
 
+/// The Vajra hooks of one event, in order, each with its group's matcher.
+fn vajra_pairs(groups: &[Value]) -> Vec<(Value, Value)> {
+    let mut out = Vec::new();
+    for g in groups {
+        if let Some(Value::Array(hs)) = g.get("hooks") {
+            out.extend(hs.iter().filter(|h| is_vajra(h)).map(|h| (g.get("matcher").cloned().unwrap_or(Value::Null), h.clone())));
+        }
+    }
+    out
+}
+
+/// Take every Vajra hook out of one event's groups, recording each, and drop a group only when that left it empty.
+fn strip(groups: &mut Vec<Value>, path: &str, changes: &mut Vec<Change>) {
+    let mut emptied = vec![false; groups.len()];
+    for (i, g) in groups.iter_mut().enumerate() {
+        if let Some(Value::Array(hs)) = g.get_mut("hooks") {
+            let had = hs.len();
+            hs.retain(|h| {
+                let vajra = is_vajra(h);
+                if vajra {
+                    changes.push(Change { block: HOOKS_BLOCK, path: path.to_string(), op: "remove", before: Some(h.clone()), after: Value::Null });
+                }
+                !vajra
+            });
+            emptied[i] = had > 0 && hs.is_empty();
+        }
+    }
+    let mut i = 0;
+    groups.retain(|_| {
+        i += 1;
+        !emptied[i - 1]
+    });
+}
+
+/// Merge the engine's `want` hooks into `cur`: per event, nothing when the user's Vajra hooks already match, otherwise
+/// the stale ones out and the engine's groups appended. Vajra hooks under an event the engine no longer uses go too.
+/// The user's own hooks are never touched; a `hooks` value of another shape refuses the plan.
+pub fn merge_hooks(cur: &mut Map<String, Value>, want: &Map<String, Value>, changes: &mut Vec<Change>) -> Result<(), &'static str> {
+    // bhishma-327 L3: `disableAllHooks` turns the guard off with every other hook; the guard can't read On with it set.
+    // It is turned off as a change of its own in the diff, the user's hooks still kept.
+    match cur.get(HOOKS_OFF) {
+        None | Some(Value::Bool(false)) => {}
+        Some(v) if v.is_object() || v.is_array() => return Err("settings_conflict"),
+        Some(v) => {
+            changes.push(Change { block: HOOKS_BLOCK, path: HOOKS_OFF.into(), op: "set", before: Some(v.clone()), after: Value::Bool(false) });
+            cur.insert(HOOKS_OFF.into(), Value::Bool(false));
+        }
+    }
+    let hooks = cur.entry(HOOKS_BLOCK).or_insert_with(|| Value::Object(Map::new()));
+    let Value::Object(hooks) = hooks else { return Err("settings_conflict") };
+    // Shape first, so a refusal leaves no half-recorded change.
+    for groups in hooks.values() {
+        let Value::Array(gs) = groups else { return Err("settings_conflict") };
+        if !gs.iter().all(|g| g.is_object() && matches!(g.get("hooks"), None | Some(Value::Array(_)))) {
+            return Err("settings_conflict");
+        }
+    }
+    let events: Vec<String> = hooks.keys().filter(|k| !want.contains_key(*k)).cloned().collect();
+    for ev in events {
+        if let Some(Value::Array(gs)) = hooks.get_mut(&ev) {
+            strip(gs, &format!("hooks.{ev}"), changes);
+        }
+    }
+    for (ev, groups) in want {
+        let path = format!("hooks.{ev}");
+        let Value::Array(wanted) = groups else { return Err("hooks_unreadable") };
+        match hooks.get_mut(ev) {
+            None => {
+                changes.push(Change { block: HOOKS_BLOCK, path, op: "add", before: None, after: groups.clone() });
+                hooks.insert(ev.clone(), groups.clone());
+            }
+            Some(Value::Array(have)) => {
+                if vajra_pairs(have) == vajra_pairs(wanted) {
+                    continue;
+                }
+                strip(have, &path, changes);
+                for g in wanted {
+                    changes.push(Change { block: HOOKS_BLOCK, path: path.clone(), op: "append", before: None, after: g.clone() });
+                    have.push(g.clone());
+                }
+            }
+            Some(_) => return Err("settings_conflict"),
+        }
+    }
+    Ok(())
+}
+
+/// The user's own socket settings the merge keeps that open the app's socket to a sandboxed command (V162-1 item 3).
+pub fn socket_warnings(settings: &Map<String, Value>, home: &Path, data: &Path) -> Vec<Warning> {
+    let mut out = Vec::new();
+    let Some(net) = settings.get(SANDBOX).and_then(|s| s.get("network")) else { return out };
+    if net.get("allowAllUnixSockets").is_some_and(|v| v != &Value::Bool(false) && !v.is_null()) {
+        out.push(Warning { path: "sandbox.network.allowAllUnixSockets".into(), code: "sockets_all_open", value: net["allowAllUnixSockets"].clone() });
+    }
+    if let Some(Value::Array(entries)) = net.get("allowUnixSockets") {
+        for e in entries {
+            let Some(s) = e.as_str() else { continue };
+            let p = match s.strip_prefix("~/") {
+                Some(rest) => home.join(rest),
+                None if s == "~" => home.to_path_buf(),
+                None => PathBuf::from(s),
+            };
+            if data.starts_with(&p) || p.starts_with(data) {
+                out.push(Warning { path: "sandbox.network.allowUnixSockets".into(), code: "socket_app_open", value: e.clone() });
+            }
+        }
+    }
+    out
+}
+
 fn sha(b: &[u8]) -> String {
     hex(&Sha256::digest(b))
 }
 
 /// Plan the change. Read-only.
-pub fn plan(home: &Path) -> Offer {
-    let policy = match policy(home) {
-        Ok(p) => p,
-        Err(c) => return Offer::Manual(c),
+pub fn plan(home: &Path, data: &Path, pin: &Pinned) -> Offer {
+    let (policy, hooks) = match (policy(home, pin), hooks(home, pin)) {
+        (Ok(p), Ok(h)) => (p, h),
+        (Err(c), _) | (_, Err(c)) => return Offer::Manual(c),
     };
     let (before, mut map) = match current(home) {
         Ok(Some((b, m))) => (Some(b), m),
@@ -165,9 +424,11 @@ pub fn plan(home: &Path) -> Offer {
         Err(c) => return Offer::Manual(c),
     };
     let mut changes = Vec::new();
-    if let Err(c) = merge(&mut map, &policy, "", &mut changes) {
+    if let Err(c) = merge(&mut map, &policy, "", &mut changes).and_then(|()| merge_hooks(&mut map, &hooks, &mut changes)) {
         return Offer::Manual(c);
     }
+    let blocks = [SANDBOX, HOOKS_BLOCK].into_iter().filter(|b| changes.iter().any(|c| c.block == *b)).collect();
+    let warnings = socket_warnings(&map, home, data);
     let mut after = serde_json::to_vec_pretty(&Value::Object(map)).unwrap_or_default();
     after.push(b'\n');
     let settings = home.join(SETTINGS).display().to_string();
@@ -181,31 +442,72 @@ pub fn plan(home: &Path) -> Offer {
     }
     let bound = Bound { id: ID, settings: &settings, before: before.as_deref().map(sha), after: sha(&after), changes: &changes };
     let hash = sha(&serde_json::to_vec(&bound).unwrap_or_default());
-    let plan = Plan { schema: SCHEMA, settings, policy: home.join(POLICY).display().to_string(), exists: before.is_some(), changes, hash };
+    let plan = Plan {
+        schema: SCHEMA,
+        settings,
+        policy: home.join(POLICY).display().to_string(),
+        hooks: home.join(HOOKS).display().to_string(),
+        exists: before.is_some(),
+        changes,
+        blocks,
+        warnings,
+        hash,
+    };
     Offer::Plan(Box::new(Prepared { plan, before, after }))
 }
 
-/// What the doctor said: whether it reports the rule as active, its exit code and its sandbox lines (for the sheet).
+/// What the doctor said: whether it reports the sandbox rule active and the guard hooks registered, its exit code and
+/// its sandbox and hook lines (for the sheet).
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Doctor {
     pub active: bool,
+    pub hooks: bool,
     pub exit: Option<i32>,
     pub lines: Vec<String>,
 }
 
 impl Doctor {
-    /// Read the doctor's output. Only its sandbox lines are kept, at most 8 and 300 characters each; the verdict is the
-    /// PASS line naming the rule as active.
+    /// Read the doctor's output. Only its sandbox and hook registration lines are kept, at most 12 and 300 characters
+    /// each; the verdicts are its PASS lines.
     pub fn read(stdout: &str, exit: Option<i32>) -> Doctor {
-        let active = rule_active(stdout);
         let lines = stdout
             .lines()
-            .filter(|l| l.contains("sandbox") || l.contains("denyWrite"))
-            .take(8)
+            .filter(|l| l.contains("sandbox") || l.contains("denyWrite") || l.contains("hook registered") || l.contains("guard fails closed"))
+            .take(12)
             .map(|l| l.chars().filter(|c| !c.is_control()).take(300).collect())
             .collect();
-        Doctor { active, exit, lines }
+        Doctor { active: rule_active(stdout), hooks: hooks_registered(stdout), exit, lines }
     }
+
+    /// Whether this verdict confirms every block in `blocks`.
+    pub fn confirms(&self, blocks: &[impl AsRef<str>]) -> bool {
+        blocks.iter().all(|b| match b.as_ref() {
+            SANDBOX => self.active,
+            HOOKS_BLOCK => self.hooks,
+            _ => false,
+        })
+    }
+}
+
+/// Whether the settings file now turns every hook off (`disableAllHooks` set to anything but false). The doctor doesn't
+/// read it, so the core does: unreadable reads as off too, since nothing confirms the hooks run.
+pub fn hooks_disabled(home: &Path) -> bool {
+    match current(home) {
+        Ok(Some((_, m))) => m.get(HOOKS_OFF).is_some_and(|v| v != &Value::Bool(false) && !v.is_null()),
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
+
+/// The doctor's verdict, then the settings file's own: with every hook turned off, the hooks verdict is false and a
+/// FAIL line says why.
+fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor) -> Doctor {
+    let mut d = doctor();
+    if hooks_disabled(home) {
+        d.hooks = false;
+        d.lines.push(format!("FAIL  {HOOKS_OFF} is on in the settings file: every hook, the guard included, is off"));
+    }
+    d
 }
 
 /// Whether the doctor's output has the PASS line that says the denyWrite on the app dir is active.
@@ -213,11 +515,24 @@ pub fn rule_active(stdout: &str) -> bool {
     stdout.lines().any(|l| l.starts_with("PASS") && l.contains(DOCTOR_ACTIVE))
 }
 
+/// Whether the doctor reports Vajra's hooks registered: at least one `hook registered` line, every one of them a PASS,
+/// and the PASS line that the PreToolUse guard fails closed.
+pub fn hooks_registered(stdout: &str) -> bool {
+    let mut any = false;
+    for l in stdout.lines().filter(|l| l.contains("hook registered")) {
+        if !l.starts_with("PASS") {
+            return false;
+        }
+        any = true;
+    }
+    any && stdout.lines().any(|l| l.starts_with("PASS") && l.contains("guard fails closed"))
+}
+
 /// How an apply ended.
 #[derive(Debug, Clone, Serialize)]
 pub struct Applied {
     /// `applied`, `rolled_back` (the old file is back, byte for byte), `broken` (it could not be confirmed back) or
-    /// `not_active` (nothing to change, yet the doctor doesn't report the rule active).
+    /// `not_active` (nothing to change, yet the doctor doesn't confirm both blocks).
     pub outcome: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
@@ -233,26 +548,81 @@ fn backup(data: &Path, bytes: &[u8], now_ms: u64) -> std::io::Result<PathBuf> {
     fsx::write_atomic(&dir, &format!("settings-{now_ms}.json"), bytes)
 }
 
-/// Put the old state back: the old bytes, or no file when there was none. True when confirmed.
-fn restore(home: &Path, before: Option<&[u8]>) -> bool {
+/// An apply in flight: what it wrote, what was there, the backup's file name and the blocks the doctor must confirm.
+#[derive(Debug, Serialize, Deserialize)]
+struct Journal {
+    after: String,
+    before: Option<String>,
+    backup: Option<String>,
+    blocks: Vec<String>,
+}
+
+fn write_journal(data: &Path, j: &Journal) -> std::io::Result<()> {
+    let dir = data.join(BACKUPS);
+    fsx::private_dir(&dir)?;
+    fsx::write_atomic(&dir, JOURNAL, &serde_json::to_vec(j).map_err(std::io::Error::other)?).map(|_| ())
+}
+
+fn clear_journal(data: &Path) {
+    let _ = std::fs::remove_file(data.join(BACKUPS).join(JOURNAL));
+}
+
+/// Put the old state back: the old bytes, or no file when there was none. With no earlier file, only a file holding
+/// exactly what this apply wrote is removed (bhishma L3): one the owner's own tools wrote since is left alone, as is
+/// a link. True when the old state is confirmed or what is there isn't this apply's.
+fn restore(home: &Path, before: Option<&[u8]>, written: &[u8]) -> Restored {
     let dir = home.join(".claude");
     let path = home.join(SETTINGS);
-    match before {
+    // Read right before putting anything back: only a regular file still holding exactly what this apply wrote is
+    // replaced or removed. The old state already there is done; anything else (the owner's or a sync tool's edit made
+    // while the doctor ran, a deletion, a link) is theirs and kept (codex-327).
+    let now = match std::fs::symlink_metadata(&path) {
+        Err(_) => None,
+        Ok(m) if m.file_type().is_file() => fsx::read_nofollow_capped(&path, SETTINGS_CAP).ok(),
+        Ok(_) => return Restored::Kept,
+    };
+    if now.as_deref() == before {
+        return Restored::Back;
+    }
+    if now.as_deref() != Some(written) {
+        return Restored::Kept;
+    }
+    let ok = match before {
         Some(b) => fsx::write_atomic(&dir, "settings.json", b).is_ok() && std::fs::read(&path).is_ok_and(|now| now == b),
-        None => {
-            let _ = std::fs::remove_file(&path);
-            std::fs::symlink_metadata(&path).is_err()
-        }
+        None => std::fs::remove_file(&path).is_ok() && std::fs::symlink_metadata(&path).is_err(),
+    };
+    if ok { Restored::Back } else { Restored::Failed }
+}
+
+/// How a rollback ended.
+#[derive(Debug, PartialEq)]
+enum Restored {
+    /// The old state is there.
+    Back,
+    /// The file changed since this apply wrote it, so it was left as it is.
+    Kept,
+    /// Putting the old state back failed.
+    Failed,
+}
+
+/// The outcome and reason a rollback gives: a file kept because someone changed it is not undone (`broken`, with the
+/// backup to restore from by hand), never reported as rolled back.
+fn rolled(r: Restored, reason: &'static str) -> (&'static str, &'static str) {
+    match r {
+        Restored::Back => ("rolled_back", reason),
+        Restored::Kept => ("broken", "settings_changed"),
+        Restored::Failed => ("broken", reason),
     }
 }
 
 /// Apply `prep`, already re-planned by the caller with the consented hash. `doctor` re-runs vajra-doctor.sh after the
-/// write; anything but the rule reported active rolls the file back.
+/// write; anything but a verdict confirming every block the plan changed rolls the file back.
 pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor) -> Applied {
     let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
     if prep.plan.changes.is_empty() {
-        let d = doctor();
-        return done(if d.active { "applied" } else { "not_active" }, Some("nothing_to_change"), &None, Some(d));
+        let d = verdict(home, doctor);
+        let ok = d.confirms(&[SANDBOX, HOOKS_BLOCK]);
+        return done(if ok { "applied" } else { "not_active" }, Some("nothing_to_change"), &None, Some(d));
     }
     // A backup first; no write without one.
     let saved = match &prep.before {
@@ -267,18 +637,68 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
     if std::fs::symlink_metadata(home.join(SETTINGS)).is_ok_and(|m| !m.file_type().is_file()) {
         return done("rolled_back", Some("settings_link"), &saved, None);
     }
+    // The journal: a crash from here on is finished by `recover`, never left unconfirmed.
+    let journal = Journal {
+        after: sha(&prep.after),
+        before: prep.before.as_deref().map(sha),
+        backup: saved.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
+        blocks: prep.plan.blocks.iter().map(|b| b.to_string()).collect(),
+    };
+    if write_journal(data, &journal).is_err() {
+        return done("rolled_back", Some("journal_failed"), &saved, None);
+    }
     let wrote = std::fs::create_dir_all(&dir).is_ok() && fsx::write_atomic(&dir, "settings.json", &prep.after).is_ok() && std::fs::read(home.join(SETTINGS)).is_ok_and(|b| b == prep.after);
     let (reason, d) = if !wrote {
         ("write_failed", None)
     } else {
-        let d = doctor();
-        if d.active {
+        let d = verdict(home, doctor);
+        if d.confirms(&prep.plan.blocks) {
+            clear_journal(data);
             return done("applied", None, &saved, Some(d));
         }
         ("doctor_failed", Some(d))
     };
-    let back = restore(home, prep.before.as_deref());
-    done(if back { "rolled_back" } else { "broken" }, Some(reason), &saved, d)
+    let (outcome, reason) = rolled(restore(home, prep.before.as_deref(), &prep.after), reason);
+    clear_journal(data);
+    done(outcome, Some(reason), &saved, d)
+}
+
+/// Finish an apply a crash cut short (bhishma L3). No journal: `None`. When the settings file no longer holds what
+/// that apply wrote, it never landed or someone changed it since: the journal is dropped and nothing else is done.
+/// Otherwise the doctor decides, as it would have: confirmed keeps the change, anything else puts the old state back
+/// from the backup (checked against the journal's hash). The caller holds the apply's in-flight slot.
+pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<Applied> {
+    let dir = data.join(BACKUPS);
+    let bytes = fsx::read_nofollow_capped(&dir.join(JOURNAL), ENGINE_CAP).ok()?;
+    let Ok(j) = serde_json::from_slice::<Journal>(&bytes) else {
+        clear_journal(data);
+        return None;
+    };
+    let now = fsx::read_nofollow_capped(&home.join(SETTINGS), SETTINGS_CAP).ok();
+    let Some(now) = now.filter(|b| sha(b) == j.after) else {
+        clear_journal(data);
+        return None;
+    };
+    let name_ok = |n: &str| n.starts_with("settings-") && n.ends_with(".json") && !n.contains('/') && !n.contains("..");
+    let backup = j.backup.as_deref().filter(|n| name_ok(n)).map(|n| dir.join(n));
+    let shown = backup.as_ref().map(|p| p.display().to_string());
+    let d = verdict(home, doctor);
+    if d.confirms(&j.blocks) {
+        clear_journal(data);
+        return Some(Applied { outcome: "applied", reason: Some("recovered"), backup: shown, doctor: Some(d) });
+    }
+    let before = match (&j.before, &backup) {
+        (None, _) => Ok(None),
+        (Some(want), Some(p)) => fsx::read_nofollow_capped(p, SETTINGS_CAP).ok().filter(|b| sha(b) == *want).map(Some).ok_or(()),
+        (Some(_), None) => Err(()),
+    };
+    // `restore` reads the file again first: an edit made while the doctor ran is kept, never written over.
+    let (outcome, reason) = match before {
+        Ok(b) => rolled(restore(home, b.as_deref(), &now), "recovered"),
+        Err(()) => ("broken", "recovered"),
+    };
+    clear_journal(data);
+    Some(Applied { outcome, reason: Some(reason), backup: shown, doctor: Some(d) })
 }
 
 #[cfg(test)]

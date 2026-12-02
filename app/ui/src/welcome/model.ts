@@ -64,7 +64,10 @@ export const agentReady = (a: AgentInfo): boolean => agentSignedIn(a) || agentUn
 export const agentSignedOut = (a: AgentInfo): boolean => a.row.state === "installed" && a.login === "signed_out";
 
 /** The sandbox row (AC-3.4.10). Recommended, never counted toward "ready": a run starts without it. */
-export function sandboxRow(state: "on" | "off" | "unknown" | "needsEngine"): Check & { on: boolean } {
+export function sandboxRow(state: "on" | "off" | "unknown" | "needsEngine", recovered?: string | null): Check & { on: boolean } {
+  // An interrupted change the core couldn't keep: the collapsed row says so, never On (the file may still hold it).
+  if (recovered === "broken") return { kind: "fail", word: C.word.fail, summary: C.sandbox.recoveredBroken, on: false };
+  if (recovered && recovered !== "applied") return { kind: "warn", word: C.word.warn, summary: C.sandbox.recoveredUndone, on: false };
   if (state === "on") return { kind: "pass", word: C.word.pass, summary: C.sandbox.onSummary, on: true };
   if (state === "off") return { kind: "warn", word: C.sandbox.word, summary: C.sandbox.offSummary, on: false };
   if (state === "needsEngine") return { kind: "todo", word: C.word.todo, summary: C.sandbox.needsEngineSummary, on: false };

@@ -892,7 +892,7 @@ fn stop_run(app: State<'_, App>, run_id: String) -> Res {
     app.stop_run(&run_id)
 }
 
-/// ADR-15 D5: the run caps (1 per project, `max_runs` in the app, the worker ceiling).
+/// ADR-15 D5a: the run caps (`max_runs` in the app, the worker ceiling; no cap per project).
 #[tauri::command(async)]
 fn run_limits(app: State<'_, App>) -> Res {
     app.run_limits()

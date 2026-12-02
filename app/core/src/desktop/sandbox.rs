@@ -1,9 +1,11 @@
-//! Turn on the OS sandbox from the app (AC-3.4.10): `sandbox_plan`, `sandbox_consent`, `sandbox_apply`. Main window
-//! only (the app manifest and the main window's capability), never an MCP tool or a control message.
+//! Turn on the OS sandbox and register the guard hooks from the app (AC-3.4.10): `sandbox_plan`, `sandbox_consent`,
+//! `sandbox_apply`. Main window only (the app manifest and the main window's capability), never an MCP tool or a
+//! control message.
 //!
 //! The same consent the one-click installs use: a click mints a single-use token bound to this change's plan hash;
 //! apply recomputes the plan, spends the token on it and refuses if the file moved since the user looked. Apply holds
-//! the engine exclusion, so no run launches and no terminal opens meanwhile, and refuses while anything is live.
+//! the engine exclusion, so no run launches and no terminal opens meanwhile, and refuses while anything is live. An
+//! apply a crash cut short is finished first, on the next plan or apply, under the same in-flight slot.
 
 use serde_json::json;
 
@@ -11,7 +13,7 @@ use super::{App, Res, fail};
 use crate::lock;
 use crate::providers::install::consent::ConsentError;
 use crate::providers::install::engine::flow::campaign_open;
-use crate::providers::install::sandbox::{self, Doctor, Offer};
+use crate::providers::install::sandbox::{self, Applied, Doctor, Offer, Pinned};
 use crate::vajra::bridge::Request;
 
 impl App {
@@ -21,13 +23,34 @@ impl App {
         self.active_run_count() > 0 || self.sup.any_running_besides_setup() || !lock(&self.lead.active).is_empty() || campaign_open(&self.home) || self.terminals_live()
     }
 
-    /// `sandbox_plan` (`vajra.sandbox_plan/1`): the exact change to Claude Code's user settings, or why it can't be
-    /// offered (`manual`). Read only. `busy` says whether apply would refuse right now.
+    /// Finish a crashed apply, if there is one; the caller holds the in-flight slot. Audited like an apply.
+    fn sandbox_recover(&self) -> Option<Applied> {
+        let doctor = || self.sandbox_doctor();
+        let r = sandbox::recover(&self.home, &self.data, &doctor)?;
+        self.lead.forget_doctor();
+        self.sandbox_audit(&r, None);
+        Some(r)
+    }
+
+    fn sandbox_audit(&self, r: &Applied, prep: Option<&sandbox::Prepared>) {
+        let what = prep.map(|p| format!(" blocks={} changes={}", if p.plan.blocks.is_empty() { "none".into() } else { p.plan.blocks.join(",") }, p.plan.changes.len())).unwrap_or_default();
+        let reason = format!("sandbox-settings outcome={}{what}{}", r.outcome, r.reason.map(|x| format!(" reason={x}")).unwrap_or_default());
+        let _ = crate::control::audit::append_line(&self.claude.join("vajra/audit.log"), if r.outcome == "applied" { "ALLOW" } else { "DENY" }, &reason, std::time::SystemTime::now());
+    }
+
+    /// `sandbox_plan` (`vajra.sandbox_plan/1`): the exact change to Claude Code's user settings, both blocks, or why it
+    /// can't be offered (`manual`). `busy` says whether apply would refuse right now; `recovered` is how a crashed apply
+    /// was just finished. Read only, but for that recovery.
     pub fn sandbox_plan(&self) -> Res {
-        Ok(match sandbox::plan(&self.home) {
+        let recovered = self.consents.begin(sandbox::ID).ok().and_then(|_slot| self.sandbox_recover());
+        let mut out = match sandbox::plan(&self.home, &self.data, &Pinned::BUILT) {
             Offer::Plan(p) => json!({ "schema": sandbox::SCHEMA, "plan": p.plan, "busy": self.sandbox_busy() }),
             Offer::Manual(code) => json!({ "schema": sandbox::SCHEMA, "manual": code }),
-        })
+        };
+        if let Some(r) = recovered {
+            out["recovered"] = serde_json::to_value(r).map_err(|e| fail("internal", e))?;
+        }
+        Ok(out)
     }
 
     /// `sandbox_consent`: the user clicked Apply on the plan whose hash is `hash`. A single-use token, two minutes.
@@ -38,8 +61,8 @@ impl App {
         Ok(json!({ "token": self.consents.mint(sandbox::ID, hash, std::time::Instant::now()) }))
     }
 
-    /// `sandbox_apply`: re-plan, spend `token` on that plan's hash, then back up, write atomically, run the doctor and
-    /// roll back unless it reports the rule active. Audited with the outcome only.
+    /// `sandbox_apply`: re-plan, spend `token` on that plan's hash, then back up, journal, write atomically, run the
+    /// doctor and roll back unless it confirms every block the plan changed. Audited with the outcome only.
     pub fn sandbox_apply(&self, token: &str) -> Res {
         let _running = self.consents.begin(sandbox::ID).map_err(|e| fail(e.code(), "the sandbox change is already being applied"))?;
         let _excl = match self.engine_excl.try_write() {
@@ -47,7 +70,9 @@ impl App {
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return Err(fail("sandbox_in_use", "a run, a terminal or an install is starting")),
         };
-        let prep = match sandbox::plan(&self.home) {
+        // A crashed apply is finished first; if that changed the file, the consent below no longer matches.
+        self.sandbox_recover();
+        let prep = match sandbox::plan(&self.home, &self.data, &Pinned::BUILT) {
             Offer::Plan(p) => p,
             Offer::Manual(code) => {
                 // The token is spent either way.
@@ -66,12 +91,11 @@ impl App {
         let r = sandbox::apply(&self.home, &self.data, &prep, now, &doctor);
         // The Director-General reads the doctor again on its next ask.
         self.lead.forget_doctor();
-        let reason = format!("sandbox-settings outcome={} changes={}{}", r.outcome, prep.plan.changes.len(), r.reason.map(|x| format!(" reason={x}")).unwrap_or_default());
-        let _ = crate::control::audit::append_line(&self.claude.join("vajra/audit.log"), if r.outcome == "applied" { "ALLOW" } else { "DENY" }, &reason, std::time::SystemTime::now());
+        self.sandbox_audit(&r, Some(&prep));
         serde_json::to_value(r).map_err(|e| fail("internal", e))
     }
 
-    /// Run `vajra-doctor.sh` and read its verdict on the rule.
+    /// Run `vajra-doctor.sh` and read its verdicts on the sandbox rule and the hooks.
     fn sandbox_doctor(&self) -> Doctor {
         match self.bridge.run(&Request::Doctor) {
             Ok(o) => Doctor::read(&o.stdout, o.exit()),

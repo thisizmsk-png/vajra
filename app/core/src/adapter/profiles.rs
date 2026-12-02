@@ -1374,6 +1374,14 @@ pub fn codex_lead_marker(data_real: &Path, profile: &str) -> PathBuf {
 /// entry, the marker with them), so ANY such file ends the Lead, even beside a marked file that passes. A marked file
 /// that fails ends it at once. With neither, the read-back waits.
 pub fn codex_lead_verdict(rollouts: &[String], want: &CodexWant, marker: &Path) -> LeadVerdict {
+    codex_lead_verdict_among(rollouts, want, marker, &[])
+}
+
+/// `codex_lead_verdict` beside other live plain Codex Leads of this app in the same project (ADR-15 D5a: a project
+/// runs many runs at once). `siblings` are their markers. A file whose first turn lists a sibling's marker is that
+/// Lead's own, with its Vajra profile in force (a sandbox flag drops every entry, the marker with it), and is judged by
+/// that Lead's own read-back: it is skipped here, never taken for an unmarked session. Every other rule is unchanged.
+pub fn codex_lead_verdict_among(rollouts: &[String], want: &CodexWant, marker: &Path, siblings: &[PathBuf]) -> LeadVerdict {
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let cwd = canon(&want.cwd);
     let (mut applied, mut unmarked) = (false, false);
@@ -1386,10 +1394,16 @@ pub fn codex_lead_verdict(rollouts: &[String], want: &CodexWant, marker: &Path) 
             continue;
         }
         let Some(tc) = first("turn_context") else { continue };
-        let marked = tc.pointer("/payload/file_system_sandbox_policy/entries").and_then(Value::as_array).is_some_and(|es| {
-            es.iter().any(|e| matches!(e["access"].as_str(), Some("none" | "deny")) && e.pointer("/path/path").and_then(Value::as_str).is_some_and(|s| Path::new(s) == marker))
-        });
-        if !marked {
+        let lists = |m: &Path| {
+            tc.pointer("/payload/file_system_sandbox_policy/entries").and_then(Value::as_array).is_some_and(|es| {
+                es.iter().any(|e| matches!(e["access"].as_str(), Some("none" | "deny")) && e.pointer("/path/path").and_then(Value::as_str).is_some_and(|s| Path::new(s) == m))
+            })
+        };
+        if !lists(marker) {
+            // Another live Lead's own session (its marker is shown, so its profile is in force): not this Lead's to judge.
+            if siblings.iter().any(|s| s.as_path() != marker && lists(s)) {
+                continue;
+            }
             unmarked = true;
             continue;
         }

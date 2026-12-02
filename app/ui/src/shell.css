@@ -66,6 +66,12 @@
 .v-run__first { display: flex; align-items: center; gap: var(--space-md); margin-bottom: var(--space-lg); padding: var(--space-sm) var(--space-md); border-left: 2px solid var(--c-border-strong); background: var(--c-surface); border-radius: 0 var(--radius-md) var(--radius-md) 0; }
 .v-run__first > :first-child { flex: 1; min-width: 0; }
 .v-run__row { display: flex; flex-direction: column; justify-content: center; gap: 2px; height: 100%; min-width: 0; border-bottom: 1px solid var(--c-border); }
+.v-run__count { margin-bottom: var(--space-sm); }
+/* A short list is plain, so a row grows to hold its detail; a long one is virtual and its rows keep a fixed height. */
+.v-run__plain .v-run__row { height: auto; padding: 6px 0; }
+.v-run__plain .v-run__row > .v-crew__facts { margin: var(--space-sm) 0 var(--space-xs) var(--space-sm); padding: var(--space-sm) var(--space-md); border-left: 2px solid var(--c-border); }
+.v-run__record > summary { cursor: pointer; padding: var(--space-sm) 0; color: var(--c-text-secondary); font: 500 var(--text-sm)/20px var(--font-ui); }
+.v-run__record > summary:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: 2px; }
 .v-run__line { display: flex; align-items: center; gap: var(--space-md); }
 .v-run__line > span { flex: 1; }
 .v-run__line > .v-badge { flex: none; }
@@ -148,6 +154,8 @@
 .v-crew__title::after { content: "/"; margin-left: 10px; color: var(--c-text-muted); }
 .v-crew__run { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .v-crew__id { margin-left: auto; font: 12px/16px var(--font-mono); color: var(--c-text-muted); }
+/* ADR-15 D5a: the live runs of this project, in place of the lone run id; sized like the Files panel's root select. */
+.v-crew__pick { margin-left: auto; flex: 0 1 auto; min-width: 0; max-width: 220px; height: var(--row-h); padding: 0 var(--space-sm); font: 12px/16px var(--font-mono); }
 .v-crew__err { padding: var(--space-sm) var(--space-lg); border-bottom: 1px solid var(--c-border); }
 .v-crew__body { flex: 1; min-height: 0; display: grid; grid-template-columns: 320px minmax(0, 1fr) 280px; }
 .v-crew__body:not(:has(.v-crew__aside)) { grid-template-columns: 320px minmax(0, 1fr); }
@@ -202,6 +210,7 @@
 .v-history .v-table th:nth-child(5) { width: 168px; }
 .v-history .v-table th:nth-child(6) { width: 140px; }
 .v-history__camp { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
+.v-history__runid { color: var(--c-text-muted); font: 400 12px/16px var(--font-ui); font-variant-numeric: tabular-nums; }
 .v-history__goal { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-weight: 500; color: var(--c-text); }
 .v-history__slug { max-width: 100%; padding: 0; border: 0; background: transparent; color: var(--c-text-muted); font: 400 12px/16px var(--font-ui); font-variant-numeric: tabular-nums; text-align: left; overflow: hidden; text-overflow: ellipsis; cursor: default; }
 .v-history__slug:hover { color: var(--c-text); text-decoration: underline; text-underline-offset: 3px; }

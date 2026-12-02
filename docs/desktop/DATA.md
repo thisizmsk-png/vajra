@@ -103,19 +103,40 @@ refuses the ask with `reason: "sandbox_off"`, `action: "enable_sandbox"` and a "
 doctor that fails outright answers `reason: "doctor_failed"` (setup not finished) instead (`app/core/src/desktop/lead.rs`,
 `doctor_ok`; `SANDBOX_NEEDED` in `app/core/src/control/lead.rs`).
 
-**Turning the sandbox on (AC-3.4.10).** Welcome, Settings > Providers and the Director-General's refusal offer the same
-sheet. The core reads the engine's own policy, the `settings` block of `~/.claude/skills/vajra/config/sandbox.json` (the
-file `scripts/enable-sandbox.sh` prints), and merges it into `~/.claude/settings.json` in memory: objects key by key, a
-list keeps every entry the user has and gains the policy's, a plain value the policy names takes the policy's value, and a
-key the policy doesn't name is never touched. A value of another shape, a settings file that is a link or not a JSON
-object, or a policy reached through a link is refused (the sheet says why and points at the script). The sheet shows
-every change as a diff. Apply mints a single-use consent token for that plan's hash (the one-click installs' consent,
-two minutes); the core recomputes the plan and needs the same hash, refuses while a run, session, Director-General ask,
-open campaign or terminal is live, copies the old file to `<data>/sandbox-backups/settings-<ms>.json` (0600), writes the
-merge atomically, reads it back, runs `vajra-doctor.sh` and keeps the change only if it reports the denyWrite rule
-active; otherwise it puts the old bytes back (or removes a file it created). One audit line records the outcome and the
-number of changes. The three commands (`sandbox_plan`, `sandbox_consent`, `sandbox_apply`) are main-window only; no MCP
-tool or control message reaches them (`app/core/src/providers/install/sandbox.rs`, `app/core/src/desktop/sandbox.rs`).
+**Turning the sandbox and the guard hooks on (AC-3.4.10).** Welcome, Settings > Providers and the Director-General's
+refusal offer the same sheet: one change, one approval, for two blocks. The core reads two engine files, the `settings`
+block of `~/.claude/skills/vajra/config/sandbox.json` (the file `scripts/enable-sandbox.sh` prints) and the `hooks` block
+of `~/.claude/skills/vajra/hooks/hooks.json` (the file `scripts/install.sh` merges). Both are pinned: the installed copy
+must hold exactly the bytes compiled into the app, which its build packs into the bundled engine from the same tree, or
+nothing is offered (`policy_changed`, `hooks_changed`; install or update the engine first). The policy may name only the
+`sandbox` key and nothing that loosens it (strict mode stated, no excluded commands, no Unix sockets, no weaker nested
+sandbox, no ignored violations, no wildcard domain), and every hook must be one of the engine's own scripts. Each
+script the hooks file runs is pinned the same way: the installed copy must be this build's, byte for byte, a regular
+file with no link on its path (`hook_script_changed`). A `disableAllHooks` that turns every hook off is turned back
+off as a change of its own in the diff, and while the settings file has it on the hooks never read as confirmed.
+
+The sandbox block merges into `~/.claude/settings.json` in memory: objects key by key, a list keeps every entry the user
+has and gains the policy's, a plain value the policy names takes the policy's value, and a key the policy doesn't name is
+never touched. The hooks block merges the way `install.sh` does: a Vajra hook is one whose command points into the
+engine's hooks folder; per event, when the user's Vajra hooks already match the engine's nothing changes, otherwise the
+stale ones come out and the engine's groups are appended. Every hook of the user's own stays where it is. A value of
+another shape, a settings file that is a link or not a JSON object, or an engine file reached through a link is refused
+(the sheet says why). The sheet shows every change as a diff, and names any socket setting of the user's own that the
+merge keeps and that lets a sandboxed command reach this app's socket (`allowAllUnixSockets`, or an `allowUnixSockets`
+entry over the app data folder).
+
+Apply mints a single-use consent token for that plan's hash (the one-click installs' consent, two minutes); the core
+recomputes the plan and needs the same hash, refuses while a run, session, Director-General ask, open campaign or
+terminal is live, copies the old file to `<data>/sandbox-backups/settings-<ms>.json` (0600), writes a journal
+(`<data>/sandbox-backups/pending.json`), writes the merge atomically, reads it back and runs `vajra-doctor.sh`. It keeps
+the change only if the doctor confirms every block it changed: the denyWrite rule active for the sandbox, every hook
+registration a PASS with the guard failing closed for the hooks. Otherwise it reads the file again and, only if it still
+holds exactly what the apply wrote, puts the old bytes back (or removes it, when there was no file). A file edited while
+the doctor ran is kept as it is and reported `broken` with reason `settings_changed` and the backup to restore by hand. A crash after the write leaves the journal; the
+next plan or apply finishes it by the doctor's verdict (keep, or restore from the backup checked against the journal's
+hash) and the sheet shows how. One audit line records the outcome, the blocks and the number of changes. The three
+commands (`sandbox_plan`, `sandbox_consent`, `sandbox_apply`) are main-window only; no MCP tool or control message
+reaches them (`app/core/src/providers/install/sandbox.rs`, `app/core/src/desktop/sandbox.rs`).
 
 **Claude workers.** They run with the Vajra guard, in Claude Code's sandbox, with `--setting-sources ""` so no settings file
 of yours can widen that sandbox (`app/core/src/adapter/profiles.rs`). From your own Claude Code settings file a worker keeps

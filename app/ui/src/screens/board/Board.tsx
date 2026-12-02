@@ -70,9 +70,16 @@ function CardReply({ id, title, projectId, onSent }: { id: string; title: string
 }
 
 export function Board() {
-  const { focus, project } = useCurrentProject();
+  const { focus: current, project, campaigns } = useCurrentProject();
   const { rev, failed: noRevision } = useProjectState(project?.id ?? null);
   const P = useProjects();
+  // ADR-15 D5a: a project runs many runs at once, each its own campaign. The board shows one run's cards and says
+  // which; the picker switches to any other run of the project. A pick that is no longer this project's falls back.
+  const [pick, setPick] = useState<string | null>(null);
+  useEffect(() => { setPick(null); }, [project?.id]);
+  const focus = pick && campaigns.some((c) => c.slug === pick) ? pick : current;
+  const live = new Set(P.liveCampaigns ?? []);
+  const runLabel = (slug: string) => S.board.runOption(P.runIds[slug] ?? slug, live.has(slug));
   const [, go] = useRoute();
   // Each source keeps its own state: fresh, or failed with the last answer kept and when it came. A failed read is
   // never an empty list (V06).
@@ -192,6 +199,13 @@ export function Board() {
   return (
     <section className="v-screen v-board" aria-label={`${S.board.title}, ${project?.name ?? ""}`}>
       <div className="v-board__bar">
+        {campaigns.length > 1 ? (
+          <select className="v-input v-board__run" aria-label={S.board.runPick} value={focus} onChange={(e) => setPick(e.target.value)}>
+            {campaigns.map((c) => <option key={c.slug} value={c.slug}>{runLabel(c.slug)}</option>)}
+          </select>
+        ) : (
+          <span className="v-board__runname">{runLabel(focus)}</span>
+        )}
         <span className="v-board__note">{S.board.readOnly}</span>
         {waiting > 0 && (
           <Button size="sm" variant="ghost" aria-pressed={onlyYou} onClick={() => setOnlyYou((x) => !x)} className={onlyYou ? "v-board__filter is-on" : "v-board__filter"}>

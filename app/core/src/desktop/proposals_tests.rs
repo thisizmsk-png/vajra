@@ -153,7 +153,9 @@ fn the_inbox_shows_the_exact_ask_and_start_runs_exactly_it_in_the_project_folder
 fn a_held_start_leaves_the_proposal_open() {
     let t = Tmp::new();
     let (app, _) = proposed(&t, &["build the thing"]);
-    // A run of the same project is live: the real start path is held by the caps before anything spawns.
+    // A run is live and the app runs at most one at once: the real start path is held by the caps before anything
+    // spawns. (ADR-15 D5a: a run in the same project alone no longer holds it.)
+    app.set_run_limits(1).unwrap();
     let stream = "run-1b4e28ba-2fa1-41d2-883f-0016d3cca427";
     app.sup.spawn(stream, SpawnSpec { argv: vec!["sleep".into(), "5".into()], cwd: t.repo(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
     lock(&app.runs).insert(stream.into(), Run { session_id: "1b4e28ba-2fa1-41d2-883f-0016d3cca427".into(), run_id: "20261108-1100".into(), campaign: "c".into(), cwd: t.repo(), nonces: Redactor::default() });
@@ -161,7 +163,7 @@ fn a_held_start_leaves_the_proposal_open() {
     let it = proposals(&app).remove(0);
     let (id, sha) = (it["id"].as_str().unwrap(), it["proposal_sha256"].as_str().unwrap());
     let held = app.start_proposal(id, sha).unwrap_err();
-    assert_eq!((code(&held), held["reason"].as_str()), ("run_held", Some("project_busy")), "{held}");
+    assert_eq!((code(&held), held["reason"].as_str()), ("run_held", Some("app_runs_full")), "{held}");
     assert_eq!(states(&t, "approve"), ["requested", "failed"]);
     assert!(!t.audit().contains("approve id="), "a failed start has no audit line");
     assert_eq!(proposals(&app).len(), 1, "still waiting for the human");

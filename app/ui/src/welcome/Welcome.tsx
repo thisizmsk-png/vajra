@@ -14,7 +14,7 @@ import { useSavedFolder } from "../projects/current";
 import { useRoute } from "../router";
 import { toInput } from "../screens/home/validate";
 import { useSetup } from "../screens/settings/SetupPanel";
-import { SandboxSheet, sandboxState, useSandboxPlan } from "../screens/settings/SandboxSheet";
+import { Recovered, SandboxSheet, sandboxState, useSandboxPlan } from "../screens/settings/SandboxSheet";
 import { onSignInEnded } from "../terminal/TerminalDock";
 import { AgentBody, EngineBody, FolderBody } from "./Bodies";
 import { CheckList, CheckRow } from "./CheckRow";
@@ -105,7 +105,7 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
   // The policy comes with the engine: read the sandbox again once the engine turns up.
   const engineIn = engineRead === true;
   useEffect(() => { if (engineIn) void reloadSandbox(); }, [engineIn, reloadSandbox]);
-  const sbx = sandboxRow(sandboxState(sandbox.answer));
+  const sbx = sandboxRow(sandboxState(sandbox.answer), sandbox.recovered?.outcome);
   // After an apply the sheet stays, so its result is still readable once the row reads On.
   const [sbxApplied, setSbxApplied] = useState(false);
   const m = derive({ repos, picked, tools, agents, engine: engineRead, engineLine: setup.list ? setup.list.engine.line !== null : undefined, notGit });
@@ -217,7 +217,8 @@ export function Welcome({ onAdded, onStarted }: { onAdded: () => void; onStarted
                   "every check is ready" state (first = 4) never opens it by itself. */}
               <CheckRow n={4} title={C.sandbox.title} kind={sbx.kind} word={sbx.word} summary={sbx.summary} open={open === 5} onToggle={() => toggle(5)}>
                 <Text variant="body-sm" muted>{sbx.on ? C.sandbox.onBody : C.sandbox.body}</Text>
-                {(!sbx.on || sbxApplied) && engineIn && <SandboxSheet done={() => { setSbxApplied(true); void reloadSandbox(); }} autoFocus />}
+                {sandbox.recovered && <Recovered r={sandbox.recovered} />}
+                {(!sbx.on || sbxApplied) && engineIn && <SandboxSheet done={(r) => { setSbxApplied(true); void sandbox.afterApply(r); }} autoFocus />}
               </CheckRow>
             </CheckList>
           </div>

@@ -81,7 +81,7 @@ export function Home() {
   const [stopErr, setStopErr] = useState("");
   const stopRun = async (id: string) => {
     setStopping(id); setStopErr("");
-    try { await api.stopRun(id); reloadLive(); reloadCamps(); recheck(); setFail(""); setHeld(""); setAddPath(""); }
+    try { await api.stopRun(id); reloadLive(); reloadCamps(); recheck(); setFail(""); setAddPath(""); }
     catch (e) { setStopErr(`${S.home.stopFailed} ${problemDetail(e)}`.trim()); }
     finally { setStopping(null); }
   };
@@ -118,7 +118,6 @@ export function Home() {
   const [shown, setShown] = useState(false); // show field errors only after the first try
   const [busy, setBusy] = useState<string | null>(null);
   const [fail, setFail] = useState("");
-  const [held, setHeld] = useState(""); // the run id the core named as holding this project (project_busy), else empty
   const [addPath, setAddPath] = useState(""); // set when Start was refused because the folder is not a project yet
   const set = (k: keyof Draft) => (v: string) => {
     if (k === "rounds" || k === "maxInFlight") defaultsFor.current = scope;
@@ -158,11 +157,10 @@ export function Home() {
       const r = await begin();
       go("run", { slug: r.campaign, id: r.run_id, stream: r.stream });
     } catch (e) {
+      // A start held by an app-wide cap (ADR-15 D5a: never by another run in this project) shows the core's own words;
+      // the live runs are read again so the list beside it is current.
       setFail(problemDetail(e));
-      // A start held by a run already going: look the run up so the message names it and offers Stop.
-      const hid = isIpcError(e) && e.error === "run_held" && e.reason === "project_busy" && typeof e.holder_run_id === "string" ? e.holder_run_id : "";
-      setHeld(hid);
-      if (hid) reloadLive();
+      if (isIpcError(e) && e.error === "run_held") reloadLive();
       // The core's own answer for a folder that is not a project: one click adds it, instead of a dead end.
       setAddPath(isIpcError(e) && e.error === "not_a_project" ? (typeof e.path === "string" && e.path ? e.path : d.repo.trim()) : "");
       setBusy(null);
@@ -284,8 +282,7 @@ export function Home() {
             </div>
             {fail && (
               <div role="alert" className="v-launch__fail">
-                <Text variant="body-sm">{held ? S.home.heldBy(held) : fail}</Text>
-                {held && <Button size="sm" onClick={() => void stopRun(held)} busy={stopping === held}>{S.home.stop}</Button>}
+                <Text variant="body-sm">{fail}</Text>
                 {addPath && <Button size="sm" onClick={() => void addFolder()} busy={busy === "add"}>{S.home.addFolder}</Button>}
               </div>
             )}
@@ -316,9 +313,11 @@ export function Home() {
                   <li key={r.run_id}>
                     <StatusDot status="in_progress" className="v-home__dot" />
                     <span className="v-home__goal">{S.home.liveRun(r.run_id)}</span>
-                    <span className="v-home__slug">{S.home.liveRunNote}</span>
+                    {/* ADR-15 D5a: a project runs many at once, so each live run names its own campaign, not a hold. */}
+                    <span className="v-home__slug">{r.campaign}</span>
                     <span className="v-home__side">
-                      <Button size="sm" onClick={() => void stopRun(r.run_id)} busy={stopping === r.run_id}>{stopping === r.run_id ? S.home.stopping : S.home.stop}</Button>
+                      {/* Several Stops in one list: each name starts with the visible word and adds its run (WCAG 2.5.3). */}
+                      <Button size="sm" onClick={() => void stopRun(r.run_id)} busy={stopping === r.run_id} aria-label={S.home.stopNamed(r.run_id)}>{stopping === r.run_id ? S.home.stopping : S.home.stop}</Button>
                     </span>
                   </li>
                 ))}

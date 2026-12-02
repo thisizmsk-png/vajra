@@ -349,6 +349,11 @@ fn the_flag_file_turns_the_os_sandbox_on_around_the_key_folder_and_data_dir() {
     assert_eq!(sb["excludedCommands"], json!([]));
     assert_eq!(sb["ignoreViolations"], json!({}));
     assert_eq!(sb["network"], json!({"allowLocalBinding": true}), "no allowedDomains: loopback only");
+    // V162-1 item 3: no Unix socket is opened to a worker, so its connect to the app socket is refused (the worker
+    // self-test proves it against the real claude).
+    for key in ["allowUnixSockets", "allowAllUnixSockets"] {
+        assert!(sb["network"].get(key).is_none() && sb.get(key).is_none(), "the worker flag must not set {key}");
+    }
     let fs = &sb["filesystem"];
     assert_eq!(fs["disabled"], false);
     assert_eq!(fs["allowRead"], json!([]));
@@ -1257,6 +1262,33 @@ fn the_lead_read_back_waits_for_the_first_turn_and_tells_its_own_file_apart() {
     let no_cwd = lead_file(LP, S12_FLAG_SANDBOX, "null").replace(&format!(r#""cwd":"{LP}","#), "");
     assert!(!no_cwd.contains(LP));
     assert_eq!(codex_lead_verdict(&[no_cwd], &w, m), LeadVerdict::NotApplied(LEAD_UNMARKED.into()));
+}
+
+/// ADR-15 D5a: two plain Codex Leads run in one project at once. Lead A's read-back must not take Lead B's own
+/// session file (B's marker shown, its profile in force) for an unmarked session and end A. A truly unmarked file
+/// still ends A, and so does a file that names a marker no live sibling holds.
+#[test]
+fn a_sibling_leads_marked_file_in_the_same_project_never_ends_the_lead() {
+    let (w, m) = (lead_want(), Path::new(LM));
+    let b = "/h/data/.lead-vajra-fedcba9876543210";
+    let ours = lead_file(LP, S12_PROFILE_SANDBOX, &s12_profile_fs(true));
+    let theirs = lead_file(LP, S12_PROFILE_SANDBOX, &s12_profile_fs(true).replace(LM, b));
+    assert!(!theirs.contains(LM) && theirs.contains(b));
+    let unmarked = LeadVerdict::NotApplied(LEAD_UNMARKED.into());
+    // Without D5a's sibling list this is the old rule: B's file reads as unmarked and ends A (the collision fixed here).
+    assert_eq!(codex_lead_verdict(&[ours.clone(), theirs.clone()], &w, m), unmarked);
+    let siblings = [PathBuf::from(b)];
+    assert_eq!(codex_lead_verdict_among(&[ours.clone(), theirs.clone()], &w, m, &siblings), LeadVerdict::Applied);
+    assert_eq!(codex_lead_verdict_among(&[theirs.clone(), ours.clone()], &w, m, &siblings), LeadVerdict::Applied, "in any order");
+    assert_eq!(codex_lead_verdict_among(std::slice::from_ref(&theirs), &w, m, &siblings), LeadVerdict::Pending, "A's own turn not yet run");
+    // A genuinely unmarked first turn still ends A, beside the sibling's file.
+    let flag = lead_file(LP, S12_FLAG_SANDBOX, "null");
+    assert_eq!(codex_lead_verdict_among(&[ours.clone(), theirs.clone(), flag], &w, m, &siblings), unmarked);
+    // A marker no live sibling holds excuses nothing.
+    let stranger = lead_file(LP, S12_PROFILE_SANDBOX, &s12_profile_fs(true).replace(LM, "/h/data/.lead-vajra-1111111111111111"));
+    assert_eq!(codex_lead_verdict_among(&[ours.clone(), stranger], &w, m, &siblings), unmarked);
+    // Listing A's own marker as a sibling changes nothing about A's own file.
+    assert_eq!(codex_lead_verdict_among(&[ours], &w, m, &[PathBuf::from(LM)]), LeadVerdict::Applied);
 }
 
 /// The Lead's argv carries the marker as a deny entry when the caller adds it, and never a sandbox flag.

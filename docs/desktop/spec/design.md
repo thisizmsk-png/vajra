@@ -979,6 +979,31 @@ mutate only through `vajra_kb.py` and `atman.sh` (US-7.1 to US-7.4).
   memories inject context (P15 context-cost risk). The app never edits either one's settings.
 - **Would change our mind:** Competitor M documents a stable export format; then (b) uses that instead.
 
+**ADR-15 D5a Any number of runs per project (owner decision, 1 Dec 2026)**
+
+Status: accepted 1 Dec 2026. Supersedes the "1 run per project" rule of ADR-15 D5 and of 16.9. The owner: "We can run any number of runs in parallel." **bhishma reviews** run isolation and the hash-chained run log of each run.
+
+- **Decision.** The core no longer refuses a Start because another run of the same project is live. Only app-wide caps hold a run: `max_runs` (default **6**, settable **1 to 16**) and a ceiling of **24 workers** across concurrent runs. A held Start says which cap, in words ("6 runs are going, the most the app runs at once (6). It can start when one finishes."); it never names another run.
+- **Why these numbers.** The old default (2 in the app, 1 per project) made a second idea in the same project wait. Six runs of four workers each fit under the ceiling, so the default never feels like the old limit; 16 and 24 keep a laptop from being swamped.
+- **Every per-project resource, and how each run gets its own:**
+
+| Resource | Per run? | How |
+|---|---|---|
+| Run id | yes | `YYYYMMDD-HHMM`, made unique by `fresh_run_id` against every live and recorded run |
+| Engine branches and campaign | yes | branches under `vajra/<run>/`, campaign `deliver-<run>`; cleanup only deletes that run's own commits and branch prefix |
+| Core worktrees | yes | `<work>/<project>/<run>/<task>-r<n>`; two runs never share a worktree or a branch |
+| Run lead folders | yes | the control folder and the lead folder are keyed by run id |
+| Run log | yes | one hash-chained log per run id; no two runs append to the same chain |
+| `runs.jsonl` | shared, safe | append-only, one line per event, written under a process mutex |
+| Engine task list | yes | one per campaign, written under the engine's own lock |
+| Launch lock | shared, safe | serializes the cap check and the launch only; it is released before the run works |
+| Codex lead read-back | fixed | a plain Codex lead read its session list for "no marker" files; a sibling lead of the same project has its own marker, so its file is now skipped instead of ending this lead (`codex_lead_verdict_among`) |
+| Director-General view | all runs | `list_workers` returns every live run of the project, each with its workers; the DG reads and relays to any of them, never starts one |
+
+- **UI.** Home's Runs list shows every live run of the project, each with its own Stop (named by run id for screen readers). Start is never blocked by a run of the same project. Board, Review (Inbox), Crew and History say which run an item belongs to; Board and Crew offer a run picker when more than one is live. The old "one at a time" note is gone. Settings states the app-wide cap.
+- **Tests.** Two and three runs of one project start, run and stop on their own; stopping one leaves the others untouched; no two runs share a worktree, branch, log or lead folder; the app cap and the worker ceiling still hold within one project; the DG lists and reads every live run of its project; a sibling lead's marked file never ends a Codex lead.
+- **Residual.** Runs of one project still share its repository, so two runs may change the same files on their own branches. Merging their results is the human's call, as with two people on one repository.
+
 **ADR-16 Per-worker launch, provider-neutral (multi-provider D1, PR 6)**
 
 Status: proposed 2026-11-10, design only. This is revision 5. It applies the owner's answers to N13–N23. N15, N17, N20, N21, N22 and N23 went against the recommendation. Revision 4 applied N1–N12 (N4 changed to "do it full") and the PR #135 review fixes. arjuna and duryodhana reviewed revisions 1–5; each round of findings is folded in.
@@ -1648,13 +1673,13 @@ Protection a session gets, by harness:
 
 ### 16.9 Caps and receipts
 
-**Caps.** `desktop/caps.rs` keeps its rules:
-- 1 run per project;
-- `max_runs` runs at once (default 2, settable from 1 to 4);
-- a ceiling of 8 workers across concurrent runs.
+**Caps.** `desktop/caps.rs` keeps these rules (revised by ADR-15 D5a, owner 1 Dec 2026):
+- **no cap per project:** one project may run any number of runs at once, up to the app's cap;
+- `max_runs` runs at once across the app (default 6, settable from 1 to 16);
+- a ceiling of 24 workers across concurrent runs.
 
 How seats are counted:
-- **Leads are outside the ceiling.** `max_runs` already bounds them, so two default runs (4 + 4) still fit, as they do today. The held message names only workers.
+- **Leads are outside the ceiling.** `max_runs` already bounds them, so six default runs (6 × 4) still fit. The held message names only workers.
 - **The ceiling is now also checked at each dispatch, not only at start.** Today it is counted only at start, at each run's `max_in_flight`.
 - **Optional per-account caps,** `agents.account_caps`, have no default (Q7).
 

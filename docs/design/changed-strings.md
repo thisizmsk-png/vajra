@@ -211,7 +211,7 @@ starts off and OS permission remains separate.
 | Launch preferences are saved for supported new opens. Running sessions keep their launch settings. | General hint | no action on save |
 | Default agent / Claude Code / Codex CLI (availability check required) | provisional provider selector | integration targets; replaced by provider track |
 | Model: MODEL. Additional agent and model selection requires a supported adapter. / Native CLI default | Models | honest unavailable controls |
-| Concurrent workers / Fix rounds / Read-only guard caps: N active run, M workers per run. Preferences cannot raise these limits. | Models and capacity | counts from read-only caps |
+| Concurrent workers / Fix rounds / Read-only guard caps: N runs at once across the app by default (one project can use all of them), M workers per run. Preferences cannot raise these limits. | Models and capacity | counts from read-only caps; was "N active run" (ADR-15 D5a) |
 | Defaults apply to new tasks. System limits and native permissions still apply. | capacity hint | active runs retain settings |
 | OS notifications / Include item text | Notifications | independent delivery/text preferences |
 | Item text is off by default. Delivery also requires OS permission. Without text opt-in, notifications contain only project name and item kind. Native permission and redaction still apply. | Notifications hint | no implied OS grant |

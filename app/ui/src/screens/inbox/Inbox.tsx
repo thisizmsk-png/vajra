@@ -88,10 +88,12 @@ export function Inbox() {
     const project = itemProject(index, i) ?? null;
     // The link pins this project: the shell would otherwise place the campaign by its own folder.
     const pin: Record<string, string> = project ? { pin: "1" } : {};
-    // A run waiting on a prompt opens that run's own terminal, with the keyboard on Take over (P-01).
+    // A run waiting on a prompt opens that run's own terminal, with the keyboard on Take over (P-01); a held stop opens
+    // the worker it names. Anything else opens the item's own live run, whichever of the project's runs it is (ADR-15 D5a).
+    const live = i.kind !== "plan" ? P.crews.find((c) => c.campaign === i.campaign) : undefined;
     if (i.kind === "prompt" && i.run_id) go("crew", { slug: i.campaign, id: i.run_id, focus: `run:${i.run_id}`, ...pin }, project);
     else if (i.kind === "stop_request" && i.run_id && i.worker) go("crew", { slug: i.campaign, id: i.run_id, worker: i.worker, ...pin }, project);
-    else if (i.kind !== "plan" && P.crew && P.crew.campaign === i.campaign) go("crew", { slug: i.campaign, id: P.crew.runId, ...pin }, project);
+    else if (live) go("crew", { slug: i.campaign, id: live.runId, ...pin }, project);
     else go("review", { slug: i.campaign, ...pin }, project);
   };
   /** The run a run-level question belongs to (`question:<run>`), when it is live here: Take over can answer it. */
@@ -190,6 +192,8 @@ export function Inbox() {
         <div className="v-ibx__top">
           <Badge status={kind === "failed" ? "danger" : "warning"}>{S.inbox.kinds[kind]}</Badge>
           <h3 className="v-ibx__t">{i.title}</h3>
+          {/* ADR-15 D5a: a project runs many runs at once, so each item names the run it came from. */}
+          <span className="v-ibx__run">{S.inbox.fromRun(P.runIds[i.campaign] ?? i.campaign)}</span>
         </div>
         {i.kind === "plan" && (
           <div className="v-ibx__plan">

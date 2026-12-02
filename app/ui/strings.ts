@@ -348,6 +348,8 @@ export const S = {
       needsEngineSummary: "After the engine is installed",
       body: "A local setting that keeps agents out of files outside your project. Vajra needs it before agents run. You see every line it changes before anything is written.",
       onBody: "The safety sandbox is on.",
+      recoveredBroken: "An interrupted change couldn't be confirmed or undone. Open to see what to do",
+      recoveredUndone: "An interrupted change was undone. Open to turn it on again",
     },
     ask: {
       title: "First run",
@@ -390,6 +392,10 @@ export const S = {
   column: {
     label: (name: string) => `${name} project`,
     leading: (runId: string) => `Leading run ${runId}`,
+    /** Several runs of the project are live (ADR-15 D5a). */
+    leadingMany: (n: number) => `Leading ${n} runs`,
+    /** The heading over one live run's workers when several are live. */
+    runGroup: (runId: string) => `Run ${runId}`,
     noRun: "No run active",
     waiting: "Waiting for a request",
     progress: (n: number, m: number) => `${n} of ${m}`,
@@ -529,6 +535,8 @@ export const S = {
   },
   inbox: {
     title: "Inbox",
+    /** Which run an item came from: a project runs many at once (ADR-15 D5a). The campaign stands in until its run id is known. */
+    fromRun: (id: string) => `Run ${id}`,
     rule: {
       title: "Ping rule",
       summary: (perHour: number, batch: number, on: PingGroupKey[]) => {
@@ -768,6 +776,9 @@ export const S = {
     evidenceFailed: (at: string | null) => (at ? `Checks could not be read. Done and criteria counts are from ${at}.` : "Checks could not be read. Done and criteria counts are unknown."),
     inboxFailed: (at: string | null) => (at ? `The inbox could not be read. Plans and questions are from ${at}.` : "The inbox could not be read. Plans and questions waiting on you are unknown."),
     readOnly: "Read-only: cards move when the work and its checks do",
+    /** A project runs many runs at once (ADR-15 D5a): which run's cards the board shows. */
+    runOption: (id: string, live: boolean) => (live ? `Run ${id}, running` : `Run ${id}`),
+    runPick: "Run shown on the board",
     of: (lane: string, n: number) => `${lane}, ${n === 1 ? "1 card" : `${n} cards`}`,
     reply: "Reply",
   },
@@ -914,9 +925,9 @@ export const S = {
     campaignsEmpty: "No runs yet. Start a run and it appears here.",
     liveRuns: "Running now",
     liveRun: (id: string) => `Run ${id}`,
-    liveRunNote: "Still running. A project runs one at a time, so stop it to start another.",
-    heldBy: (id: string) => `Run ${id} is still going in this project. Stop it to start a new one.`,
     stop: "Stop run",
+    /** The accessible name of one live run's Stop: the visible word first, then which run (several can be live). */
+    stopNamed: (id: string) => `Stop run ${id}`,
     stopping: "Stopping",
     stopFailed: "Could not stop the run.",
     campaignsFailed: "Could not read the runs.",
@@ -939,6 +950,9 @@ export const S = {
   },
   crew: {
     title: "Workers",
+    /** The picker of this project's live runs (ADR-15 D5a: many run at once). */
+    runPick: "Live run shown",
+    runOption: (id: string) => `Run ${id}`,
     treeLabel: "Workers",
     barLabel: "Actions for the selection",
     details: "Details",
@@ -1113,6 +1127,12 @@ export const S = {
     detailTruncated: "The evidence file is too large to show here.",
     exit: (n: number | null) => (n === null ? "no exit code" : `exit ${n}`),
     output: "Output (end of log)", notes: "Verifier notes", writtenBy: "Written by", copyWhat: "command",
+    recordSummary: "Tokens used and run log",
+    countSentence: (pass: number, total: number, fail: number, stale: number) => {
+      const rest = total - pass - fail - stale;
+      const parts = [fail > 0 && `${fail} failing`, stale > 0 && `${stale} stale`, rest > 0 && `${rest} not yet proven`].filter(Boolean);
+      return `${pass} of ${total} criteria pass${parts.length ? `, ${parts.join(", ")}` : ""}`;
+    },
     copyCommit: "Copy commit", copyCommitOf: (criterion: string) => `Copy commit of ${criterion}`,
     moreCommands: (n: number) => `+${n} more in the details`,
     log: {
@@ -1263,6 +1283,8 @@ export const S = {
     emptyHint: "Every run you start, here or from the terminal, is listed here with its report.",
     failed: "Could not read the runs.",
     colSlug: "Run", colGoal: "Goal", colStatus: "Status", colPassing: "Passing", colUpdated: "Updated",
+    /** The run id under a campaign whose name does not carry it (a resumed or named campaign; ADR-15 D5a). */
+    runId: (id: string) => `Run ${id}`,
     unreadable: "Unreadable",
     sortBy: "Sort by", sortNone: "Newest first as listed", sortAsc: "Ascending", sortDesc: "Descending",
     sortDir: (desc: boolean) => (desc ? "Sorted descending, switch to ascending" : "Sorted ascending, switch to descending"),
@@ -1314,7 +1336,7 @@ export const S = {
     workers: "Concurrent workers", rounds: "Fix rounds",
     autoClose: "Close finished workers automatically",
     autoCloseHint: "A finished worker is closed on its own only when its worktree is clean, everything is pushed and no terminal in its worktree is running anything. Idle terminals in it are closed with it. Workers with unsaved work or a busy terminal, and the Director-General, are never closed this way.",
-    caps: (runs: number, workers: number) => `Read-only guard caps: ${runs} active run, ${workers} workers per run. Preferences cannot raise these limits.`,
+    caps: (runs: number, workers: number) => `Read-only guard caps: ${runs} runs at once across the app by default (one project can use all of them), ${workers} workers per run. Preferences cannot raise these limits.`,
     defaultsHint: "Defaults apply to new tasks. System limits and native permissions still apply.",
     searchShortcut: "Search shortcut", settingsShortcut: "Settings shortcut",
     receipt: (state: string, id: string, reason?: string | null) => `Action ${state} · ${id}${reason ? ` · ${reason}` : ""}`,
@@ -1551,8 +1573,16 @@ export const S = {
     state: { on: "On", off: "Off", unknown: "Not checked", needsEngine: "Needs the engine" },
     review: "Review the change",
     reviewing: "Reading your agent settings and Vajra's safety rules",
-    sheetTitle: "Turn on the safety sandbox",
-    field: { file: "Settings file", policy: "Rules from", change: "Change" },
+    sheetTitle: "Turn on the safety sandbox and guard",
+    field: { file: "Settings file", policy: "Rules from", hooks: "Guard from", change: "Change" },
+    blocks: "This one approval turns on the sandbox and Vajra's guard, which checks every agent action before it runs.",
+    warning: {
+      sockets_all_open: "Your settings let sandboxed commands open any local socket, including this app's. Vajra keeps your setting; remove it to close that gap.",
+      socket_app_open: "Your settings let sandboxed commands open a socket in this app's data folder. Vajra keeps your setting; remove that entry to close the gap.",
+    } as Record<string, string>,
+    warningOther: "One of your sandbox settings stays as it is and weakens the sandbox.",
+    recovered: "The last change was interrupted before Vajra could check it. It has now been finished:",
+    settingsChanged: "Your settings file was edited while Vajra was checking, so Vajra kept your edit instead of putting the old file back. Review your settings, or restore the copy below.",
     newFile: "New file",
     changes: (n: number) => (n === 1 ? "1 change" : `${n} changes`),
     diffLabel: "Changes to your agent settings file",
@@ -1562,10 +1592,10 @@ export const S = {
     consentHint: "Vajra copies your settings file first, then checks the result. If the check fails, your old file is put back.",
     busy: "A run, session or terminal is open. Close them, then check again.",
     checkAgain: "Check again",
-    already: "The safety sandbox is already on.",
+    already: "The safety sandbox and guard are already on.",
     outcome: {
-      applied: "The safety sandbox is on. Vajra's check confirms agents can't write this app's data.",
-      not_active: "Your settings already have Vajra's rules, but the check doesn't confirm the sandbox is on. See the lines below.",
+      applied: "The safety sandbox and guard are on. Vajra's check confirms agents can't write this app's data and every agent action is checked.",
+      not_active: "Your settings already have Vajra's rules, but the check doesn't confirm the sandbox and guard are on. See the lines below.",
       rolled_back: "The check didn't pass, so your old settings file was put back. Nothing else changed.",
       broken: "The change couldn't be confirmed or undone. Restore your settings file from the copy below.",
     } as Record<string, string>,
@@ -1576,9 +1606,14 @@ export const S = {
       engine_missing: "Install the engine first: the safety rules come with it.",
       policy_unreadable: "The engine's safety rules can't be read. Repair the engine in Setup, then review again.",
       policy_unsupported: "The installed engine has safety rules this app doesn't know. Update Vajra Desktop.",
+      policy_changed: "The installed engine's safety rules aren't the ones this app ships. Install the engine again in Setup, then review again.",
+      hooks_changed: "The installed engine's guard isn't the one this app ships. Install the engine again in Setup, then review again.",
+      hook_script_changed: "One of the installed engine's guard scripts isn't the one this app ships. Install the engine again in Setup, then review again.",
+      hooks_unreadable: "The engine's guard can't be read. Repair the engine in Setup, then review again.",
+      policy_refused: "The engine's safety rules would loosen the sandbox, so Vajra won't apply them. Install the engine again in Setup.",
       settings_link: "Your agent settings file is a link to another file, so Vajra won't write through it. Replace the link with the file itself, then review again.",
       settings_unreadable: "Your agent settings file isn't valid settings Vajra can read. Fix or move it, then review again.",
-      settings_conflict: "A sandbox setting in your agent settings file is in a form Vajra doesn't recognise, so Vajra won't overwrite it. Remove that setting, then review again.",
+      settings_conflict: "A sandbox or hooks setting in your agent settings file is in a form Vajra doesn't recognise, so Vajra won't overwrite it. Remove that setting, then review again.",
     } as Record<string, string>,
     manualOther: "This change can't be made here right now. Review again after fixing the settings file.",
     refused: {
