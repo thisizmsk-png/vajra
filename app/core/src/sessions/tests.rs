@@ -227,12 +227,19 @@ fn sessions_spawn_rejects_bad_input() {
 #[test]
 fn sessions_respawn_after_exit_reuses_id() {
     let (sup, bus, dir) = setup("respawn");
-    sup.spawn("s-re", spec(&["echo", "one"], &dir)).unwrap();
-    sup.wait("s-re", WAIT).unwrap();
-    wait_lines(&bus, "s-re", |l| !l.is_empty());
-    sup.spawn("s-re", spec(&["echo", "two"], &dir)).unwrap();
-    sup.wait("s-re", WAIT).unwrap();
+    // CI flake: a bare `echo` can exit before its line is read off the terminal, and a wait that only timed out let the
+    // respawn go ahead without "one" on the bus. Each child now prints and then stays alive until the test has seen its
+    // line and drops its release file.
+    let held = |word: &str| spec(&["/bin/sh", "-c", &format!("echo {word}; while [ ! -e go-{word} ]; do sleep 0.02; done")], &dir);
+    sup.spawn("s-re", held("one")).unwrap();
+    let l = wait_lines(&bus, "s-re", |l| !l.is_empty());
+    assert_eq!(l, vec!["one".to_string()], "the first run's line is on the bus before the respawn");
+    std::fs::write(dir.join("go-one"), "").unwrap();
+    assert!(sup.wait("s-re", WAIT).unwrap().is_some(), "the first run exited");
+    sup.spawn("s-re", held("two")).unwrap();
     let l = wait_lines(&bus, "s-re", |l| l.len() >= 2);
+    std::fs::write(dir.join("go-two"), "").unwrap();
+    assert!(sup.wait("s-re", WAIT).unwrap().is_some(), "the second run exited");
     assert_eq!(l, vec!["one".to_string(), "two".to_string()]);
 }
 

@@ -167,6 +167,33 @@ fn releasing_take_overs_turns_every_one_off() {
     app.sup.kill(&stream).unwrap();
 }
 
+/// bhishma-331 L5: with two runs taken over, one release turns both off and both are read only after it.
+#[test]
+fn releasing_take_overs_turns_off_every_taken_over_run() {
+    let t = Tmp::new();
+    let app = t.app();
+    let first = fixture_session(&t, &app);
+    let sid = "7a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+    let second = format!("run-{sid}");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/prompt/permission-session.sh");
+    let cwd = t.0.join("repo");
+    app.sup.spawn(&second, SpawnSpec { argv: vec!["/bin/sh".into(), script.to_string_lossy().into()], cwd: cwd.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
+    lock(&app.runs).insert(second.clone(), super::super::Run { session_id: sid.into(), run_id: "20261201-0901".into(), campaign: "deliver-second".into(), cwd, nonces: Redactor::default() });
+    for s in [&first, &second] {
+        app.take_over(s, true).unwrap();
+        assert!(app.sup.take_over(s).unwrap(), "{s} is taken over");
+    }
+    assert_eq!(app.release_take_overs(), 2, "both are released");
+    for s in [&first, &second] {
+        assert!(!app.sup.take_over(s).unwrap(), "{s} ends with Take over off");
+        assert_eq!(app.run_input(s, "1", false).unwrap_err()["error"], "session_error", "{s} is read only");
+    }
+    assert_eq!(app.release_take_overs(), 0, "nothing is left on");
+    for s in [&first, &second] {
+        app.sup.kill(s).unwrap();
+    }
+}
+
 /// P-03: a Director-General stop request waits in the inbox with the worker it names; confirm or decline takes it out.
 #[test]
 fn a_held_director_general_stop_is_an_inbox_item_until_the_human_decides() {

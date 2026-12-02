@@ -170,6 +170,27 @@ fn a_held_start_leaves_the_proposal_open() {
     app.sup.kill(stream).unwrap();
 }
 
+/// bhishma-332 L1: the core re-runs the Start checks for a proposal too. A failing required check refuses it with its
+/// name and fix before anything is written, and the proposal stays open; once the checks pass it starts.
+#[test]
+fn a_proposal_start_is_refused_while_a_start_check_fails() {
+    let t = Tmp::new();
+    let (app, _) = proposed(&t, &["build the thing"]);
+    let it = proposals(&app).remove(0);
+    let (id, sha) = (it["id"].as_str().unwrap().to_string(), it["proposal_sha256"].as_str().unwrap().to_string());
+    let mut rows = crate::desktop::passing_check_rows();
+    let jq = rows.iter_mut().find(|r| r.name == "jq").unwrap();
+    (jq.ok, jq.detail, jq.fix) = (false, "not found on PATH".into(), "brew install jq".into());
+    *lock(&app.test_check_rows) = Some(rows);
+    let e = app.start_proposal_with(&id, &sha, |_, _| panic!("a failed check starts nothing")).unwrap_err();
+    assert_eq!((code(&e), e["check"].as_str(), e["fix"].as_str()), ("start_checks_failed", Some("jq"), Some("brew install jq")), "{e}");
+    assert_eq!(e["detail"], "jq: not found on PATH", "{e}");
+    assert_eq!(states(&t, "approve"), Vec::<String>::new(), "nothing was written");
+    assert_eq!(proposals(&app).len(), 1, "still waiting for the human");
+    *lock(&app.test_check_rows) = Some(crate::desktop::passing_check_rows());
+    let r = app.start_proposal_with(&id, &sha, |_, _| Ok(json!({"run_id": "20261108-1205"}))).unwrap();
+    assert_eq!(r["state"], "started", "{r}");
+}
 #[test]
 fn dismiss_closes_a_proposal_and_runs_nothing() {
     let t = Tmp::new();
