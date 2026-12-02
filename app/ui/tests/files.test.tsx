@@ -438,6 +438,23 @@ describe("the Files panel", () => {
     }
   });
 
+  it("a focus inside the gap is not dropped: one refetch trails at its end", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const ipc = await panel();
+      const count = () => ipc.calls.filter((c) => c.cmd === "files_changed").length;
+      await vi.waitFor(() => expect(count()).toBe(1));
+      act(() => { window.dispatchEvent(new Event("focus")); });
+      await vi.waitFor(() => expect(count()).toBe(2));
+      act(() => { vi.advanceTimersByTime(1000); window.dispatchEvent(new Event("focus")); window.dispatchEvent(new Event("focus")); });
+      expect(count()).toBe(2);
+      await act(async () => { vi.advanceTimersByTime(FOCUS_REFRESH_MS); });
+      await vi.waitFor(() => expect(count()).toBe(3));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a failed roots load says so and Retry asks again", async () => {
     let fail = true;
     const ipc = await panel({ files_roots: () => { if (fail) throw { error: "io", detail: "busy" }; return ROOTS; } });
