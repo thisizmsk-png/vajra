@@ -242,7 +242,7 @@ export function SafetyBody({ sandbox, guardOff, line, recovered, reload, onAppli
   return (
     <>
       {/* The sentence first here: the change under it is long, and its Apply button sits at its end. */}
-      <Text variant="body-sm">{guardOff ? C.safety.guardWhy : sandbox === "on" ? C.safety.onWhy : C.safety.why}</Text>
+      <Text variant="body-sm">{guardOff ? C.safety.guardWhy : sandbox === "on" ? C.safety.onWhy : sandbox === "weakened" ? C.safety.weakenedWhy : C.safety.why}</Text>
       {recovered && <Recovered r={recovered} />}
       {guardOff && line && <Details label={C.safety.guardDetails}><pre className="v-wel__code" tabIndex={0} aria-label={C.engine.lines}>{line}</pre></Details>}
       {sandbox !== "needsEngine" && <SandboxSheet start reload={reload} autoFocus done={(r) => { setApplied(true); onApplied?.(r); }} />}

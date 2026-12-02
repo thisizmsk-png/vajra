@@ -94,6 +94,28 @@ describe("state of the sandbox", () => {
     expect(at("on", "rolled_back")).toMatchObject({ kind: "warn", ready: false });
     expect(at("on", "applied")).toMatchObject({ kind: "pass", ready: true });
   });
+
+  it("reads the owner's weakening settings as 'your settings weaken this', never On (L4)", () => {
+    const weak = parseSandboxPlan({ ...PLAN, plan: { ...PLAN.plan, changes: [], warnings: [{ path: "sandbox.excludedCommands", code: "weakens", value: ["docker"] }] } });
+    expect(sandboxState(weak.ok ? weak.value : null)).toBe("weakened");
+    const engine = { installed: true, command: "", state: "installed" as const, one_click: true, reason: null, line: null, agents_missing: 0 };
+    const claude = { row: { id: "claude", name: "Claude Code", state: "installed" as const, version: "2.1", path: null, reason_code: null, commands: [], docs_url: "https://x.y", can_sign_in: true, one_click: false }, login: "signed_in" as const, startable: true };
+    const s = derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [claude], engine, sandbox: "weakened" }).steps.safety;
+    expect(s).toMatchObject({ kind: "warn", word: S.welcome.safety.weakenedWord, summary: S.welcome.safety.weakenedSummary });
+    expect(s.summary).not.toBe(S.welcome.safety.onSummary);
+    expect(C.state.weakened).toBe("Your settings weaken this");
+    expect(C.warning.weakens).toBeTruthy();
+  });
+
+  it("keeps a direct apply's non-applied result over a plan that reads On (L9)", () => {
+    const engine = { installed: true, command: "", state: "installed" as const, one_click: true, reason: null, line: null, agents_missing: 0 };
+    const claude = { row: { id: "claude", name: "Claude Code", state: "installed" as const, version: "2.1", path: null, reason_code: null, commands: [], docs_url: "https://x.y", can_sign_in: true, one_click: false }, login: "signed_in" as const, startable: true };
+    const at = (lastApply: "broken" | "rolled_back" | "not_active" | null) => derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [claude], engine, sandbox: "on", lastApply }).steps.safety;
+    expect(at("broken")).toMatchObject({ kind: "fail", ready: false, summary: S.welcome.safety.applyBroken });
+    expect(at("rolled_back")).toMatchObject({ kind: "warn", ready: false, summary: S.welcome.safety.applyUndone });
+    expect(at("not_active")).toMatchObject({ ready: false });
+    expect(at(null)).toMatchObject({ kind: "pass", ready: true });
+  });
 });
 
 function sheet(replies: Record<string, unknown>, reload?: () => Promise<void>) {

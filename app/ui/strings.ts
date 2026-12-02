@@ -351,6 +351,12 @@ export const S = {
       guardDetails: "Turn the guard on with Terminal",
       recoveredBroken: "An interrupted change couldn't be confirmed or undone. Open to see what to do",
       recoveredUndone: "An interrupted change was undone. Open to turn it on again",
+      weakenedWord: "Weakened",
+      weakenedSummary: "Your settings weaken this",
+      weakenedWhy: "Vajra's rules are in, but some of your own sandbox settings weaken them. They are listed below.",
+      applyBroken: "The last change couldn't be confirmed or undone. Open to see what to do",
+      applyUndone: "The last change didn't take. Open to try again",
+      doctorOff: "Vajra's check says the sandbox is off",
     },
     agents: {
       title: "Agents",
@@ -1538,7 +1544,7 @@ export const S = {
   sandbox: {
     title: "Safety sandbox",
     lede: "A setting on this Mac that keeps agents out of files outside your project, including this app's data. Vajra needs it before agents run.",
-    state: { on: "On", off: "Off", unknown: "Not checked", needsEngine: "Needs the engine" },
+    state: { on: "On", off: "Off", unknown: "Not checked", needsEngine: "Needs the engine", weakened: "Your settings weaken this" },
     review: "Review the change",
     reviewing: "Reading your agent settings and Vajra's safety rules",
     sheetTitle: "Turn on the safety sandbox and guard",
@@ -1547,6 +1553,7 @@ export const S = {
     warning: {
       sockets_all_open: "Your settings let sandboxed commands open any local socket, including this app's. Vajra keeps your setting; remove it to close that gap.",
       socket_app_open: "Your settings let sandboxed commands open a socket in this app's data folder. Vajra keeps your setting; remove that entry to close the gap.",
+      weakens: "This setting of yours weakens the sandbox. Vajra keeps it; remove it to close the gap.",
     } as Record<string, string>,
     warningOther: "One of your sandbox settings stays as it is and weakens the sandbox.",
     recovered: "The last change was interrupted before Vajra could check it. It has now been finished:",

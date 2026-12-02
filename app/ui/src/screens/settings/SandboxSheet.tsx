@@ -45,10 +45,12 @@ export function useSandboxPlan(on = true) {
 }
 
 /** On when the policy is already merged (no changes left); a manual answer for a missing engine is its own state. */
-export function sandboxState(a: SandboxAnswer | null): "on" | "off" | "unknown" | "needsEngine" {
+export function sandboxState(a: SandboxAnswer | null): "on" | "off" | "unknown" | "needsEngine" | "weakened" {
   if (!a) return "unknown";
   if (a.kind === "manual") return a.code === "engine_missing" ? "needsEngine" : "off";
-  return a.plan.changes.length === 0 ? "on" : "off";
+  if (a.plan.changes.length > 0) return "off";
+  // bhishma-327 L4: Vajra's rules are all in, but the owner's own settings weaken them: never plainly On.
+  return a.plan.warnings.length > 0 ? "weakened" : "on";
 }
 
 /** The sheet. `start` opens it on its plan at once (the Director-General's action); `done` fires after an apply with
@@ -165,7 +167,7 @@ export function SandboxPanel() {
   // Once an apply ran, the sheet stays so its result (the check's lines, the backup, the restart note) is still there
   // after the refreshed state reads On.
   const [applied, setApplied] = useState(false);
-  const chip = state === "on" ? "installed" : state === "off" ? "broken" : "manual";
+  const chip = state === "on" ? "installed" : state === "off" || state === "weakened" ? "broken" : "manual";
   return (
     <section aria-labelledby="v-settings-sandbox" className="v-panel v-settings__checks">
       <div className="v-panel__bar">

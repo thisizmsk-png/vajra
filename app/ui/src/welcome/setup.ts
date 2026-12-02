@@ -34,7 +34,8 @@ export function sandboxOf(f: Facts): Read<Sandbox> {
   const a: SandboxAnswer | null = f.sandbox;
   if (!a) return f.settled ? "unknown" : "loading";
   if (a.kind === "manual") return a.code === "engine_missing" ? "needsEngine" : "off";
-  return a.plan.changes.length === 0 ? "on" : "off";
+  if (a.plan.changes.length > 0) return "off";
+  return a.plan.warnings.length > 0 ? "weakened" : "on";
 }
 
 /** The Start checks the five steps already cover: each of these is some step's business, never a second message. */
@@ -48,7 +49,12 @@ export type Setup = Model & {
 };
 
 export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
-  const m = derive({ picked, notGit, tools: toolsOf(f.pre), agents: agentsOf(f), engine: engineOf(f), sandbox: sandboxOf(f), recovered: f.sandboxRecovered?.outcome });
+  const last = f.sandboxLastApply?.outcome;
+  const m0 = derive({ picked, notGit, tools: toolsOf(f.pre), agents: agentsOf(f), engine: engineOf(f), sandbox: sandboxOf(f), recovered: f.sandboxRecovered?.outcome, lastApply: last && last !== "applied" ? last : null });
+  // L9: the safety step reads On from the plan, so the doctor's sandbox row is required too: a clear "off" from it
+  // (checked, not just unread) overrides the plan. That row is the safety step's business, never a second message.
+  const sbxRow = f.pre?.rows.find((r) => r.name === "sandbox");
+  const m = m0.steps.safety.ready && sbxRow && !sbxRow.ok && sbxRow.checked !== false ? reStep(m0, { ...m0.steps.safety, kind: "warn", word: S.welcome.word.warn, summary: S.welcome.safety.doctorOff, ready: false }) : m0;
   // Only a clear "not registered" counts; a check that was not made never does.
   const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
   const guardOff = m.steps.engine.ready && m.steps.safety.ready && !!hooks && !hooks.ok && hooks.checked !== false;
@@ -57,6 +63,12 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   const C = S.welcome;
   const steps = { ...m.steps, safety: { ...m.steps.safety, kind: "warn" as const, word: C.word.warn, summary: C.safety.guardSummary, ready: false } };
   return { steps, first: STEPS.find((s) => !steps[s].ready) ?? null, ready: STEPS.filter((s) => steps[s].ready).length, loading: m.loading, guardOff, other };
+}
+
+/** The model with its safety step replaced, its blocker and count worked out again. */
+function reStep(m: Model, safety: Model["steps"]["safety"]): Model {
+  const steps = { ...m.steps, safety };
+  return { ...m, steps, first: STEPS.find((s) => !steps[s].ready) ?? null, ready: STEPS.filter((s) => steps[s].ready).length };
 }
 
 /** Setup is finished: all five steps, nothing else failing, nothing unread. */
