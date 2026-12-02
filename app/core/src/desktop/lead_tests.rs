@@ -2251,6 +2251,18 @@ fn an_apply_cut_short_by_a_crash_is_finished_on_the_next_plan() {
     let journal = json!({"after": sha(&prep.after), "before": sha(b"{\"model\": \"a\"}"), "backup": "settings-5.json", "blocks": ["sandbox", "hooks"]});
     std::fs::write(backups.join("pending.json"), journal.to_string()).unwrap();
     std::fs::write(&settings, &prep.after).unwrap();
+    // bhishma-327 L4: while something is live, or an install holds the engine exclusion, a plan never runs the
+    // recovery that may write the settings file; the journal waits.
+    app.set_terminals_live(Arc::new(|| true));
+    assert!(app.sandbox_plan().unwrap().get("recovered").is_none());
+    assert!(backups.join("pending.json").exists());
+    assert_eq!(std::fs::read(&settings).unwrap(), prep.after);
+    app.set_terminals_live(Arc::new(|| false));
+    {
+        let _held = app.engine_excl.write().unwrap();
+        assert!(app.sandbox_plan().unwrap().get("recovered").is_none());
+        assert!(backups.join("pending.json").exists());
+    }
     // The doctor doesn't confirm it, so the next plan puts the old file back and says so.
     let p = app.sandbox_plan().unwrap();
     assert_eq!((p["recovered"]["outcome"].as_str(), p["recovered"]["reason"].as_str()), (Some("rolled_back"), Some("recovered")), "{p}");

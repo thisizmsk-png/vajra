@@ -910,24 +910,91 @@ fn a_save_landing_during_the_restore_publish_is_kept() {
     let p = h.prepared();
     let path = h.settings();
     let r = apply(&h.home(), &h.data(), &p, 1, &|| {
-        // Armed after the apply's own write: the next settings publish is the rollback's.
+        // A save that lands after the old bytes are staged, right before the swap: it is what gets swapped out,
+        // so it is swapped straight back and kept.
         let path = path.clone();
-        fsx::BEFORE_ATOMIC_PUBLISH.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        BEFORE_RESTORE_SWAP.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
             std::fs::write(path, b"{\"saved\":\"during restore\"}").unwrap();
         })));
         neither()
     });
     assert_eq!(std::fs::read(h.settings()).unwrap(), b"{\"saved\":\"during restore\"}");
     assert_eq!((r.outcome, r.reason), ("broken", Some("settings_changed")));
-    let names: Vec<_> = std::fs::read_dir(h.home().join(".claude")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    assert!(names.iter().all(|n| !n.ends_with(".aside") && !n.ends_with(".tmp")), "{names:?}");
-    // With no interference the rollback still lands the old bytes and leaves nothing aside.
+    let side = |h: &Home| -> Vec<String> {
+        std::fs::read_dir(h.home().join(".claude")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(".settings")).collect()
+    };
+    assert!(side(&h).is_empty(), "{:?}", side(&h));
+    // With no interference the rollback still lands the old bytes and leaves no side file.
     let h = Home::new();
     let old = h.write_settings(&json!({"model": "a"}));
     assert_eq!(apply(&h.home(), &h.data(), &h.prepared(), 1, &neither).outcome, "rolled_back");
     assert_eq!(std::fs::read(h.settings()).unwrap(), old);
-    let names: Vec<_> = std::fs::read_dir(h.home().join(".claude")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    assert!(names.iter().all(|n| !n.ends_with(".aside")), "{names:?}");
+    assert!(side(&h).is_empty(), "{:?}", side(&h));
+}
+
+/// bhishma-335 N1: a rollback over an existing file never leaves a moment with no settings file: the old bytes are
+/// staged first and exchanged in with one swap rename.
+#[test]
+fn a_rollback_never_leaves_the_settings_file_missing() {
+    let h = Home::new();
+    let old = h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let path = h.settings();
+    let missing = std::rc::Rc::new(std::cell::Cell::new(false));
+    let r = apply(&h.home(), &h.data(), &p, 1, &|| {
+        // Look for a gap at every point the restore could publish from: the staged-publish hook and the swap hook.
+        let (a, b) = (path.clone(), path.clone());
+        let (ma, mb) = (missing.clone(), missing.clone());
+        fsx::BEFORE_ATOMIC_PUBLISH.with(|hook| *hook.borrow_mut() = Some(Box::new(move || ma.set(ma.get() || !a.exists()))));
+        BEFORE_RESTORE_SWAP.with(|hook| *hook.borrow_mut() = Some(Box::new(move || mb.set(mb.get() || !b.exists()))));
+        neither()
+    });
+    fsx::BEFORE_ATOMIC_PUBLISH.with(|hook| hook.borrow_mut().take());
+    assert_eq!(r.outcome, "rolled_back");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), old);
+    assert!(!missing.get(), "the settings file was missing during the rollback");
+}
+
+/// codex-335: a crash inside the rollback, with the old bytes staged and the swap not yet made, leaves the apply's own
+/// file in place (never no file) and the journal, so the next recovery finishes the rollback.
+#[test]
+fn a_crash_inside_the_rollback_leaves_the_file_and_recovery_finishes_it() {
+    let h = Home::new();
+    let old = h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        apply(&h.home(), &h.data(), &p, 1, &|| {
+            BEFORE_RESTORE_SWAP.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("crash inside the rollback"))));
+            neither()
+        })
+    }));
+    assert!(crashed.is_err());
+    assert_eq!(std::fs::read(h.settings()).unwrap(), p.after, "the apply's file must still be there");
+    assert!(h.journal().exists());
+    let r = recover(&h.home(), &h.data(), &neither).expect("the journal is finished");
+    assert_eq!((r.outcome, r.reason), ("rolled_back", Some("recovered")));
+    assert_eq!(std::fs::read(h.settings()).unwrap(), old);
+    assert!(!h.journal().exists());
+}
+
+/// bhishma-335 N2: the rollback's side file has a random name it creates new; a file planted under the old
+/// predictable name is never removed, renamed onto, or published.
+#[test]
+fn a_file_planted_at_a_predictable_side_name_is_never_used() {
+    let h = Home::new();
+    let old = h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let pid = std::process::id();
+    let planted: Vec<PathBuf> = ["aside", "side"].iter().map(|s| h.home().join(format!(".claude/.settings.json.{pid}.{s}"))).collect();
+    for f in &planted {
+        std::fs::write(f, b"{\"planted\": true}").unwrap();
+    }
+    let r = apply(&h.home(), &h.data(), &p, 1, &neither);
+    assert_eq!(r.outcome, "rolled_back");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), old);
+    for f in &planted {
+        assert_eq!(std::fs::read(f).unwrap(), b"{\"planted\": true}", "{}", f.display());
+    }
 }
 
 /// bhishma-332 L10: the crashed apply's bytes are there but the file can't be shown to be its write (a hard link):

@@ -94,7 +94,7 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
     folder: <FolderBody repos={f.repos} picked={picked} onUse={(p) => void use(p)} busy={addBusy} error={addErr} onLookAgain={() => scanRepos(true)} />,
     claude: <ClaudeBody agents={agents} tools={toolsOf(f.pre)} error={f.setupError} reload={refreshFacts} onInstallTools={() => api.installDevTools().then(() => C.claude.toolsStarted)} />,
     engine: <EngineBody engine={engine} reload={refreshFacts} />,
-    safety: <SafetyBody sandbox={sandbox} guardOff={m.guardOff} line={hooksFix} recovered={f.sandboxRecovered} reload={refreshFacts} onApplied={(r) => { noteSandboxApply(r); setHeld("safety"); }} />,
+    safety: <SafetyBody sandbox={sandbox} guardOff={m.guardOff} line={hooksFix} recovered={f.sandboxRecovered} last={f.sandboxLastApply} reload={refreshFacts} onApplied={(r) => { noteSandboxApply(r); setHeld("safety"); }} />,
     agents: <AgentsBody engine={engine} reload={refreshFacts} />,
   };
   return (

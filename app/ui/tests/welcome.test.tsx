@@ -413,6 +413,44 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(screen.queryByText(W.readyLine)).toBeNull();
   });
 
+  it("safety (codex-335): after a retained broken apply the empty plan offers the check again, and a pass clears it", async () => {
+    let applied = 0;
+    boot({ engine: engineRow(true), extra: {
+      sandbox_plan: () => (applied > 0 ? SBX_ON : SBX_OFF),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => {
+        applied += 1;
+        return applied === 1
+          ? { outcome: "broken", reason: "settings_changed", backup: "/b.json", doctor: null }
+          : { outcome: "applied", reason: "nothing_to_change", backup: null, doctor: { active: true, hooks: true, lines: ["PASS  x (denyWrite active)"] } };
+      },
+    } });
+    await pickFirstRepo();
+    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
+    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.applyBroken)).toBeTruthy());
+    // Read the plan again: nothing left to write, so the only way forward is to run the check again.
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.review }));
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.verify }));
+    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.onSummary)).toBeTruthy());
+    expect(applied).toBe(2);
+    expect(await screen.findByText(W.readyLine)).toBeTruthy();
+  });
+
+  it("safety (codex-335): a remounted step with a retained failure keeps the sheet and its check, though the plan reads On", async () => {
+    const { SafetyBody } = await import("../src/welcome/Bodies");
+    setTransport(fakeIpc({ sandbox_plan: SBX_ON }).transport);
+    const broken = { outcome: "broken" as const, reason: "settings_changed", backup: "/b.json", doctor: null };
+    render(<SafetyBody sandbox="on" guardOff={false} line="" recovered={null} last={broken} reload={async () => undefined} />);
+    expect(await screen.findByRole("button", { name: S.sandbox.verify })).toBeTruthy();
+    cleanup();
+    // With nothing retained, an On plan shows no sheet and so no check.
+    setTransport(fakeIpc({ sandbox_plan: SBX_ON }).transport);
+    render(<SafetyBody sandbox="on" guardOff={false} line="" recovered={null} last={null} reload={async () => undefined} />);
+    expect(screen.queryByRole("button", { name: S.sandbox.verify })).toBeNull();
+    expect(screen.queryByRole("button", { name: S.sandbox.review })).toBeNull();
+  });
+
   it("safety (L9): the doctor's sandbox row is required, so a plan that reads On never makes setup Ready when it says off", async () => {
     const SBX_ROW_OFF = { name: "sandbox", ok: false, checked: true, advisory: true, detail: "Off.", fix: "/sandbox" };
     boot({ engine: engineRow(true), sandbox: SBX_ON, pre: { rows: [...GIT_OK, SBX_ROW_OFF], start_enabled: true } });

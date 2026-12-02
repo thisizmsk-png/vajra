@@ -662,33 +662,71 @@ fn restore(home: &Path, before: Option<&[u8]>, written: &[u8], owner: &std::fs::
     if now.as_deref() != Some(written) || !still_our_write(&path, owner, written) {
         return Restored::Kept;
     }
-    // bhishma-327 L5: move our write aside first, then prove the moved file is ours. A save that lands between the
-    // check above and this rename is what gets moved, so it is put back; nothing is written over it.
-    let aside = dir.join(format!(".settings.json.{}.aside", std::process::id()));
-    let _ = std::fs::remove_file(&aside);
-    if std::fs::rename(&path, &aside).is_err() {
-        return Restored::Failed;
+    // bhishma-335 N2: the side file's name is random, created new (never one that was there), so nothing can be
+    // planted under it ahead of time.
+    let Ok(id) = crate::ids::uuid_v4() else { return Restored::Failed };
+    let side = dir.join(format!(".settings.json.{id}.side"));
+    match before {
+        // bhishma-335 N1: stage the old bytes first, then exchange them in with one swap rename, so the settings file
+        // always exists. What was swapped out must be our write (L5); if a save landed since the check above, it is
+        // what got swapped out, so it is swapped straight back and kept.
+        Some(b) => {
+            let staged = fsx::create_new(&side).and_then(|mut f| {
+                use std::io::Write;
+                f.write_all(b)?;
+                f.sync_all()
+            });
+            if staged.is_err() {
+                let _ = std::fs::remove_file(&side);
+                return Restored::Failed;
+            }
+            #[cfg(test)]
+            if let Some(hook) = BEFORE_RESTORE_SWAP.with(|h| h.borrow_mut().take()) {
+                hook();
+            }
+            if swap(&side, &path).is_err() {
+                let _ = std::fs::remove_file(&side);
+                return Restored::Failed;
+            }
+            if still_our_write(&side, owner, written) {
+                let _ = std::fs::remove_file(&side);
+                return if fsx::read_nofollow_capped(&path, SETTINGS_CAP).is_ok_and(|now| now == b) { Restored::Back } else { Restored::Failed };
+            }
+            // Not ours: exchange back, so theirs is the settings file again and the staged old bytes go.
+            if swap(&side, &path).is_ok() {
+                let _ = std::fs::remove_file(&side);
+                return Restored::Kept;
+            }
+            Restored::Failed
+        }
+        // No earlier file: the old state is no file, so the move aside is itself the restore. A file that turns out
+        // not to be ours goes back without replacing anything that appeared there since.
+        None => {
+            if std::fs::rename(&path, &side).is_err() {
+                return Restored::Failed;
+            }
+            if still_our_write(&side, owner, written) {
+                let _ = std::fs::remove_file(&side);
+                return Restored::Back;
+            }
+            if std::fs::hard_link(&side, &path).is_ok() && std::fs::remove_file(&side).is_ok() { Restored::Kept } else { Restored::Failed }
+        }
     }
-    if !still_our_write(&aside, owner, written) {
-        // Not ours: back where it was, without replacing anything that appeared there since.
-        return if std::fs::hard_link(&aside, &path).is_ok() && std::fs::remove_file(&aside).is_ok() { Restored::Kept } else { Restored::Failed };
-    }
-    // Publish the old bytes only where nothing is: a save that appears now is kept and ours is dropped.
-    let published = match before {
-        Some(b) => fsx::write_atomic_new_held(&dir, "settings.json", b).is_ok() && fsx::read_nofollow_capped(&path, SETTINGS_CAP).is_ok_and(|now| now == b),
-        None => std::fs::symlink_metadata(&path).is_err(),
-    };
-    if published {
-        let _ = std::fs::remove_file(&aside);
-        return Restored::Back;
-    }
-    if std::fs::symlink_metadata(&path).is_ok() {
-        let _ = std::fs::remove_file(&aside);
-        return Restored::Kept;
-    }
-    // Nothing published and nothing there: put our write back so the file is never left missing.
-    let _ = std::fs::hard_link(&aside, &path).and_then(|()| std::fs::remove_file(&aside));
-    Restored::Failed
+}
+
+/// Exchange two existing entries atomically (macOS `RENAME_SWAP`): neither name is ever missing.
+fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let ca = std::ffi::CString::new(a.as_os_str().as_bytes())?;
+    let cb = std::ffi::CString::new(b.as_os_str().as_bytes())?;
+    // SAFETY: two NUL-terminated paths.
+    if unsafe { libc::renamex_np(ca.as_ptr(), cb.as_ptr(), libc::RENAME_SWAP) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Model a save landing after the old bytes are staged, immediately before the restore's swap.
+    pub static BEFORE_RESTORE_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// How a rollback ended.

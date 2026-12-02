@@ -8,6 +8,7 @@ import { setTransport } from "../src/ipc";
 import { diffLines, parseSandboxPlan, parseSandboxResult } from "../src/sandboxContract";
 import { SandboxPanel, SandboxSheet, sandboxState } from "../src/screens/settings/SandboxSheet";
 import { failure } from "../src/screens/orch/dgApi";
+import { noteSandboxApply } from "../src/welcome/facts";
 import { derive } from "../src/welcome/model";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
@@ -343,6 +344,32 @@ describe("Settings > Providers > OS sandbox", () => {
     expect(within(panel).getByLabelText(C.doctorLines).textContent).toContain("denyWrite active");
     expect(within(panel).getByText(C.backup("/data/sandbox-backups/settings-1.json"))).toBeTruthy();
     expect(within(panel).getByText(C.restart)).toBeTruthy();
+  });
+
+  // bhishma-335 N5: a broken apply can leave every rule in the file (the doctor didn't confirm, the rollback couldn't
+  // land). Setup's Safety step then fails; the Settings chip must not read On off the plan alone.
+  it("never reads On after a broken apply, even when the plan has no changes left", async () => {
+    let applied = false;
+    setTransport(fakeIpc({
+      sandbox_plan: () => (applied ? { ...PLAN, plan: { ...PLAN.plan, changes: [] } } : PLAN),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => { applied = true; return { outcome: "broken", reason: "restore_failed", backup: "/b.json", doctor: { active: false, hooks: false, lines: [] } }; },
+    }).transport);
+    try {
+      render(<SandboxPanel />);
+      const panel = screen.getByRole("region", { name: C.title });
+      fireEvent.click(await within(panel).findByRole("button", { name: C.review }));
+      fireEvent.click(await within(panel).findByRole("button", { name: C.apply }));
+      await waitFor(() => expect(within(panel).getByText(C.state.failed)).toBeTruthy());
+      expect(within(panel).queryByText(C.state.on)).toBeNull();
+      expect(within(panel).getByText(C.state.failed).getAttribute("data-state")).toBe("broken");
+      // The same rule as setup's Safety step: broken fails, an undone apply is Off, an applied one clears it.
+      expect(sandboxState({ kind: "plan", plan: { ...PLAN.plan, changes: [], warnings: [] } } as never, "broken")).toBe("failed");
+      expect(sandboxState({ kind: "plan", plan: { ...PLAN.plan, changes: [], warnings: [] } } as never, "rolled_back")).toBe("off");
+      expect(sandboxState({ kind: "plan", plan: { ...PLAN.plan, changes: [], warnings: [] } } as never, "applied")).toBe("on");
+    } finally {
+      noteSandboxApply({ outcome: "applied", reason: null, backup: null, doctor: null });
+    }
   });
 });
 

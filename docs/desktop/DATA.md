@@ -136,14 +136,17 @@ the change only if the doctor confirms every block it changed: the denyWrite rul
 registration a PASS with the guard failing closed for the hooks. The PASS counts only if every pinned engine file still
 holds the bytes the plan was checked against once the doctor has run; otherwise the change is rolled back with reason
 `engine_changed`. On a rollback it reads the file again and, only if it is still the file the apply wrote (same
-identity and bytes), moves it aside, checks the moved file is that write, and publishes the old bytes only where no
-file is (or leaves none, when there was no file). A file edited while the doctor ran, or saved while the old bytes were
-being published, is kept as it is and reported `broken` with reason `settings_changed` and the backup to restore by
-hand. A crash after the write leaves the journal; the next plan or apply finishes it by the doctor's verdict (keep, or
-restore from the backup checked against the journal's hash) and the sheet shows how. When the file holds the crashed
-apply's bytes but can't be shown to be its write (a hard link, say), recovery reports `broken` with reason `not_ours`
-and writes nothing. Setup's Safety step keeps an apply that did not land (rolled back or broken) over a later plan that
-reads On, and needs the doctor's sandbox row too: a clear "off" there keeps the step from Ready. One audit line records the outcome, the blocks and the number of changes. The three
+identity and bytes), stages the old bytes in a new side file with a random name and exchanges the two in one swap
+rename, so the settings file is never missing; it then checks the file swapped out is that write, or swaps it straight
+back. With no earlier file, the move aside is itself the restore. A file edited while the doctor ran, or saved while
+the old bytes were being staged, is kept as it is and reported `broken` with reason `settings_changed` and the backup
+to restore by hand. A crash after the write leaves the journal; the next plan or apply finishes it by the doctor's
+verdict (keep, or restore from the backup checked against the journal's hash) and the sheet shows how. Like an apply,
+that recovery runs only while nothing is live and with the engine exclusion held; a busy moment leaves the journal for
+later. When the file holds the crashed apply's bytes but can't be shown to be its write (a hard link, say), recovery
+reports `broken` with reason `not_ours` and writes nothing. Setup's Safety step and the Settings chip keep an apply that
+did not land (rolled back or broken) over a later plan that reads On, and the Safety step needs the doctor's sandbox
+row too: a clear "off" there keeps the step from Ready. One audit line records the outcome, the blocks and the number of changes. The three
 commands (`sandbox_plan`, `sandbox_consent`, `sandbox_apply`) are main-window only; no MCP tool or control message
 reaches them (`app/core/src/providers/install/sandbox.rs`, `app/core/src/desktop/sandbox.rs`).
 

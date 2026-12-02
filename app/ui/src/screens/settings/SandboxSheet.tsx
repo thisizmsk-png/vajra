@@ -9,6 +9,7 @@ import { S } from "../../../strings";
 import { api, isIpcError } from "../../ipc";
 import { diffLines, parseSandboxPlan, parseSandboxResult } from "../../sandboxContract";
 import type { SandboxAnswer, SandboxPlan, SandboxResult } from "../../sandboxContract";
+import { noteSandboxApply, useFacts } from "../../welcome/facts";
 import { LoadingRows, Problem, problemDetail } from "../states";
 import "./sandbox.css";
 
@@ -44,8 +45,12 @@ export function useSandboxPlan(on = true) {
   return { ...s, reload, afterApply };
 }
 
-/** On when the policy is already merged (no changes left); a manual answer for a missing engine is its own state. */
-export function sandboxState(a: SandboxAnswer | null): "on" | "off" | "unknown" | "needsEngine" | "weakened" {
+/** On when the policy is already merged (no changes left); a manual answer for a missing engine is its own state.
+ * `last` is this session's last apply that did not end applied: the setup Safety step's rule (bhishma-335 N5), so a
+ * broken apply whose rules are still in the file never reads On here while setup says it failed. */
+export function sandboxState(a: SandboxAnswer | null, last?: SandboxResult["outcome"] | null): "on" | "off" | "unknown" | "needsEngine" | "weakened" | "failed" {
+  if (last === "broken") return "failed";
+  if (last && last !== "applied") return "off";
   if (!a) return "unknown";
   if (a.kind === "manual") return a.code === "engine_missing" ? "needsEngine" : "off";
   if (a.plan.changes.length > 0) return "off";
@@ -55,7 +60,7 @@ export function sandboxState(a: SandboxAnswer | null): "on" | "off" | "unknown" 
 
 /** The sheet. `start` opens it on its plan at once (the Director-General's action); `done` fires after an apply with
  *  its result; `reload` (the setup step's refresh, same shape as the engine's one-click sheet) runs after any apply. */
-export function SandboxSheet({ start = false, done, reload, autoFocus = false }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean }) {
+export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const titleId = useId();
   const plan = useCallback(() => {
@@ -89,7 +94,26 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false }:
   const recovered = (s.at === "manual" || s.at === "plan") && s.recovered ? <Recovered r={s.recovered} /> : null;
   if (s.at === "manual") return <>{recovered}<Text variant="body-sm" muted>{C.manual[s.code] ?? C.manualOther}</Text></>;
   const p = s.plan;
-  if (s.at === "plan" && p.changes.length === 0) return <>{recovered}<Text variant="body-sm" muted>{C.already}</Text><Warnings p={p} /></>;
+  if (p.changes.length === 0) {
+    // Nothing left to write. After an apply that did not land (`verify`), the rules can be in the file while this
+    // session still holds that failure: the same consented apply on the empty plan only re-runs the check, and an
+    // `applied` answer clears the failure (codex-335).
+    return (
+      <>
+        {recovered}
+        <Text variant="body-sm" muted>{C.already}</Text>
+        <Warnings p={p} />
+        {s.at === "plan" && verify && (
+          <div className="v-setup__actions">
+            <Button size="sm" onClick={() => void apply(p)} disabled={s.busy}>{C.verify}</Button>
+            <Text as="span" variant="body-sm" muted>{C.verifyHint}</Text>
+          </div>
+        )}
+        {s.at === "applying" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.applying}</Text></p>}
+        {s.at === "done" && <Result r={s.result} />}
+      </>
+    );
+  }
   const lines = diffLines(p.changes);
   return (
     <section className="v-setup__sheet v-sbx" aria-labelledby={titleId}>
@@ -163,11 +187,13 @@ function Result({ r }: { r: SandboxResult }) {
 /** Settings > Providers: the sandbox's state and the sheet. */
 export function SandboxPanel() {
   const sb = useSandboxPlan();
-  const state = sandboxState(sb.answer);
+  // The session's last apply, shared with the setup Safety step: after a broken one the chip never reads On.
+  const last = useFacts(false).sandboxLastApply?.outcome ?? null;
+  const state = sandboxState(sb.answer, last);
   // Once an apply ran, the sheet stays so its result (the check's lines, the backup, the restart note) is still there
   // after the refreshed state reads On.
   const [applied, setApplied] = useState(false);
-  const chip = state === "on" ? "installed" : state === "off" || state === "weakened" ? "broken" : "manual";
+  const chip = state === "on" ? "installed" : state === "off" || state === "weakened" || state === "failed" ? "broken" : "manual";
   return (
     <section aria-labelledby="v-settings-sandbox" className="v-panel v-settings__checks">
       <div className="v-panel__bar">
@@ -179,7 +205,7 @@ export function SandboxPanel() {
         {/* No second retry box on the page: "Review the change" below reads the plan again. */}
         {sb.error && <Text variant="body-sm" muted>{`${C.failed} ${sb.error}`}</Text>}
         {sb.recovered && <Recovered r={sb.recovered} />}
-        {(state !== "on" || applied) && <SandboxSheet done={(r) => { setApplied(true); void sb.afterApply(r); }} />}
+        {(state !== "on" || applied) && <SandboxSheet verify={last !== null} done={(r) => { setApplied(true); noteSandboxApply(r); void sb.afterApply(r); }} />}
       </div>
     </section>
   );

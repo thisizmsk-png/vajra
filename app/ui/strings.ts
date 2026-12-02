@@ -1544,7 +1544,7 @@ export const S = {
   sandbox: {
     title: "Safety sandbox",
     lede: "A setting on this Mac that keeps agents out of files outside your project, including this app's data. Vajra needs it before agents run.",
-    state: { on: "On", off: "Off", unknown: "Not checked", needsEngine: "Needs the engine", weakened: "Your settings weaken this" },
+    state: { on: "On", off: "Off", unknown: "Not checked", needsEngine: "Needs the engine", weakened: "Your settings weaken this", failed: "Last change not confirmed" },
     review: "Review the change",
     reviewing: "Reading your agent settings and Vajra's safety rules",
     sheetTitle: "Turn on the safety sandbox and guard",
@@ -1567,6 +1567,8 @@ export const S = {
     busy: "A run, session or terminal is open. Close them, then check again.",
     checkAgain: "Check again",
     already: "The safety sandbox and guard are already on.",
+    verify: "Run the check again",
+    verifyHint: "Your settings already have Vajra's rules, but the last change wasn't confirmed. This writes nothing; it only checks again.",
     outcome: {
       applied: "The safety sandbox and guard are on. Vajra's check confirms agents can't write this app's data and every agent action is checked.",
       not_active: "Your settings already have Vajra's rules, but the check doesn't confirm the sandbox and guard are on. See the lines below.",
