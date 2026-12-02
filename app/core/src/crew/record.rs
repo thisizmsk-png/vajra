@@ -139,12 +139,33 @@ pub fn parse_codex(v: &Value) -> Option<Vec<StreamLine>> {
                     .ok()
                     .and_then(|o| o.get("output").and_then(Value::as_str).map(str::to_string))
                     .unwrap_or_else(|| s.clone()),
-                Some(o) => o.get("content").or_else(|| o.get("output")).and_then(Value::as_str).unwrap_or_default().to_string(),
+                Some(o) => output_text(o.get("content").or_else(|| o.get("output")).unwrap_or(o))?,
                 None => String::new(),
             };
             line(LineKind::ToolResult, text)
         }
         _ => Some(Vec::new()),
+    }
+}
+
+/// The text of a Codex tool output value: a string, or an array of content blocks (an MCP tool's result without
+/// structured content is persisted as `input_text` blocks; PR 346 review), their texts joined by newlines. A non-text
+/// block (an image) is named, not dropped silently. Any other shape is `None`: the thread switches to the raw view
+/// rather than lose the result.
+fn output_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Array(blocks) => Some(
+            blocks
+                .iter()
+                .map(|b| match b.get("text").and_then(Value::as_str) {
+                    Some(t) => Some(t.to_string()),
+                    None => b.get("type").and_then(Value::as_str).map(|ty| format!("[{ty}]")),
+                })
+                .collect::<Option<Vec<_>>>()?
+                .join("\n"),
+        ),
+        _ => None,
     }
 }
 
@@ -219,6 +240,13 @@ mod codex_tests {
         assert_eq!(one(out), vec!["[result] total 0"]);
         let plain = json!({"type": "response_item", "payload": {"type": "function_call_output", "output": "plain text"}});
         assert_eq!(one(plain), vec!["[result] plain text"]);
+        // PR 346 review: an MCP tool's result without structured content is an array of text blocks.
+        let blocks = json!({"type": "response_item", "payload": {"type": "function_call_output", "output": [{"type": "input_text", "text": "error: tool failed"}, {"type": "input_text", "text": "second"}]}});
+        assert_eq!(one(blocks), vec!["[result] error: tool failed\nsecond"]);
+        let image = json!({"type": "response_item", "payload": {"type": "function_call_output", "output": [{"type": "input_image", "image_url": "data:x"}]}});
+        assert_eq!(one(image), vec!["[result] [input_image]"]);
+        let odd = json!({"type": "response_item", "payload": {"type": "function_call_output", "output": {"weird": 1}}});
+        assert!(parse_codex(&odd).is_none(), "an output shape it can't read switches to raw, never drops silently");
         assert!(one(json!({"type": "response_item", "payload": {"type": "reasoning"}})).is_empty(), "reasoning is not shown");
         assert!(one(json!({"type": "turn_context", "payload": {}})).is_empty());
         assert!(parse_codex(&json!({"type": "something_new"})).is_none(), "an unknown top-level shape switches to raw");
