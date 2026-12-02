@@ -159,8 +159,20 @@ function Frame() {
   const onLauncher = route.screen === "orch" && !!route.params.new;
   useEffect(() => {
     if (!adding || !onLauncher) return;
-    const field = main.current?.querySelector<HTMLElement>(".v-launch__repo input");
-    if (field) { field.focus(); setAdding(false); }
+    const root = main.current;
+    if (!root) return;
+    const take = () => {
+      const field = root.querySelector<HTMLElement>(".v-launch__repo input");
+      if (!field) return false;
+      field.focus();
+      setAdding(false);
+      return true;
+    };
+    if (take()) return;
+    // The launcher is a lazy chunk: on a first open its field mounts after this effect. The request waits for it.
+    const watch = new MutationObserver(() => { if (take()) watch.disconnect(); });
+    watch.observe(root, { childList: true, subtree: true });
+    return () => watch.disconnect();
   }, [adding, onLauncher]);
 
   const goProject = (id: string) => go(PORTABLE.has(route.screen) ? route.screen : "orch", route.screen === "settings" ? route.params : {}, id);
