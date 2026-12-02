@@ -6705,6 +6705,36 @@ fn a_seated_launch_checks_only_the_rows_its_harnesses_use() {
     assert!(!t.0.join("data/runs/20261112-0951/core.json").exists() && !t.0.join("data/runs/20261112-0952/core.json").exists(), "a refused start records nothing");
 }
 
+/// bhishma on #337 (M1): every name the seated gate requires is a real preflight row, so a typo cannot disable a check;
+/// and the sandbox row is advisory, so a seated Claude Code start with the sandbox off is allowed.
+#[test]
+fn the_seated_gate_names_real_rows_and_the_sandbox_row_stays_advisory() {
+    // Every row the preflight can show: the real checks, plus the two shown only when they fail, made to fail here (a
+    // projects folder that is a symbolic link, and agents off).
+    let t = Tmp::new();
+    break_baseline(&t.0.join("data"));
+    let elsewhere = t.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::rename(t.0.join("data/projects"), t.0.join("projects-moved")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, t.0.join("data/projects")).unwrap();
+    let broken = t.app();
+    *lock(&broken.test_check_rows) = None;
+    let pf = broken.preflight().unwrap();
+    let names: Vec<String> = pf["rows"].as_array().unwrap().iter().filter_map(|r| r["name"].as_str().map(String::from)).collect();
+    for n in super::SEATED_ROWS.iter().chain(super::CLAUDE_SEAT_ROWS.iter()) {
+        assert!(names.iter().any(|m| m == n), "{n} is not a preflight row: {names:?}");
+    }
+    assert!(names.iter().any(|m| m == "sandbox"), "{names:?}");
+    drop(broken);
+    let t = Tmp::new();
+    let app = t.app();
+    // A seated Claude Code start with the sandbox off and every other row passing is allowed.
+    let mut rows = super::passing_check_rows();
+    rows.push(crate::vajra::preflight::Row { name: "sandbox".into(), ok: false, detail: "Off".into(), fix: "/sandbox".into(), advisory: true, checked: true });
+    *lock(&app.test_check_rows) = Some(rows);
+    assert_eq!(app.start_gate(super::GateKind::Seated(&[crate::adapter::Engine::Claude])), Ok(()));
+}
+
 /// bhishma on #337, L1: a resume launches a harness too, so it is refused by a failing Start check like a start is.
 #[test]
 fn resume_run_is_refused_while_a_start_check_fails() {

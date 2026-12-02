@@ -3411,7 +3411,13 @@ pub(crate) enum GateKind<'a> {
 /// The rows every seated run needs, whatever its harnesses.
 const SEATED_ROWS: [&str; 3] = ["Projects folder", "Git settings for agents", "git"];
 /// The rows a seated run needs when one of its seats runs Claude Code.
-const CLAUDE_SEAT_ROWS: [&str; 2] = ["claude", "OS sandbox"];
+///
+/// bhishma on #337 (M1), no policy change: the `sandbox` row is advisory for every start, classic and seated, the same
+/// as on the Start screen, so it is not listed here and never blocks a launch; requiring it is an open owner decision.
+/// A Claude Code seat also skips the doctor and hooks rows: the seat's own settings register the guard hook with
+/// `onFailure: block`, so a missing guard fails closed. Every name in these lists must be a real preflight row (a test
+/// pins it), so a typo cannot silently drop a check.
+const CLAUDE_SEAT_ROWS: [&str; 1] = ["claude"];
 
 /// The gate's answer on a `preflight` result for a launch of `kind`: `Ok` or `start_checks_failed`, naming the first
 /// failing required row of that kind, its detail and its fix. Advisory rows never block.
