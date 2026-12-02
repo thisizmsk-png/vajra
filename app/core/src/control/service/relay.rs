@@ -57,11 +57,27 @@ impl Service {
         }
     }
 
-    /// bhishma on #300, L4: the Director-General messages or redirects a worker only inside an owner turn, once per
-    /// worker per turn, like a relay. Text it read in a Run lead or worker tail could otherwise talk it into steering a
-    /// worker on its own. A run's own Lead (not project-bound) is not gated here. `send` is the message or redirect.
+    /// A run's own Lead was handed the owner's chat message as `ask_id`: until `end_run_owner_turn`, it may message or
+    /// redirect each of that run's workers once (V162-1). Its budget is its own, apart from the project's
+    /// Director-General's.
+    pub fn begin_run_owner_turn(&mut self, run_id: &str, ask_id: &str) {
+        self.run_turns.insert(run_id.to_string(), OwnerTurn { ask_id: ask_id.to_string(), relayed: Vec::new(), steered: Vec::new() });
+    }
+
+    /// That turn ended. Only the turn that began is ended.
+    pub fn end_run_owner_turn(&mut self, run_id: &str, ask_id: &str) {
+        if self.run_turns.get(run_id).is_some_and(|t| t.ask_id == ask_id) {
+            self.run_turns.remove(run_id);
+        }
+    }
+
+    /// bhishma on #300, L4, and V162-1: every Lead-actor message or redirect to a worker needs an owner turn, once per
+    /// worker per turn, like a relay. Text a Lead read in a Run lead or worker tail could otherwise talk it into
+    /// steering a worker on its own, and a caller that is no Lead at all (a worker under a Service root) must never get
+    /// an unmetered steer. A project's Director-General spends its project's turn; any other caller spends the turn of
+    /// the run it is bound to (`begin_run_owner_turn`). With no such turn it is refused. `send` is the message or
+    /// redirect.
     pub(super) fn owner_turn_steer(&mut self, worker: &str, send: impl FnOnce(&mut Self) -> Result<Value>) -> Result<Value> {
-        let Some((project, _)) = self.bound_project.clone() else { return send(self) };
         // The count is kept per resolved worker, never per name (bhishma on #308, N1): one worker answers to its agent
         // id, the `agent:` form, its task id or suffix and its engine id. A core worker has one name, `core:<ticket>`.
         // A name that resolves to nothing keeps itself as the key; its send fails and records nothing.
@@ -69,16 +85,25 @@ impl Service {
             Some(_) => worker.to_string(),
             None => self.resolve(worker).map(|(sid, w)| format!("{sid}/{}", w.key())).unwrap_or_else(|_| worker.to_string()),
         };
-        match self.owner_turns.get(&project) {
+        match self.steer_turn() {
             None => return Err(ControlError::RelayRefused(NO_OWNER_TURN)),
             Some(t) if t.steered.contains(&key) => return Err(ControlError::RelayRefused(ONE_PER_WORKER)),
             Some(_) => {}
         }
         let out = send(self)?;
-        if let Some(t) = self.owner_turns.get_mut(&project) {
+        if let Some(t) = self.steer_turn() {
             t.steered.push(key);
         }
         Ok(out)
+    }
+
+    /// The owner turn a Lead steer now spends: the bound project's, else the bound run's, else none.
+    fn steer_turn(&mut self) -> Option<&mut OwnerTurn> {
+        match (&self.bound_project, &self.bound_run) {
+            (Some((p, _)), _) => self.owner_turns.get_mut(p),
+            (None, Some(r)) => self.run_turns.get_mut(r),
+            (None, None) => None,
+        }
     }
 
     /// `message_run_lead`: the bound Director-General passes `text` to `run_id`'s Run lead. Queued when an owner turn
@@ -352,7 +377,7 @@ pub(super) const PLAN_WAITING: &str = "a plan of this run waits for the owner's 
 pub(super) const NO_LIVE_WORKERS: &str = "the run has no live task worker yet; a message can go once its Run lead has started its workers";
 pub(super) const ONE_PENDING: &str = "a message to this Run lead is still waiting to be delivered";
 pub(super) const ONE_PER_TURN: &str = "this owner message already sent one message to this Run lead";
-pub(super) const NO_OWNER_TURN: &str = "no owner message covers this; the Director-General messages a worker only while answering the owner";
+pub(super) const NO_OWNER_TURN: &str = "no owner message covers this; a Lead messages a worker only while answering the owner";
 pub(super) const ONE_PER_WORKER: &str = "this owner message already sent one message to this worker";
 /// The owner turn a confirmed held relay records: the owner's own approval, not a chat turn.
 const OWNER_CONFIRMED: &str = "owner_confirmed";

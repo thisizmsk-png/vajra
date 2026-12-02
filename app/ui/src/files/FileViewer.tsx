@@ -4,7 +4,7 @@
 // get a note. A changed file can show its changes: line marks always, and what it held at the base only once the
 // engine has checked that content for the signing key (otherwise a notice says why it is hidden).
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AlertDialog, SegmentedControl } from "../../components/ui/base";
+import { SegmentedControl } from "../../components/ui/base";
 import { VirtualList } from "../../components/ui/desktop";
 import { S } from "../../strings";
 import { ErrorBoundary } from "../ErrorBoundary";
@@ -14,7 +14,7 @@ import { filesApi } from "./api";
 import type { Change, FileDiff, FileRead } from "./api";
 import type { Line } from "./code";
 import { Bitmap } from "./Bitmap";
-import { isLocalAddress, textMismatch } from "./links";
+import { LinkConfirm } from "./LinkConfirm";
 import { formatSize, fromBase64, hasSummary, prettyJson, summarize } from "./manifest";
 import { tooNested } from "./nesting";
 
@@ -215,34 +215,6 @@ function ChangesView({ projectId, worktree, path, change, refresh = 0 }: { proje
         <CodeView key="now" text={d.text} path={path} marks={marks} label={path} />
       )}
     </>
-  );
-}
-
-/** The confirm-before-browser dialog for a web link in Markdown (the core refuses any scheme but http(s) as well). */
-function LinkConfirm({ link, onDone }: { link: { url: string; text: string } | null; onDone: () => void }) {
-  const [failed, setFailed] = useState(false);
-  const url = link?.url ?? null;
-  useEffect(() => setFailed(false), [url]);
-  // Before the browser: text that names another site than the address, and an address on this computer or network.
-  const mismatch = !!link && textMismatch(link.text, link.url);
-  const local = !!url && isLocalAddress(url);
-  return (
-    <AlertDialog
-      open={!!url}
-      title={S.files.md.linkTitle}
-      confirmLabel={S.files.md.linkOpen}
-      onCancel={onDone}
-      onConfirm={() => {
-        if (!url) return;
-        filesApi.openLink(url).then(onDone, () => setFailed(true));
-      }}
-    >
-      <p>{S.files.md.linkBody}</p>
-      <p className="v-files__url">{url}</p>
-      {mismatch && link && <p role="alert" className="v-files__error">{S.files.md.linkMismatch(link.text)}</p>}
-      {local && <p role="alert" className="v-files__error">{S.files.md.linkLocal}</p>}
-      {failed && <p role="alert" className="v-files__error">{S.files.md.linkFailed}</p>}
-    </AlertDialog>
   );
 }
 

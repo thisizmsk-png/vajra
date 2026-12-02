@@ -455,6 +455,8 @@ fn lead_mcp_audit_line_per_call() {
         ("stop_worker", json!({"worker": "bhima"})),
     ];
     for (tool, args) in &calls {
+        // Each steer in its own owner turn of the run (V162-1: one per worker per turn).
+        s.begin_run_owner_turn("20261105-1810", &format!("ask-{tool}"));
         s.call_tool(tool, args).unwrap();
     }
     // A failed call is not an action and gets no line.

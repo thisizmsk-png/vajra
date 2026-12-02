@@ -98,6 +98,8 @@ fn a_lead_bound_to_run_a_never_sees_or_steers_run_b() {
     let names: Vec<&str> = list["workers"].as_array().unwrap().iter().map(|w| w["worker"].as_str().unwrap()).collect();
     assert_eq!(names, vec!["aaaa0000aaaa0000a"]);
     assert!(s.call_tool_for_run(Some(RUN_A), "list_workers", &json!({"run_id": RUN_B})).unwrap()["workers"].as_array().unwrap().is_empty());
+    // Inside its own run's owner turn, so the steers below reach the worker lookup.
+    s.begin_run_owner_turn(RUN_A, "01JD0000000000000000000001");
     for (tool, args) in [
         ("inspect_worker", json!({"worker": "bbbb0000bbbb0000b"})),
         ("message_worker", json!({"worker": "bbbb0000bbbb0000b", "text": "x"})),
@@ -106,7 +108,8 @@ fn a_lead_bound_to_run_a_never_sees_or_steers_run_b() {
     ] {
         assert!(matches!(s.call_tool_for_run(Some(RUN_A), tool, &args), Err(ControlError::WorkerNotFound)), "{tool}");
     }
-    // Its own run's `t1` is not ambiguous for it: the other session is out of its scope.
+    // Its own run's `t1` is not ambiguous for it: the other session is out of its scope. A steer needs its run's owner
+    // turn (V162-1), opened above.
     s.call_tool_for_run(Some(RUN_A), "message_worker", &json!({"worker": "t1", "text": "x"})).unwrap();
     assert_eq!((count(&dir, A, "queue"), count(&dir, B, "queue")), (1, 0));
     let _ = fs::remove_dir_all(&dir);

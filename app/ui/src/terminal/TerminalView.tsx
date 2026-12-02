@@ -3,8 +3,10 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { S } from "../../strings";
+import { isWebAddress, LinkConfirm } from "../files/LinkConfirm";
+import type { WebLink } from "../files/LinkConfirm";
 import { api, errorText, isIpcError } from "../ipc";
 import type { TermMsg } from "../ipc";
 import { createInput } from "./input";
@@ -53,6 +55,8 @@ export default function TerminalView({ cwd, signIn, attachId, active, focusToken
   onStateRef.current = onState;
   const onActivityRef = useRef(onActivity);
   onActivityRef.current = onActivity;
+  const [link, setLink] = useState<WebLink | null>(null);
+  const onLinkRef = useRef(setLink);
   const idRef = useRef<number | null>(null);
   const sentVisible = useRef<boolean | null>(null);
   const tellRef = useRef<((id: number, visible: boolean) => void) | null>(null);
@@ -67,6 +71,15 @@ export default function TerminalView({ cwd, signIn, attachId, active, focusToken
       fontSize: 12,
       theme: theme(),
       allowProposedApi: false,
+      // V162-5: a hyperlink a program prints (OSC 8) never goes to xterm's own handler, which asks with the browser's
+      // confirm and then opens the address in a new window, any scheme. Only a web address is offered, through the same
+      // confirm dialog and core opener as a Markdown link; anything else is ignored.
+      linkHandler: {
+        allowNonHttpProtocols: false,
+        activate: (_e, uri) => {
+          if (isWebAddress(uri)) onLinkRef.current({ url: uri, text: uri });
+        },
+      },
     });
     const fitter = new FitAddon();
     t.loadAddon(fitter);
@@ -212,5 +225,16 @@ export default function TerminalView({ cwd, signIn, attachId, active, focusToken
     if (active && focusToken > 0) term.current?.focus();
   }, [active, focusToken]);
 
-  return <div ref={host} className="v-term__host" hidden={!active} />;
+  return (
+    <>
+      <div ref={host} className="v-term__host" hidden={!active} />
+      <LinkConfirm
+        link={link}
+        onDone={() => {
+          setLink(null);
+          term.current?.focus();
+        }}
+      />
+    </>
+  );
 }

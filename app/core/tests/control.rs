@@ -351,6 +351,7 @@ fn source_from_actor() {
     assert!(matches!(forged, Err(ControlError::InvalidArgs(_))), "{forged:?}");
     let forged = s.call_tool("message_worker", &json!({"worker": AID, "text": "forged", "actor": "human-via-desktop"}));
     assert!(matches!(forged, Err(ControlError::InvalidArgs(_))));
+    s.begin_run_owner_turn(RUN, "ask-1");
     s.call_tool("redirect_worker", &json!({"worker": AID, "text": "lead via socket"})).unwrap();
 
     let q = queue_entries(&h);
@@ -1055,6 +1056,7 @@ fn reconciliation() {
 
     // Delivered message (hook writes the audit line), an expired one, a stop
     // that blocked a call, a human resume, and Lead MCP calls with guard lines.
+    s.begin_run_owner_turn(RUN, "ask-1");
     let m = s.call_tool("message_worker", &json!({"worker": AID, "text": "hello"})).unwrap();
     let id = m["action_id"].as_str().unwrap().to_string();
     let now = vajra_desktop::control::time::iso_secs(SystemTime::now());
@@ -1156,7 +1158,10 @@ fn worker_finished_expires_its_messages() {
 // ---------------------------------------------------------------- MCP
 
 fn mcp_session(h: &Home, lines: &[Value]) -> Vec<Value> {
-    let svc = Arc::new(Mutex::new(started(h)));
+    let mut s = started(h);
+    // The Lead is answering the owner (V162-1: a steer needs an owner turn of its run).
+    s.begin_run_owner_turn(RUN, "ask-mcp");
+    let svc = Arc::new(Mutex::new(s));
     let sock = short_sock();
     let listener = socket::bind(&sock).unwrap();
     let srv = svc.clone();
