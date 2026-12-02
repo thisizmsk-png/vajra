@@ -3880,6 +3880,8 @@ fn a_cut_verify_run_never_resumes_and_a_cut_diff_stays_viewable() {
     }
     // diff stays viewable: a cut `git diff` keeps its code and partial text and says `truncated`, for the UI's notice.
     let mut app = t.app();
+    // A real repo, so the isolated call finds a work tree (#299: found without running git) before the cut git runs.
+    git_in(&t.home(), &["init", "-q"]);
     app.bridge.git = t.home().join("cut-git.sh");
     cut_exe(&app.bridge.git, "#!/bin/sh", "diff --git a/f b/f\n", 0);
     let d = app.diff(t.home().to_str().unwrap(), "main").unwrap();
