@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTransport } from "../src/ipc";
 import { ProjectsProvider } from "../src/projects/store";
+import { CurrentProject } from "../src/projects/current";
 import { UNSORTED_ID } from "../src/projects/adapter";
 import { attentionText } from "../src/projects/attention";
 import { Inbox } from "../src/screens/inbox/Inbox";
@@ -98,6 +99,36 @@ describe("Inbox lists what needs you, from every project", () => {
     items = [];
     mount();
     expect(await screen.findByText(S.inbox.empty)).toBeTruthy();
+  });
+
+  // Click-through of 1 Dec: an empty inbox is its sentence, not a toolbar, a Refresh and a settings form.
+  it("when nothing needs you, shows no bar, no Refresh and no ping rule, and the text names its scope", async () => {
+    items = [];
+    mount();
+    await screen.findByText(S.inbox.empty);
+    expect(screen.queryByRole("button", { name: S.inbox.refresh })).toBeNull();
+    // The rule is still reachable, but folded away behind its own line.
+    expect(screen.getByRole("region", { name: S.inbox.rule.title }).closest("details")).not.toBeNull();
+    expect(screen.queryByText(S.inbox.title)).toBeNull();
+    // No project in scope: every project. (The project-scoped text is checked below.)
+    expect(screen.getByText(S.inbox.emptyHint)).toBeTruthy();
+  });
+
+  it("inside a project tab, the empty text names that project, not every project", async () => {
+    items = [];
+    mount();
+    cleanup();
+    const here = { project: { schema: "vajra.project/1", id: API, name: "api", root: "/src/api", created: null, archived: null, rev: 0 }, campaigns: [], focus: null, runId: null };
+    render(<ProjectsProvider><CurrentProject.Provider value={here}><Inbox /></CurrentProject.Provider></ProjectsProvider>);
+    expect(await screen.findByText(S.inbox.emptyHintIn("api"))).toBeTruthy();
+    expect(screen.queryByText(S.inbox.emptyHint)).toBeNull();
+  });
+
+  it("with items, still shows the bar and the ping rule", async () => {
+    mount();
+    await screen.findByText("Deploy to staging");
+    expect(screen.getByRole("button", { name: S.inbox.refresh })).toBeTruthy();
+    expect(screen.getByRole("region", { name: S.inbox.rule.title })).toBeTruthy();
   });
 
   it("does no polling of its own: one inbox read at start", async () => {

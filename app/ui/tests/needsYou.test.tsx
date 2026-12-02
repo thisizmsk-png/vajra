@@ -34,7 +34,7 @@ function mount(items: unknown[], rule: PingRule = DEFAULT_PING, opts: { scope?: 
     resume_targets: { targets: { "api-1": { session_id: "s", run_id: "r1", cwd: "/src/api" } } },
     active_runs: { count: 0, runs: [] },
     project_list: { projects: [stored], skipped: 0, truncated: false },
-    inbox: { count: items.length, items },
+    inbox: () => ({ count: items.length, items: [...items] }),
     preferences_read: (a?: Record<string, unknown>) => {
       const id = (a?.projectId as string | null) ?? null;
       return view(rev, current, id, id && opts.quiet?.includes(id) ? { notifications: false } : {});
@@ -80,6 +80,8 @@ describe("The ping rule, visible and editable", () => {
 
   it("Change opens it inline, and Save writes only the ping rule, globally, through the receipt-checked action", async () => {
     const ipc = mount([]);
+    // The rule reads its preferences once it is on screen; Change is enabled only after they arrive.
+    await screen.findByText(S.inbox.rule.summary(6, 2, ["decisions", "questions", "blocked"]));
     fireEvent.click(await screen.findByRole("button", { name: S.inbox.rule.edit }));
     fireEvent.change(screen.getByLabelText(S.inbox.rule.perHour), { target: { value: "2" } });
     fireEvent.change(screen.getByLabelText(S.inbox.rule.batch), { target: { value: "0" } });
@@ -92,8 +94,26 @@ describe("The ping rule, visible and editable", () => {
     expect(screen.getByText(S.inbox.rule.summary(2, 0, ["decisions", "blocked"]))).toBeTruthy();
   });
 
+  // Review of 334: one PingRule instance for the life of the screen, so a half-made edit survives items arriving or clearing.
+  it("keeps a half-made edit when the first item arrives and when the last one clears", async () => {
+    const items: unknown[] = [];
+    const ipc = mount(items);
+    await screen.findByText(S.inbox.rule.summary(6, 2, ["decisions", "questions", "blocked"]));
+    fireEvent.click(await screen.findByRole("button", { name: S.inbox.rule.edit }));
+    fireEvent.change(screen.getByLabelText(S.inbox.rule.perHour), { target: { value: "2" } });
+    items.push(question);
+    act(() => ipc.emit("changed", { streams: ["workers"], snapshot_needed: false, projects: [{ project_id: API, rev: 10 }] }));
+    await screen.findByText("Which key?", undefined, { timeout: 3000 });
+    expect((screen.getByLabelText(S.inbox.rule.perHour) as HTMLSelectElement).value).toBe("2");
+    items.length = 0;
+    act(() => ipc.emit("changed", { streams: ["workers"], snapshot_needed: false, projects: [{ project_id: API, rev: 11 }] }));
+    await screen.findByText(S.inbox.empty);
+    expect((screen.getByLabelText(S.inbox.rule.perHour) as HTMLSelectElement).value).toBe("2");
+  });
+
   it("Cancel leaves the rule as it was and sends nothing", async () => {
     const ipc = mount([]);
+    await screen.findByText(S.inbox.rule.summary(6, 2, ["decisions", "questions", "blocked"]));
     fireEvent.click(await screen.findByRole("button", { name: S.inbox.rule.edit }));
     fireEvent.change(screen.getByLabelText(S.inbox.rule.perHour), { target: { value: "1" } });
     fireEvent.click(screen.getByRole("button", { name: S.cancel }));

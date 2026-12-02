@@ -108,7 +108,9 @@ describe("Settings > Providers > Accounts", () => {
     expect(within(claude).getByText(C.billing.subscription("Max plan, s…@gmail.com"))).toBeTruthy();
     expect(within(claude).getByText(C.guarded)).toBeTruthy();
     const codex = await account("Codex CLI");
-    expect(within(codex).getByText(C.billing.unknown)).toBeTruthy();
+    // "Can't tell" is said once under the list, never on the account itself.
+    expect(within(codex).queryByText(C.billing.unknown)).toBeNull();
+    expect(screen.getAllByText(/Billing: can't tell for /)).toHaveLength(1);
     expect(within(codex).getByText(C.outsideGuard)).toBeTruthy();
     const or = await account("OpenRouter");
     expect(within(or).getByText(C.state.key_saved)).toBeTruthy();
@@ -150,7 +152,9 @@ describe("Settings > Providers > Accounts", () => {
     expect(within(claude).getAllByText(C.nearLimit)).toHaveLength(1); // the warning chip does not repeat the figure
     expect(within(claude).getAllByText(C.used(62))).toHaveLength(1); // the 5-hour window: figure only, no chip
     expect(within(claude).getByText(C.resets("Thu 09:00"))).toBeTruthy();
-    expect(within(await account("Codex CLI")).getByText(C.notReported)).toBeTruthy();
+    // An account that reports no usage says nothing on its own row; the footnote names it once.
+    expect(within(await account("Codex CLI")).queryByText(/Usage: not reported/)).toBeNull();
+    expect(screen.getAllByText(/Usage: not reported by .*Codex CLI/)).toHaveLength(1);
     const or = await account("OpenRouter");
     expect(within(or).getByText(C.credit(3.1, 10))).toBeTruthy();
     expect(within(or).getByText(C.creditLimitAt)).toBeTruthy();
@@ -159,7 +163,8 @@ describe("Settings > Providers > Accounts", () => {
 
   it("a usage answer that fails leaves the accounts up, with the meters saying not reported", async () => {
     settings({ provider_usage: new Error("no") });
-    expect(within(await account("Claude Code")).getByText(C.notReported)).toBeTruthy();
+    await account("Claude Code");
+    expect(screen.getAllByText(/Usage: not reported by .*Claude Code/)).toHaveLength(1);
   });
 
   it("every model row names its provider; a bare model id is a bug", async () => {

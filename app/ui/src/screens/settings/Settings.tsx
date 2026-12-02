@@ -178,8 +178,9 @@ function agentChoices(list: ProviderInfo[] | null): AgentChoice[] {
 function ScopedPreferences({ section, agents }: { section: string; agents: AgentChoice[] }) {
   const { project } = useCurrentProject(); const available = preferenceScope(project) ? project : null;
   const [global, setGlobal] = useState(!available); const [dirty, setDirty] = useState(false);
-  return <><div className="v-pref-scope"><label>{S.preferences.scope}<select aria-label={S.preferences.scope} disabled={dirty} value={global ? "global" : "project"} onChange={e => setGlobal(e.target.value === "global")}>
-    <option value="global">{S.preferences.global}</option>{available && <option value="project">{available.name}</option>}
-  </select></label>{dirty && <p>{S.preferences.scopeHint}</p>}</div>
+  // With no project there is one scope: nothing to choose, so no picker.
+  return <>{available && <div className="v-pref-scope"><label>{S.preferences.scope}<select aria-label={S.preferences.scope} disabled={dirty} value={global ? "global" : "project"} onChange={e => setGlobal(e.target.value === "global")}>
+    <option value="global">{S.preferences.global}</option><option value="project">{available.name}</option>
+  </select></label>{dirty && <p>{S.preferences.scopeHint}</p>}</div>}
   <PreferenceForm projectId={global ? null : available?.id ?? null} projectName={available?.name} section={section} onDirty={setDirty} agents={agents} /></>;
 }
