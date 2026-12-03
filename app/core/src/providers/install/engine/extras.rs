@@ -613,20 +613,19 @@ pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<
         .and_then(|dir| dir.open_dir(".claude"))
         .and_then(|dir| dir.read_link_at(AGENTS))
         .is_ok();
-    let scan = workflow_directory(home).and_then(|(workflows, linked)| {
-        let manual = linked_agents || linked || !engine_allows_placement_repair(home, data);
-        required_restores(&workflows, if manual { &missing } else { &restore }).map(|required| (required, manual))
-    });
-    let Some((mut required_restore, manual)) = scan else {
-        let mut manual_restore = missing;
-        manual_restore.sort();
-        return Some(MissingAgents {
-            count: manual_restore.len(),
-            required_manual_restore: manual_restore.clone(),
-            manual_restore,
-            ..MissingAgents::default()
+    let workflows = workflow_directory(home);
+    let manual = linked_agents || workflows.as_ref().is_some_and(|(_, linked)| *linked)
+        || !engine_allows_placement_repair(home, data);
+    let candidates = if manual { &missing } else { &restore };
+    let mut required_restore = workflows.as_ref()
+        .and_then(|(dir, _)| required_restores(dir, candidates))
+        .unwrap_or_else(|| {
+            // Without workflow evidence, count these removals conservatively.
+            // A managed destination can still be repaired from the app bundle.
+            let mut names = candidates.clone();
+            names.sort();
+            names
         });
-    };
     if manual {
         restore.extend(required_restore.iter().cloned());
         restore.sort();

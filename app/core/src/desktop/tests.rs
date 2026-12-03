@@ -6338,6 +6338,19 @@ fn setup_preserves_restore_for_a_missing_required_agent_with_an_occupied_destina
     assert_eq!(ready["agents_occupied"], json!([]));
     assert_eq!(ready["agents_to_restore"], json!(["arjuna.md"]));
 
+    let workflows = skill.join("workflows");
+    let saved_workflows = t.home().join("saved-workflows");
+    fs::rename(&workflows, &saved_workflows).unwrap();
+    let damaged = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(damaged["agents_missing"], 1);
+    assert_eq!(damaged["placed"], json!([]));
+    assert_eq!(damaged["agents_to_restore"], json!(["arjuna.md"]));
+    assert_eq!(damaged["agents_manual_restore"], json!([]));
+    app.setup_placed("agent", "arjuna.md", "offer").unwrap();
+    assert!(!placed::load(&data).agents.contains_key("arjuna.md"));
+    fs::rename(&saved_workflows, &workflows).unwrap();
+    fs::write(data.join(placed::FILE), r#"{"agents":{"arjuna.md":{"mine":true}}}"#).unwrap();
+
     let source = skill.join("bundled-agents/arjuna.md");
     fs::remove_file(&source).unwrap();
     let incomplete = app.setup_list().unwrap()["engine"].clone();
