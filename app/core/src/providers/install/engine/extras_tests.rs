@@ -803,6 +803,38 @@ fn committed_recovery_retries_the_placement_record() {
 }
 
 #[test]
+fn setup_can_restore_a_removed_skill_before_commit_writes_the_placement_record() {
+    use super::super::placed::{self, Which};
+
+    let w = World::new("pending-placement-setup", GOOD);
+    place::FAULT_COMMIT_STEP.with(|fault| fault.set(2));
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Failed);
+    assert!(w.place().committed());
+    assert!(!w.data.join(placed::FILE).exists());
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    std::fs::remove_file(w.agents().join("bhima.md")).unwrap();
+
+    assert!(engine_allows_placement_repair(&w.home, &w.data));
+    assert!(placed::skill_destination_vacant(&w.home, "spec"));
+    assert_eq!(placed::missing_skills(&w.home, &w.data), ["spec"]);
+    assert_eq!(agents_missing(&w.home, &w.data).unwrap().required_restore, ["bhima.md"]);
+    assert_eq!(placed_states(&w), [("agent", "bhima.md".into(), "removed"), ("skill", "spec".into(), "removed")]);
+    assert!(adds(&w.plan()).1.is_empty());
+
+    assert!(placed::decide(&w.data, Which::Agent, "bhima.md", true).unwrap());
+    assert!(placed::decide(&w.data, Which::Skill, "spec", false).unwrap());
+    assert!(placed_states(&w).is_empty());
+    assert!(placed::missing_skills(&w.home, &w.data).is_empty());
+    assert!(!placed::decide(&w.data, Which::Skill, "spec", false).unwrap());
+    let repair = w.plan();
+    assert_eq!(adds(&repair), (Vec::new(), vec!["spec".into()]));
+    assert_eq!(w.run(&repair).report.outcome, Outcome::Installed);
+    assert!(w.skills().join("spec/SKILL.md").is_file());
+    assert!(!w.agents().join("bhima.md").exists());
+    assert!(placed::load(&w.data).agents["bhima.md"].mine);
+}
+
+#[test]
 fn add_back_survives_replaying_a_committed_journal() {
     use super::super::placed::{self, Which};
 

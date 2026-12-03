@@ -132,7 +132,7 @@ pub fn plan(m: &Machine) -> Offer {
     // A name Vajra placed before is never offered again: if it is missing, the owner removed it (bhishma L4). Setup's
     // "Add back on next install" also overrides the pending journal's placement evidence for that name.
     let record = placed::load(m.data);
-    let pending = journal.as_ref().filter(|j| j.phase == place::Phase::Committed).and_then(|j| j.placements.as_ref());
+    let pending = journal.as_ref().and_then(place::Journal::committed_placements);
     let add_back = |which, name: &str| journal.as_ref().is_some_and(|j| record.add_back_during(which, name, &j.staged.0));
     adds.agents.retain(|n| {
         !record.agents.contains_key(n) && (add_back(placed::Which::Agent, n)

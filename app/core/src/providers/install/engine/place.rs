@@ -88,6 +88,10 @@ pub struct Journal {
 }
 
 impl Journal {
+    pub fn committed_placements(&self) -> Option<&placed::Record> {
+        (self.phase == Phase::Committed).then_some(self.placements.as_ref()).flatten()
+    }
+
     pub fn read(data: &Path) -> Option<Self> {
         Self::try_read(data).ok().flatten()
     }

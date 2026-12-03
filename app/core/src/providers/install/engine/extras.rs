@@ -594,7 +594,7 @@ fn required_restores(workflows: &Dir, restore: &[String]) -> Option<Vec<String>>
 /// Settings offers targeted restore for every removed bundled placement.
 pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<MissingAgents> {
     let bundled = home.join(".claude/skills").join(super::place::SKILL).join("bundled-agents");
-    let placed = super::placed::load(data);
+    let placed = super::placed::load_for_setup(data);
     let names = std::fs::read_dir(bundled).ok()?.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|n| plain(n) && n.ends_with(".md"));
     let missing = agents_absent(home, names);
     if missing.is_empty() {

@@ -107,6 +107,17 @@ impl Record {
             Which::Skill => &mut self.skills,
         }
     }
+
+    fn pending_entry<'a>(&self, journal: &'a Journal, which: Which, name: &str) -> Option<&'a Entry> {
+        if self.add_back_during(which, name, &journal.staged.0) {
+            return None;
+        }
+        let pending = journal.committed_placements()?;
+        match which {
+            Which::Agent => pending.agents.get(name),
+            Which::Skill => pending.skills.get(name),
+        }
+    }
 }
 
 /// The record, or an empty one when it is missing, too big or unreadable.
@@ -114,6 +125,24 @@ pub fn load(data: &Path) -> Record {
     let path = data.join(FILE);
     fsat::retry_stale(|| fsat::open_regular(&path).and_then(|file| fsat::read_bounded(file, MAX_RECORD)))
         .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+/// Read the journal first, so if commit clears it before this read, the durable record already has its entries.
+pub fn load_for_setup(data: &Path) -> Record {
+    let journal = Journal::read(data);
+    let mut record = load(data);
+    if let Some(journal) = &journal
+        && let Some(pending) = journal.committed_placements()
+    {
+        for (which, names) in [(Which::Agent, pending.agents.keys()), (Which::Skill, pending.skills.keys())] {
+            for name in names {
+                if let Some(entry) = record.pending_entry(journal, which, name) {
+                    record.list(which).entry(name.clone()).or_insert_with(|| entry.clone());
+                }
+            }
+        }
+    }
+    record
 }
 
 /// Serialize every writer across app instances. Keep the lock on a separate file with a stable inode while the
@@ -201,15 +230,24 @@ pub fn note_kept(data: &Path, journal: &str, added: &Added, kept: &extras::Kept)
 /// was not recorded.
 pub fn decide(data: &Path, which: Which, name: &str, keep: bool) -> std::io::Result<bool> {
     update(data, |r| {
-        if keep {
-            return Ok(r.list(which).get_mut(name).map(|e| e.mine = true).is_some());
+        if keep && let Some(entry) = r.list(which).get_mut(name) {
+            entry.mine = true;
+            return Ok(true);
         }
-        if !r.list(which).contains_key(name) {
+        let journal = Journal::try_read(data)?;
+        let pending = journal.as_ref().and_then(|j| r.pending_entry(j, which, name));
+        if keep {
+            if let Some(entry) = pending {
+                r.list(which).insert(name.to_string(), Entry { mine: true, ..entry.clone() });
+                return Ok(true);
+            }
             return Ok(false);
         }
-        let journal = Journal::try_read(data)?.map(|j| j.staged.0);
+        if !r.list(which).contains_key(name) && pending.is_none() {
+            return Ok(false);
+        }
         r.list(which).remove(name);
-        r.add_back_choices(which).insert(name.to_string(), journal);
+        r.add_back_choices(which).insert(name.to_string(), journal.map(|j| j.staged.0));
         Ok(true)
     })
 }
@@ -227,7 +265,7 @@ pub struct Item {
 /// The recorded entries the owner has not kept as theirs that are changed or gone, agents first, each by name. Read
 /// only, never following a link.
 pub fn status(home: &Path, data: &Path) -> Vec<Item> {
-    let r = load(data);
+    let r = load_for_setup(data);
     let claude = Dir::open_path(home, super::place::uid()).and_then(|home| home.open_dir(".claude"));
     let agents = claude.as_ref().map_err(std::io::Error::kind).and_then(|dir| dir.open_dir(extras::AGENTS).map_err(|err| err.kind()));
     let skills = claude.as_ref().map_err(std::io::Error::kind).and_then(|dir| dir.open_dir("skills").map_err(|err| err.kind()));
@@ -264,7 +302,7 @@ pub fn missing_skills(home: &Path, data: &Path) -> Vec<String> {
             Dir::open_path(&physical, uid)
         })
         .map_err(|e| e.kind());
-    load(data).skills.into_keys()
+    load_for_setup(data).skills.into_keys()
         .filter(|name| plain_name(name) && entry_state(&skills, name, |_| false) == Some("removed"))
         .collect()
 }
