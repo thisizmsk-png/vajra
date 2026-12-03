@@ -1018,6 +1018,29 @@ fn a_passing_status_does_not_authorize_an_ask_after_hook_registration_fails() {
 }
 
 #[test]
+fn disabling_user_hooks_during_the_self_test_refuses_the_ask() {
+    let t = Tmp::new();
+    let app = t.app();
+    std::fs::write(t.home().join(".claude/skills/vajra/scripts/vajra-doctor.sh"), "#!/bin/sh\necho 'WARN OS sandbox off'\n").unwrap();
+    t.set("selftest", "wait");
+    let error = std::thread::scope(|scope| {
+        let ask = scope.spawn(|| app.ask_lead(RUN_ID, "hi"));
+        wait_until("the self-test to be running", || t.count("selftest.count") == 1);
+        let settings = t.home().join(".claude/settings.json");
+        let mut hooks: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        hooks["disableAllHooks"] = json!(true);
+        std::fs::write(settings, hooks.to_string()).unwrap();
+        t.set("release", "");
+        ask.join().unwrap().unwrap_err()
+    });
+    assert_eq!(code(&error), "lead_guard_missing", "{error}");
+    assert!(error["detail"].as_str().unwrap().contains("disabled all hooks"), "{error}");
+    assert_eq!(t.count("selftest.count"), 1);
+    assert_eq!(t.count("ask.count"), 0);
+    assert!(t.ask_states().is_empty() && idle(&app));
+}
+
+#[test]
 fn project_local_hook_disable_blocks_status_and_launch() {
     let t = Tmp::new();
     let app = t.app();

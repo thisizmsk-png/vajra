@@ -1448,6 +1448,7 @@ impl App {
         // The last check before the process: the self-test can take minutes, and the project may be archived meanwhile.
         let launching = lock(&self.launching);
         self.active_project(&orch.id)?;
+        self.check_user_worker_guard()?;
         self.check_live_worker_guards()?;
         // Record first, spawn second: if the ledger cannot take the line, the Lead is never started.
         ledger(AskState::Queued, Some(framed.text()), None, None)?;
@@ -1589,6 +1590,21 @@ impl App {
         // ADR 16.6: no Director-General without the startup git baseline (its self-test runs after this check too).
         self.workers.agents_allowed().map_err(|why| miss(&why))?;
         self.data_dir_guarded()?;
+        self.check_user_worker_guard()?;
+        self.doctor_ok(allow_cached_doctor)?;
+        let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+        if get("HOME").is_none_or(|h| h.is_empty()) {
+            return Err(miss("HOME is not set for the Director-General"));
+        }
+        let dirs: Vec<PathBuf> = get("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+        if find_on_path("bash", &dirs).is_none() || find_on_path("jq", &dirs).is_none() {
+            return Err(miss("bash and jq must be on the Director-General's PATH"));
+        }
+        Ok(())
+    }
+
+    fn check_user_worker_guard(&self) -> Result<(), LeadError> {
+        let miss = |why: &str| LeadError::GuardMissing(why.to_string());
         let script = self.home.join(GUARD_SCRIPT);
         if !std::fs::metadata(&script).is_ok_and(|m| m.is_file()) {
             return Err(miss("pre-tool-use.sh is missing"));
@@ -1598,17 +1614,8 @@ impl App {
         if hooks.disabled() {
             return Err(miss("Claude Code has disabled all hooks, including Vajra's guard."));
         }
-        self.doctor_ok(allow_cached_doctor)?;
         if !hooks.worker_guard_matches() {
             return Err(miss("The worker guard's PreToolUse matcher no longer matches Vajra's policy. Repair the guard in Setup."));
-        }
-        let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
-        if get("HOME").is_none_or(|h| h.is_empty()) {
-            return Err(miss("HOME is not set for the Director-General"));
-        }
-        let dirs: Vec<PathBuf> = get("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-        if find_on_path("bash", &dirs).is_none() || find_on_path("jq", &dirs).is_none() {
-            return Err(miss("bash and jq must be on the Director-General's PATH"));
         }
         Ok(())
     }
