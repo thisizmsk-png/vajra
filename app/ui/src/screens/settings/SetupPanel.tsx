@@ -118,7 +118,7 @@ function EngineFacts({ p }: { p: SetupPlan }) {
 /** `guided` (the setup flow): the plan is read as soon as the sheet shows (reading it changes nothing), so installing is
  * one click; the sheet says in a sentence what will be added, and the exact command, hash and file lists are under
  * Details, there before the click. `label` names the button. Settings leaves both out and shows everything. */
-export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], chooseAgentFirst = false, planRevision = 0, placementPending = false, onPlacementPending, onInstallRunning }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; chooseAgentFirst?: boolean; planRevision?: number | string; placementPending?: boolean; onPlacementPending?: (pending: boolean) => void; onInstallRunning?: (running: boolean) => void }) {
+export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], skillsToRestore = [], chooseAgentFirst = false, planRevision = 0, placementPending = false, onPlacementPending, onInstallRunning }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; skillsToRestore?: string[]; chooseAgentFirst?: boolean; planRevision?: number | string; placementPending?: boolean; onPlacementPending?: (pending: boolean) => void; onInstallRunning?: (running: boolean) => void }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const [completed, setCompleted] = useState<{ plan: SetupPlan; report: RunReport } | null>(null);
   const [restoring, setRestoring] = useState(false);
@@ -176,12 +176,12 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
     }
     await reload().finally(() => onInstallRunning?.(false));
   };
-  const offerAgent = async (name: string) => {
+  const offerPlacement = async (kind: PlacedItem["kind"], name: string) => {
     setRestoring(true);
     onPlacementPending?.(true);
     setRestoreError("");
     try {
-      await api.setupPlaced("agent", name, "offer");
+      await api.setupPlaced(kind, name, "offer");
       if (s.at !== "idle") plan();
       await reload();
     } catch (e) {
@@ -191,23 +191,28 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
       onPlacementPending?.(false);
     }
   };
-  const restoreAgents = agentsToRestore.length > 0 && (
+  const restoreChoices = (agentsToRestore.length > 0 || skillsToRestore.length > 0) && (
     <>
-      <ul className="v-setup__cmds v-setup__placed" aria-label={C.restoreAgents}>
-        {agentsToRestore.map((name) => (
-          <li key={name}>
-            <span className="v-setup__tool">{C.placedState.removed}</span>
-            <code className="v-prov__path">{name}</code>
-            <span className="v-setup__actions"><Button size="sm" variant="ghost" disabled={restoring || placementPending} aria-label={C.placedOfferLabel(name)} onClick={() => offerAgent(name)}>{C.placedOffer}</Button></span>
-          </li>
-        ))}
-      </ul>
+      {([
+        ["agent", C.restoreAgents, agentsToRestore],
+        ["skill", C.restoreSkills, skillsToRestore],
+      ] as const).map(([kind, title, names]) => names.length > 0 && (
+        <ul key={kind} className="v-setup__cmds v-setup__placed" aria-label={title}>
+          {names.map((name) => (
+            <li key={name}>
+              <span className="v-setup__tool">{C.placedState.removed}</span>
+              <code className="v-prov__path">{name}</code>
+              <span className="v-setup__actions"><Button size="sm" variant="ghost" disabled={restoring || placementPending} aria-label={C.placedOfferLabel(name)} onClick={() => offerPlacement(kind, name)}>{C.placedOffer}</Button></span>
+            </li>
+          ))}
+        </ul>
+      ))}
       {restoreError && <Problem title={C.placedFailed} detail={restoreError} />}
     </>
   );
   if (s.at === "idle" && guided) return why ? <Text variant="body-sm" muted>{why}</Text> : null;
   if (s.at === "idle") {
-    return <>{restoreAgents}<div className="v-setup__actions"><Button size="sm" disabled={restoring || placementPending} onClick={plan}>{eng ? C.enginePlan : C.planOneClick(row.name)}</Button></div></>;
+    return <>{restoreChoices}<div className="v-setup__actions"><Button size="sm" disabled={restoring || placementPending} onClick={plan}>{eng ? C.enginePlan : C.planOneClick(row.name)}</Button></div></>;
   }
   // The step's sentence stays under whatever the sheet is showing, so the step never reads as a bare spinner or error.
   const whyLine = guided && why ? <Text variant="body-sm" muted>{why}</Text> : null;
@@ -216,7 +221,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
     : s.at === "manual" ? <Text variant="body-sm" muted>{(eng ? C.engineManual[s.code] : C.manual[s.code]) ?? C.manualOther}</Text>
     : null;
   const p = "plan" in s ? s.plan : completed?.plan;
-  if (!p) return <>{s.at !== "planning" && restoreAgents}{planning}{whyLine}</>;
+  if (!p) return <>{s.at !== "planning" && restoreChoices}{planning}{whyLine}</>;
   const report = completed?.report;
   const verb = eng ? C.engineVerb[p.engine?.case ?? "fresh"] ?? C.engineVerb.fresh : row.state === "broken" ? C.repair(row.name) : C.install(row.name);
   const notes = eng ? C.engineNote : C.note;
@@ -273,7 +278,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
             {e && <Text as="span" variant="body-sm" muted>{C.guidedAdds(e.agents.length, e.skills.length)}</Text>}
           </div>
         )}
-        {s.at !== "running" && restoreAgents}
+        {s.at !== "running" && restoreChoices}
         {p.needs_admin && <Text variant="body-sm">{C.admin[p.needs_admin.reason] ?? C.admin.not_writable}</Text>}
         {progress}
         {planning}
@@ -297,7 +302,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
       {facts}
       {noteLines}
       {eng && s.at === "plan" && <Text variant="body-sm" muted>{C.engineRestart}</Text>}
-      {s.at !== "running" && restoreAgents}
+      {s.at !== "running" && restoreChoices}
       {p.needs_admin && <Text variant="body-sm">{C.admin[p.needs_admin.reason] ?? C.admin.not_writable}</Text>}
       {s.at === "plan" && !p.needs_admin && (
         <div className="v-setup__actions">
@@ -373,7 +378,9 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
   const manualRestore = engine.agents_manual_restore ?? [];
   const repairAllowed = engine.placement_repair_allowed !== false;
   // Unacknowledged removals already have an Add back button in the placement list.
-  const agentsToRestore = repairAllowed ? engine.agents_to_restore?.filter((name) => !placed.some((item) => item.kind === "agent" && item.name === name && item.state === "removed")) : [];
+  const hasRemovalNotice = (kind: PlacedItem["kind"], name: string) => placed.some((item) => item.kind === kind && item.name === name && item.state === "removed");
+  const agentsToRestore = repairAllowed ? engine.agents_to_restore?.filter((name) => !hasRemovalNotice("agent", name)) : [];
+  const skillsToRestore = repairAllowed ? engine.skills_to_restore?.filter((name) => !hasRemovalNotice("skill", name)) : [];
   return (
     <section className="v-prov v-setup__row" aria-labelledby={id}>
       <h3 id={id} className="v-prov__title">{C.engine}</h3>
@@ -398,7 +405,7 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
       <OccupiedAgents names={occupied} />
       <ManualRestore names={manualRestore} />
       <ManualRestore kind="skill" names={engine.skills_manual_restore ?? []} />
-      {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} planRevision={JSON.stringify([placementRevision, occupied])} placementPending={placementPending} onPlacementPending={setPlacementPending} onInstallRunning={setInstallRunning} />}
+      {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} skillsToRestore={skillsToRestore} planRevision={JSON.stringify([placementRevision, occupied])} placementPending={placementPending} onPlacementPending={setPlacementPending} onInstallRunning={setInstallRunning} />}
       {placed.length > 0 && <Placed items={placed} reload={reload} offered={() => setPlacementRevision((revision) => revision + 1)} pending={placementPending} onPending={setPlacementPending} occupied={[...occupied, ...manualRestore]} installRunning={installRunning} repairAllowed={repairAllowed} />}
     </section>
   );

@@ -1401,8 +1401,12 @@ impl App {
             l.engine.required_agents_manual_restore = missing.required_manual_restore;
         }
         l.engine.placement_repair_allowed = extras::engine_allows_placement_repair(&self.home, &self.data);
-        if !l.engine.placement_repair_allowed {
-            l.engine.skills_manual_restore = placed::missing_skills(&self.home, &self.data);
+        let missing_skills = placed::missing_skills(&self.home, &self.data);
+        if l.engine.placement_repair_allowed {
+            l.engine.skills_to_restore = missing_skills.into_iter()
+                .filter(|name| placed::skill_destination_vacant(&self.home, name)).collect();
+        } else {
+            l.engine.skills_manual_restore = missing_skills;
         }
         l.engine.placed = placed::status(&self.home, &self.data);
         (l.engine.line, l.engine.reason) = match line.source {
@@ -1544,6 +1548,9 @@ impl App {
             if !extras::agent_destination_vacant(&self.home, name) {
                 return Err(fail("agent_destination_occupied", "Make sure the agent path is clear and its folder is writable before choosing Add back."));
             }
+        }
+        if !keep && which == placed::Which::Skill && !placed::skill_destination_vacant(&self.home, name) {
+            return Err(fail("skill_destination_occupied", "Make sure the skill path is clear and its folder is writable before choosing Add back."));
         }
         let found = placed::decide(&self.data, which, name, keep).map_err(|e| fail("io", e))?;
         if !found {

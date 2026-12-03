@@ -1599,6 +1599,7 @@ export const S = {
     placedKeepLabel: (name: string) => `Keep ${name} as yours and stop listing it`,
     placedOffer: "Add back on next install",
     restoreAgents: "Removed bundled agents",
+    restoreSkills: "Removed bundled skills",
     agentDestinationOccupied: (path: string) => `Repair can't add the agent at ${path}. Make sure the path is clear and its folder is writable, then check again.`,
     agentsManualRestore: (names: string) => `Run the Vajra doctor in Terminal. If integrity passes, restore only ${names} from the verified engine copy's bundled-agents folder into ~/.claude/agents. Check the real paths if either folder is linked, and leave existing files in place.`,
     skillsManualRestore: (names: string) => `Run the Vajra doctor in Terminal. If integrity passes, restore only ${names} from the verified engine copy's bundled-skills folder into ~/.claude/skills. Check the real paths if either folder is linked, and leave existing folders in place.`,

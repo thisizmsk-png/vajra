@@ -252,7 +252,7 @@ fn plain_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\0'])
 }
 
-/// Include acknowledged removals when there is no consented repair path.
+/// Find recorded removals, including those whose change notices were acknowledged.
 pub fn missing_skills(home: &Path, data: &Path) -> Vec<String> {
     let skills = Dir::open_path(home, super::place::uid())
         .and_then(|home| home.open_dir_path(&[".claude", "skills"]))
@@ -260,6 +260,13 @@ pub fn missing_skills(home: &Path, data: &Path) -> Vec<String> {
     load(data).skills.into_keys()
         .filter(|name| plain_name(name) && entry_state(&skills, name, |_| false) == Some("removed"))
         .collect()
+}
+
+pub fn skill_destination_vacant(home: &Path, name: &str) -> bool {
+    match Dir::open_path(home, super::place::uid()).and_then(|home| home.open_dir_path(&[".claude", "skills"])) {
+        Ok(skills) => skills.can_create_entries() && skills.stat_at(name).is_ok_and(|entry| entry.is_none()),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 fn entry_state(parent: &Result<Dir, std::io::ErrorKind>, name: &str, matches: impl FnOnce(&Dir) -> bool) -> Option<&'static str> {

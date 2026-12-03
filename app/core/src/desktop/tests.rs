@@ -6340,7 +6340,8 @@ fn setup_does_not_wait_for_an_ownership_record_fifo() {
 
 #[test]
 fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
-    use crate::providers::install::engine::placed;
+    use crate::providers::install::engine::{place, placed};
+    use std::os::unix::fs::MetadataExt;
     let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
     let app = t.app();
     let data = t.0.join("data");
@@ -6358,6 +6359,24 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     let engine = app.setup_list().unwrap()["engine"].clone();
     assert_eq!(engine["placed"], json!([]));
     assert_eq!(engine["skills_manual_restore"], json!(["spec"]));
+
+    fs::remove_dir(checkout.join(".git")).unwrap();
+    let info = fs::metadata(&checkout).unwrap();
+    let marker = json!({ "version": "0.6.2", "tgz_sha256": "fixture" });
+    fs::write(checkout.join(place::MARKER), marker.to_string()).unwrap();
+    let record = json!({ "version": "0.6.2", "tgz_sha256": "fixture", "dev": info.dev(), "ino": info.ino() });
+    fs::write(data.join(place::RECORD), record.to_string()).unwrap();
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["placed"], json!([]));
+    assert_eq!(engine["skills_to_restore"], json!(["spec"]));
+    let destination = t.home().join(".claude/skills/spec");
+    fs::create_dir(&destination).unwrap();
+    let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
+    assert_eq!(code(&error), "skill_destination_occupied");
+    assert!(placed::load(&data).skills["spec"].mine);
+    fs::remove_dir(destination).unwrap();
+    app.setup_placed("skill", "spec", "offer").unwrap();
+    assert!(!placed::load(&data).skills.contains_key("spec"));
 }
 
 // ---------------------------------------------------------------- ADR 16.6 at startup
