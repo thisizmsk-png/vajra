@@ -26,7 +26,7 @@ pub fn open_regular(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?;
     #[cfg(test)]
     notify_open_probe(path, false);
-    regular_size(&file)?;
+    regular_size(&file, false)?;
     #[cfg(test)]
     notify_open_probe(path, true);
     Ok(file)
@@ -60,9 +60,9 @@ fn notify_open_probe(path: &Path, verified: bool) {
     });
 }
 
-fn regular_size(file: &File) -> io::Result<u64> {
+fn regular_size(file: &File, allow_hard_links: bool) -> io::Result<u64> {
     let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.nlink() > 1 {
+    if !metadata.is_file() || (!allow_hard_links && metadata.nlink() > 1) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "not a single regular file"));
     }
     if metadata.nlink() == 0 {
@@ -73,7 +73,11 @@ fn regular_size(file: &File) -> io::Result<u64> {
 
 /// Check the opened descriptor and cap the read even if the file grows while being read.
 pub fn read_bounded(file: File, max: u64) -> io::Result<Vec<u8>> {
-    let size = regular_size(&file)?;
+    read_bounded_with_links(file, max, false)
+}
+
+fn read_bounded_with_links(file: File, max: u64, allow_hard_links: bool) -> io::Result<Vec<u8>> {
+    let size = regular_size(&file, allow_hard_links)?;
     if size > max {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "file exceeds the read limit"));
     }
@@ -258,10 +262,19 @@ impl Dir {
 
     /// Read the regular file `name` (never a link, a single link count), at most `max` bytes.
     pub fn read(&self, name: &str, max: u64) -> io::Result<Vec<u8>> {
+        read_bounded(self.open_read(name)?, max)
+    }
+
+    /// Read a regular file for classification even when it has multiple links.
+    pub fn read_allowing_hard_links(&self, name: &str, max: u64) -> io::Result<Vec<u8>> {
+        read_bounded_with_links(self.open_read(name)?, max, true)
+    }
+
+    fn open_read(&self, name: &str) -> io::Result<File> {
         let n = c(name)?;
         // SAFETY: as above.
         let fd = check(unsafe { libc::openat(self.raw(), n.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC) })?;
-        read_bounded(File::from(unsafe { OwnedFd::from_raw_fd(fd) }), max)
+        Ok(File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
     }
 
     /// Open one private regular file for append without following a link or blocking on a FIFO.
@@ -271,7 +284,7 @@ impl Dir {
         // SAFETY: the directory fd and C string are valid for the call; the returned fd is owned once below.
         let fd = check(unsafe { libc::openat(self.raw(), name.as_ptr(), flags, 0o600 as libc::c_uint) })?;
         let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-        regular_size(&file)?;
+        regular_size(&file, false)?;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         Ok(file)
     }

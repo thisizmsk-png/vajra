@@ -633,7 +633,7 @@ fn active_required_restores(home: &std::path::Path, candidates: &[String]) -> Op
     if !dir.stat().ok()?.private_dir(uid) {
         return None;
     }
-    required_restores(&dir, candidates, "vajra-", |name| dir.read(name, MAX_WORKFLOW).map(Some).or_else(|_| {
+    required_restores(&dir, candidates, "vajra-", |name| dir.read_allowing_hard_links(name, MAX_WORKFLOW).map(Some).or_else(|_| {
         // A saved workflow can be linked into Claude Code. Resolve it for
         // classification only and reopen the physical file without links.
         let target = match workflows.join(dir.read_link_at(name)?).canonicalize() {
@@ -643,7 +643,7 @@ fn active_required_restores(home: &std::path::Path, candidates: &[String]) -> Op
         };
         let parent = Dir::open_path(target.parent().ok_or(io::ErrorKind::InvalidData)?, uid)?;
         let name = target.file_name().and_then(|name| name.to_str()).ok_or(io::ErrorKind::InvalidData)?;
-        parent.read(name, MAX_WORKFLOW).map(Some)
+        parent.read_allowing_hard_links(name, MAX_WORKFLOW).map(Some)
     }))
 }
 

@@ -1096,3 +1096,30 @@ fn what_a_recovery_keeps_is_recorded_until_the_owner_keeps_it() {
     assert!(placed_states(&w).is_empty());
     assert_eq!(std::fs::read_to_string(w.skills().join("spec/SKILL.md")).unwrap(), "my edits", "the owner's edits are never touched");
 }
+
+#[test]
+fn hard_linked_saved_workflow_keeps_optional_removals_unblocked() {
+    let w = World::new("hard-linked-saved-workflow", GOOD);
+    let install = w.plan();
+    assert_eq!(w.run(&install).report.outcome, Outcome::Installed);
+    let workflow = w.home.join(".claude/workflows/vajra-deliver.js");
+    let target = w.home.join("dotfiles-deliver.js");
+    std::fs::hard_link(&workflow, &target).unwrap();
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
+    let optional = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(optional.count, 0);
+    assert_eq!(optional.restore, ["arjuna.md"]);
+    assert!(optional.required_restore.is_empty());
+
+    std::fs::write(&target, "agentType: 'arjuna'").unwrap();
+    assert_eq!(
+        agents_missing(&w.home, &w.data).unwrap().required_restore,
+        ["arjuna.md"]
+    );
+    let destination = Place::open_existing(&w.home, &w.data, place::uid()).unwrap();
+    assert_eq!(
+        destination.workflows_snapshot(place::uid(), &install.want),
+        Err("workflows_link")
+    );
+}
