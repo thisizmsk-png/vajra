@@ -271,7 +271,7 @@ fn status_fix(why: String, fix: &str, action: &str) -> Res {
 }
 
 const NO_AGENT_CLI: &str = "The Director-General's agent CLI isn't installed.";
-const AGENT_CLI_FIX: &str = "Install it in Setup, then come back here.";
+const AGENT_CLI_FIX: &str = "Install it in Setup, then quit and reopen Vajra.";
 const SETUP_FIX: &str = "Finish the steps in Setup, then come back here.";
 
 /// `status_off` for a lookup that failed. A store refusal says which, so the window can offer "Add this folder as a

@@ -86,6 +86,11 @@ pub fn run(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf]) -> Vec<Row> {
 /// `run`, with `install` as the engine's install line: the app passes the one that installs from its bundled engine
 /// (`providers::install::engine::manual`), so a clean Mac is never told to run a copy it doesn't have.
 pub fn run_with(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf], install: &str) -> Vec<Row> {
+    run_with_codex(allow, bridge, dirs, install, true)
+}
+
+/// Launch gates omit the Codex subprocess unless a resolved seat uses it.
+pub(crate) fn run_with_codex(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf], install: &str, check_codex: bool) -> Vec<Row> {
     let mut rows = Vec::new();
 
     rows.push(match find_on_path("claude", dirs) {
@@ -96,7 +101,9 @@ pub fn run_with(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf], install: &
         },
     });
 
-    rows.push(codex_row(bridge, dirs));
+    if check_codex {
+        rows.push(codex_row(bridge, dirs));
+    }
 
     let doctor = bridge.run(&Request::Doctor);
     let (doctor_ok, text) = match &doctor {
@@ -117,7 +124,9 @@ pub fn run_with(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf], install: &
 
     let hooks: Vec<&str> = text.lines().filter(|l| l.contains("hook registered:")).collect();
     let missing = hooks.iter().filter(|l| !l.starts_with("PASS")).count();
-    rows.push(if !hooks.is_empty() && missing == 0 {
+    rows.push(if !hooks.is_empty() && missing == 0 && bridge.home.as_deref().is_some_and(crate::providers::install::sandbox::hooks_disabled) {
+        row("hooks registered", false, "Claude Code has disabled all hooks, including Vajra's guard. Review the Safety change in Setup.", "")
+    } else if !hooks.is_empty() && missing == 0 {
         row("hooks registered", true, format!("yes ({} events)", hooks.len()), "")
     } else {
         row("hooks registered", false, "The Vajra safety hooks are not registered with Claude Code.", install)
@@ -212,6 +221,34 @@ mod tests {
         let hooks = find("hooks registered");
         assert!(!hooks.ok && hooks.detail.contains("not registered"), "{hooks:?}");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn preflight_skips_unneeded_codex_and_detects_globally_disabled_hooks() {
+        let home = std::env::temp_dir().join(format!("vajra-preflight-required-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::create_dir_all(home.join("scripts")).unwrap();
+        let home = home.canonicalize().unwrap();
+        let settings = home.join(".claude/settings.json");
+        let probed = home.join("codex-probed");
+        std::fs::write(&settings, r#"{"disableAllHooks":true}"#).unwrap();
+        exe(&home.join("scripts/vajra-doctor.sh"), "#!/bin/sh\necho 'PASS  hook registered: PreToolUse'\n");
+        exe(&home.join("codex"), &format!("#!/bin/sh\necho yes > '{}'\necho 'codex-cli 0.167.1'\n", probed.display()));
+        let allow = Allowlist::new(&home, &home).unwrap();
+        let bridge = Bridge::new(home.join("scripts")).with_home(home.clone());
+
+        let rows = run_with_codex(&allow, &bridge, std::slice::from_ref(&home), INSTALL_CMD, false);
+        assert!(!probed.exists());
+        assert!(!rows.iter().any(|r| r.name == "codex"));
+        let hooks = rows.iter().find(|r| r.name == "hooks registered").unwrap();
+        assert!(!hooks.ok && !hooks.advisory && hooks.detail.contains("disabled all hooks"), "{hooks:?}");
+
+        std::fs::write(&settings, r#"{"disableAllHooks":false}"#).unwrap();
+        let rows = run(&allow, &bridge, std::slice::from_ref(&home));
+        assert!(probed.exists());
+        assert!(rows.iter().any(|r| r.name == "codex" && r.ok && r.advisory));
+        assert!(rows.iter().any(|r| r.name == "hooks registered" && r.ok));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     /// bhishma-337 L4: the Codex row is advisory; it passes only for a codex that answers `--version` with a version.

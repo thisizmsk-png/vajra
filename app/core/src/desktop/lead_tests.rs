@@ -1005,6 +1005,7 @@ fn the_status_says_unavailable_when_the_guard_script_is_missing_or_the_agent_cli
     let st = app.lead_status(RUN_ID).unwrap();
     assert_eq!((st["available"].as_bool(), st["action"].as_str()), (Some(false), Some("open_setup")), "{st}");
     assert_eq!(st["stream"], before["stream"]);
+    assert!(st["fix"].as_str().unwrap().contains("quit and reopen Vajra"), "{st}");
     // Not tied to one agent CLI by name: the reason and the fix are harness-neutral.
     let words = format!("{} {}", st["read_only_reason"], st["fix"]);
     assert!(!words.to_lowercase().contains("claude"), "{words}");

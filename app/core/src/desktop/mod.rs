@@ -681,16 +681,17 @@ impl App {
     /// under the launching lock by both launch paths (`launch_kind`, `start_lead_run`), so the check and the spawn are
     /// one step (bhishma on #337, L2).
     pub(super) fn start_gate(&self, kind: GateKind<'_>) -> Result<(), Value> {
-        gate_verdict(&self.preflight()?, kind)
+        let check_codex = matches!(kind, GateKind::Seated(harnesses) if harnesses.contains(&Engine::Codex));
+        gate_verdict(&self.preflight_with_codex(check_codex)?, kind)
     }
 
     /// The engine and tool rows of the Start checks (`preflight::run_with`).
-    fn check_rows(&self, allow: &Allowlist, install: &str) -> Vec<preflight::Row> {
+    fn check_rows(&self, allow: &Allowlist, install: &str, check_codex: bool) -> Vec<preflight::Row> {
         #[cfg(any(test, feature = "bench"))]
         if let Some(rows) = lock(&self.test_check_rows).clone() {
             return rows;
         }
-        preflight::run_with(allow, &self.bridge, &preflight::path_dirs(), install)
+        preflight::run_with_codex(allow, &self.bridge, &preflight::path_dirs(), install, check_codex)
     }
 
     /// Bench only (the `bench` feature, never in a release build): the profile harness runs a stand-in agent in a temp
@@ -701,10 +702,14 @@ impl App {
     }
 
     pub fn preflight(&self) -> Res {
+        self.preflight_with_codex(true)
+    }
+
+    fn preflight_with_codex(&self, check_codex: bool) -> Res {
         use crate::providers::install::engine::manual::Source;
         let allow = self.allow()?;
         let line = self.engine_line();
-        let rows = self.check_rows(&allow, &line.command);
+        let rows = self.check_rows(&allow, &line.command, check_codex);
         let mut out = preflight_json(&rows, self.projects_row());
         // With no line to paste (walkthrough F2), a failed engine row says what to do instead, in plain words the
         // screen picks by this code; an empty fix alone would leave the user stuck (review on #302).
