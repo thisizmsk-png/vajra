@@ -1124,15 +1124,28 @@ fn managed_guard_policy_uses_alphabetical_drop_ins_and_merges_lists() {
 fn selected_managed_source_takes_priority_over_lower_guard_policy() {
     let absent = Map::new();
     let settings = |v: Value| v.as_object().unwrap().clone();
-    let profile = settings(json!({"disableAllHooks": false}));
+    let profile = ManagedProfile { guard: settings(json!({"disableAllHooks": false})), ..Default::default() };
     let file = || Ok(settings(json!({"disableAllHooks": true, "allowManagedHooksOnly": true})));
     assert_eq!(managed_sources_restrict_guard(&absent, &profile, || panic!("file source is skipped")), Ok(false));
-    assert_eq!(managed_sources_restrict_guard(&absent, &absent, file), Ok(true));
+    assert_eq!(managed_sources_restrict_guard(&absent, &ManagedProfile::default(), file), Ok(true));
     let remote = settings(json!({"allowManagedHooksOnly": true}));
     assert_eq!(managed_sources_restrict_guard(&remote, &profile, file), Ok(true));
-    let merged = settings(json!({"disableAllHooks": false, "managedSourcesBehavior": "merge"}));
+    let merged = ManagedProfile { guard: settings(json!({"disableAllHooks": false, "managedSourcesBehavior": "merge"})), ..Default::default() };
     assert_eq!(managed_sources_restrict_guard(&absent, &merged, file), Ok(true));
     assert_eq!(managed_sources_restrict_guard(&absent, &merged, || Ok(settings(json!({"disableAllHooks": true})))), Ok(false));
+}
+
+#[test]
+fn a_profile_with_only_an_unrelated_forced_key_still_selects_the_profile() {
+    let remote = Map::new();
+    let mut profile = ManagedProfile { guard: Map::new(), has_other_policy: true };
+    let file = || Ok(json!({"disableAllHooks": true}).as_object().unwrap().clone());
+    assert_eq!(managed_sources_restrict_guard(&remote, &profile, || panic!("model-only profile takes precedence")), Ok(false));
+    profile.guard.insert(MANAGED_SOURCES_BEHAVIOR.into(), json!("merge"));
+    assert_eq!(managed_sources_restrict_guard(&remote, &profile, file), Ok(true));
+    profile.guard.clear();
+    profile.has_other_policy = false;
+    assert_eq!(managed_sources_restrict_guard(&remote, &profile, file), Ok(true));
 }
 
 #[test]

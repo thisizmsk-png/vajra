@@ -684,15 +684,22 @@ fn has_managed_policy(settings: &Map<String, Value>) -> bool {
     settings.iter().any(|(key, value)| !value.is_null() && key != MANAGED_SOURCES_BEHAVIOR && key != "wslInheritsWindowsSettings")
 }
 
+#[derive(Default)]
+struct ManagedProfile {
+    guard: Map<String, Value>,
+    has_other_policy: bool,
+}
+
 fn managed_sources_restrict_guard(
     remote: &Map<String, Value>,
-    profile: &Map<String, Value>,
+    profile: &ManagedProfile,
     file: impl FnOnce() -> Result<Map<String, Value>, ()>,
 ) -> Result<bool, ()> {
-    let highest = [remote, profile].into_iter().find(|s| has_managed_policy(s) || s.contains_key(MANAGED_SOURCES_BEHAVIOR));
+    let sources = [(remote, has_managed_policy(remote)), (&profile.guard, profile.has_other_policy || has_managed_policy(&profile.guard))];
+    let highest = sources.into_iter().find(|(s, present)| *present || s.contains_key(MANAGED_SOURCES_BEHAVIOR)).map(|(s, _)| s);
     let merge = highest.and_then(|s| s.get(MANAGED_SOURCES_BEHAVIOR)).and_then(Value::as_str) == Some("merge");
     if !merge {
-        if let Some(selected) = [remote, profile].into_iter().find(|s| has_managed_policy(s)) {
+        if let Some((selected, _)) = sources.into_iter().find(|(_, present)| *present) {
             return Ok(managed_policy_restricts_guard(selected));
         }
     }
@@ -700,7 +707,7 @@ fn managed_sources_restrict_guard(
     if !merge {
         return Ok(managed_policy_restricts_guard(&file));
     }
-    let sources = [remote, profile, &file];
+    let sources = [remote, &profile.guard, &file];
     Ok(MANAGED_GUARD_KEYS.into_iter().any(|key| {
         let mut values = sources.iter().filter_map(|source| source.get(key)).filter(|value| !value.is_null());
         match key {
@@ -750,7 +757,7 @@ fn file_guard_policy(system: &Path) -> Result<Map<String, Value>, ()> {
 }
 
 #[cfg(target_os = "macos")]
-fn managed_guard_preferences() -> Result<Map<String, Value>, ()> {
+fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
     use std::ffi::{CString, c_char, c_void};
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -758,6 +765,11 @@ fn managed_guard_preferences() -> Result<Map<String, Value>, ()> {
         fn CFStringCreateWithCString(allocator: *const c_void, bytes: *const c_char, encoding: u32) -> *const c_void;
         fn CFPreferencesAppValueIsForced(key: *const c_void, domain: *const c_void) -> u8;
         fn CFPreferencesCopyAppValue(key: *const c_void, domain: *const c_void) -> *const c_void;
+        fn CFPreferencesCopyKeyList(domain: *const c_void, user: *const c_void, host: *const c_void) -> *const c_void;
+        static kCFPreferencesCurrentUser: *const c_void;
+        static kCFPreferencesAnyUser: *const c_void;
+        static kCFPreferencesCurrentHost: *const c_void;
+        static kCFPreferencesAnyHost: *const c_void;
         fn CFGetTypeID(value: *const c_void) -> usize;
         fn CFBooleanGetTypeID() -> usize;
         fn CFBooleanGetValue(value: *const c_void) -> u8;
@@ -768,7 +780,36 @@ fn managed_guard_preferences() -> Result<Map<String, Value>, ()> {
         fn CFRelease(value: *const c_void);
     }
 
-    let mut preferences = Map::new();
+    // A forced preference outside the guard keys can still select the profile. Enumerate the app's domains
+    // and ask Core Foundation whether each key is forced so ordinary user preferences never select the profile.
+    let has_other_policy = unsafe {
+        let domain = CFStringCreateWithCString(std::ptr::null(), c"com.anthropic.claudecode".as_ptr(), 0x0800_0100);
+        let mode = CFStringCreateWithCString(std::ptr::null(), c"managedSourcesBehavior".as_ptr(), 0x0800_0100);
+        let wsl = CFStringCreateWithCString(std::ptr::null(), c"wslInheritsWindowsSettings".as_ptr(), 0x0800_0100);
+        let present = if domain.is_null() || mode.is_null() || wsl.is_null() {
+            Err(())
+        } else {
+            Ok([kCFPreferencesCurrentUser, kCFPreferencesAnyUser].into_iter().any(|user| {
+                [kCFPreferencesCurrentHost, kCFPreferencesAnyHost].into_iter().any(|host| {
+                    let keys = CFPreferencesCopyKeyList(domain, user, host);
+                    if keys.is_null() {
+                        return false;
+                    }
+                    let forced = (0..CFArrayGetCount(keys)).any(|i| {
+                        let key = CFArrayGetValueAtIndex(keys, i);
+                        CFEqual(key, mode) == 0 && CFEqual(key, wsl) == 0 && CFPreferencesAppValueIsForced(key, domain) != 0
+                    });
+                    CFRelease(keys);
+                    forced
+                })
+            }))
+        };
+        for value in [domain, mode, wsl].into_iter().filter(|value| !value.is_null()) {
+            CFRelease(value);
+        }
+        present?
+    };
+    let mut guard = Map::new();
     for key in MANAGED_GUARD_KEYS.into_iter().chain([MANAGED_SOURCES_BEHAVIOR]) {
         let c_name = CString::new(key).expect("managed key is a literal");
         // Core Foundation copies the UTF-8 strings. Release the strings and the copied
@@ -809,15 +850,15 @@ fn managed_guard_preferences() -> Result<Map<String, Value>, ()> {
             entry
         };
         if let Some(value) = entry? {
-            preferences.insert(key.into(), value);
+            guard.insert(key.into(), value);
         }
     }
-    Ok(preferences)
+    Ok(ManagedProfile { guard, has_other_policy })
 }
 
 #[cfg(not(target_os = "macos"))]
-fn managed_guard_preferences() -> Result<Map<String, Value>, ()> {
-    Ok(Map::new())
+fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
+    Ok(ManagedProfile::default())
 }
 
 fn read_effective_hooks(path: &Path) -> Result<EffectiveHooks, ()> {
