@@ -387,15 +387,16 @@ fn recovery_distinguishes_completed_skill_renames_from_collisions_before_the_sna
 }
 
 #[test]
-fn rollback_records_a_placed_skill_replaced_during_a_failed_install() {
+fn rollback_reports_an_identical_replacement_until_the_owner_acknowledges_it() {
+    use super::super::placed::{self, Which};
+
     let installer = r#"#!/bin/bash
 set -e
 skill="$HOME/.claude/skills/spec"
 test -f "$skill/SKILL.md"
 cp "$HOME/../data/engine_journal.json" "$HOME/journal-at-launch"
 mv "$skill" "$HOME/original-spec"
-mkdir "$skill"
-printf 'my replacement' > "$skill/SKILL.md"
+cp -R "$HOME/original-spec" "$skill"
 exit 3
 "#;
     let w = World::new("failed-installer-replaced-skill", installer);
@@ -403,11 +404,13 @@ exit 3
     assert_eq!((d.report.outcome, d.report.reason, d.report.exit), (Outcome::RolledBack, Some("install_failed"), Some(3)));
     assert_eq!(d.kept_skills, ["spec"]);
     let skill = w.skills().join("spec");
-    assert_eq!(std::fs::read_to_string(skill.join("SKILL.md")).unwrap(), "my replacement");
+    assert_eq!(std::fs::read_to_string(skill.join("SKILL.md")).unwrap(), "# spec");
     assert_eq!(placed_states(&w), [("skill", "spec".to_string(), "changed")]);
     let at_launch: place::Journal = serde_json::from_slice(&std::fs::read(w.home.join("journal-at-launch")).unwrap()).unwrap();
     assert_eq!(at_launch.phase, place::Phase::Swapped);
     assert!(at_launch.placements.unwrap().skills.contains_key("spec"));
+    assert!(placed::decide(&w.data, Which::Skill, "spec", true).unwrap());
+    assert!(placed_states(&w).is_empty());
     std::fs::remove_dir_all(skill).unwrap();
     assert!(!adds(&w.plan()).1.contains(&"spec".to_string()));
 }

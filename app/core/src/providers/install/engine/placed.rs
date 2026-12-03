@@ -35,7 +35,7 @@ const PYCACHE: &str = "__pycache__";
 
 /// One placed entry: its hash when placed (an agent's sha256; a skill's names, None for folders and the sha256 of each
 /// file), and whether the owner has said to keep it as theirs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
@@ -43,6 +43,9 @@ pub struct Entry {
     pub contents: Option<BTreeMap<String, Option<String>>>,
     #[serde(default)]
     pub mine: bool,
+    /// Rollback kept this entry. Setup names it even when its bytes still match the original.
+    #[serde(default)]
+    pub kept: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,14 +151,14 @@ pub fn legacy_placements(claude: &Dir, skills: &Dir, uid: u32, added: &Added) ->
     for (name, agent) in &added.agents {
         if let (Some(dir), Agent::Staged { sha256, .. }) = (&agents_dir, agent) {
             if agent.placed(dir, name) {
-                placed.agents.insert(name.clone(), Entry { sha256: Some(sha256.clone()), contents: None, mine: false });
+                placed.agents.insert(name.clone(), Entry { sha256: Some(sha256.clone()), ..Entry::default() });
             }
         }
     }
     for k in &added.skills {
         let same = skills.stat_at(&k.name).is_ok_and(|st| st.is_some_and(|st| st.kind == Kind::Dir && (st.dev, st.ino) == (k.dev, k.ino)));
         if let (true, Some(contents)) = (same, &k.contents) {
-            placed.skills.insert(k.name.clone(), Entry { sha256: None, contents: Some(contents.clone()), mine: false });
+            placed.skills.insert(k.name.clone(), Entry { contents: Some(contents.clone()), ..Entry::default() });
         }
     }
     placed
@@ -171,7 +174,7 @@ pub fn note_placed(data: &Path, journal: &str, placed: Record) -> std::io::Resul
             for (name, entry) in entries {
                 if !r.add_back_during(which, &name, journal) {
                     r.add_back_choices(which).remove(&name);
-                    r.list(which).entry(name).or_insert(entry);
+                    r.list(which).entry(name).and_modify(|previous| previous.kept |= entry.kept).or_insert(entry);
                 }
             }
         }
@@ -183,12 +186,12 @@ pub fn note_kept(data: &Path, journal: &str, added: &Added, kept: &extras::Kept)
     let mut found = Record::default();
     for name in &kept.agents {
         if let Some(Agent::Staged { sha256, .. }) = added.agents.get(name) {
-            found.agents.insert(name.clone(), Entry { sha256: Some(sha256.clone()), contents: None, mine: false });
+            found.agents.insert(name.clone(), Entry { sha256: Some(sha256.clone()), kept: true, ..Entry::default() });
         }
     }
     for name in &kept.placed_skills {
         if let Some(contents) = added.skills.iter().find(|k| &k.name == name).and_then(|k| k.contents.clone()) {
-            found.skills.insert(name.clone(), Entry { sha256: None, contents: Some(contents), mine: false });
+            found.skills.insert(name.clone(), Entry { contents: Some(contents), kept: true, ..Entry::default() });
         }
     }
     note_placed(data, journal, found)
@@ -232,13 +235,13 @@ pub fn status(home: &Path, data: &Path) -> Vec<Item> {
     let plain = |n: &str| !n.is_empty() && !n.starts_with('.') && !n.contains(['/', '\0']);
     for (name, e) in r.agents.iter().filter(|(n, e)| !e.mine && plain(n)) {
         let state = entry_state(&agents, name, |dir| {
-            e.sha256.as_ref().is_some_and(|hash| dir.read(name, MAX_FILE).is_ok_and(|bytes| sha256_hex(&bytes) == *hash))
+            !e.kept && e.sha256.as_ref().is_some_and(|hash| dir.read(name, MAX_FILE).is_ok_and(|bytes| sha256_hex(&bytes) == *hash))
         });
         out.extend(state.map(|state| Item { kind: Which::Agent.word(), name: name.clone(), state }));
     }
     for (name, e) in r.skills.iter().filter(|(n, e)| !e.mine && plain(n)) {
         let state = entry_state(&skills, name, |dir| {
-            e.contents.as_ref().is_some_and(|contents| dir.open_dir(name).is_ok_and(|root| tree_same(&root, contents)))
+            !e.kept && e.contents.as_ref().is_some_and(|contents| dir.open_dir(name).is_ok_and(|root| tree_same(&root, contents)))
         });
         out.extend(state.map(|state| Item { kind: Which::Skill.word(), name: name.clone(), state }));
     }

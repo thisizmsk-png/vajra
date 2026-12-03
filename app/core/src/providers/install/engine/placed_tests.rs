@@ -37,8 +37,8 @@ impl Tmp {
         ]
         .into();
         update(&self.data(), |r| {
-            r.agents.insert("arjuna.md".into(), Entry { sha256: Some(sha256_hex(b"# arjuna")), contents: None, mine: false });
-            r.skills.insert("spec".into(), Entry { sha256: None, contents: Some(contents), mine: false });
+            r.agents.insert("arjuna.md".into(), Entry { sha256: Some(sha256_hex(b"# arjuna")), ..Entry::default() });
+            r.skills.insert("spec".into(), Entry { contents: Some(contents), ..Entry::default() });
         })
         .unwrap();
     }
@@ -210,7 +210,7 @@ fn an_unreadable_record_reads_as_empty_and_a_write_replaces_it() {
 #[test]
 fn a_hand_edited_name_that_is_not_one_plain_entry_is_never_looked_up() {
     let t = Tmp::new("names");
-    let e = Entry { sha256: Some("0".repeat(64)), contents: None, mine: false };
+    let e = Entry { sha256: Some("0".repeat(64)), ..Entry::default() };
     update(&t.data(), |r| {
         for n in ["../outside", ".hidden", "a/b", ""] {
             r.agents.insert(n.into(), e.clone());

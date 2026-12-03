@@ -285,14 +285,14 @@ impl Added {
         for (name, agent) in &self.agents {
             if let Agent::Staged { staged, sha256, .. } = agent {
                 if work.stat_at(staged).map_err(|_| Refused::Io)?.is_none() {
-                    record.agents.insert(name.clone(), placed::Entry { sha256: Some(sha256.clone()), contents: None, mine: false });
+                    record.agents.insert(name.clone(), placed::Entry { sha256: Some(sha256.clone()), ..placed::Entry::default() });
                 }
             }
         }
         for skill in &self.skills {
             if let Some(contents) = &skill.contents {
                 if work.stat_at(&skill.staged).map_err(|_| Refused::Io)?.is_none() {
-                    record.skills.insert(skill.name.clone(), placed::Entry { sha256: None, contents: Some(contents.clone()), mine: false });
+                    record.skills.insert(skill.name.clone(), placed::Entry { contents: Some(contents.clone()), ..placed::Entry::default() });
                 }
             }
         }
