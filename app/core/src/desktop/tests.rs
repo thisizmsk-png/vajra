@@ -6449,7 +6449,7 @@ fn setup_does_not_wait_for_an_ownership_record_fifo() {
 
 #[test]
 fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
-    use crate::providers::install::engine::{place, placed};
+    use crate::providers::install::engine::{bundle, place, placed};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
     let mut app = app_with_placement_bundle(&t);
@@ -6571,6 +6571,29 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     assert_eq!(matching["placement_workflow_block"], Value::Null);
     assert_eq!(matching["skills_occupied"], json!([]));
     assert_eq!(matching["skills_to_restore"], json!(["spec"]));
+
+    let resources = t.0.join("restore-resources");
+    let pin = app.restore_bundle_pin.as_ref().unwrap();
+    let engine = bundle::load(&resources, pin).unwrap();
+    let destination = place::Place::open(&t.home(), &data, place::uid()).unwrap();
+    let staged = destination.stage(&engine, &pin.sha256).unwrap();
+    let journal = destination.swap_in(&staged, &destination.found()).unwrap();
+    let journal = destination.save_before(&journal, place::Before {
+        workflows: [("vajra-deliver.js".into(), Some(b"older workflow".to_vec()))].into(),
+        sig: None, flag: false, added: Default::default(),
+    }).unwrap();
+    let writable = fs::metadata(workflows).unwrap().permissions();
+    fs::set_permissions(workflows, fs::Permissions::from_mode(0o500)).unwrap();
+    let pending = app.setup_list().unwrap()["engine"].clone();
+    let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
+    fs::set_permissions(workflows, writable).unwrap();
+    assert_eq!(pending["placement_workflow_block"], json!("workflows_not_writable"));
+    assert_eq!(pending["skills_occupied"], json!(["spec"]));
+    assert_eq!(pending["skills_to_restore"], json!([]));
+    assert_eq!(code(&error), "workflows_not_writable");
+    assert!(placed::load(&data).skills["spec"].mine);
+    assert_eq!(app.setup_list().unwrap()["engine"]["skills_to_restore"], json!(["spec"]));
+    destination.roll_back(&journal).unwrap();
 
     fs::rename(skills, &physical).unwrap();
     let claude = skills.parent().unwrap();

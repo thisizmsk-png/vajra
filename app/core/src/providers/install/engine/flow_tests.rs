@@ -556,6 +556,7 @@ fn a_key_replaced_by_a_failing_installer_still_marks_the_engine_broken() {
 /// puts the workflows and signature back from the journal, so the failed retry leaves the old engine with its own.
 #[test]
 fn a_crash_after_signing_then_a_failed_retry_leaves_the_old_engine_whole() {
+    use std::os::unix::fs::PermissionsExt;
     let mut w = World::new("p1-snap", GOOD, "0.6.2");
     assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
     let wf = w.home.join(".claude/workflows/vajra-deliver.js");
@@ -571,6 +572,15 @@ fn a_crash_after_signing_then_a_failed_retry_leaves_the_old_engine_whole() {
     std::fs::write(&wf, "// deliver 0.6.3").unwrap();
     std::fs::write(w.vajra().join("manifest.sig"), "signed-by-the-interrupted-install").unwrap();
     drop(place);
+    let workflows = wf.parent().unwrap();
+    let writable = std::fs::metadata(workflows).unwrap().permissions();
+    std::fs::set_permissions(workflows, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let blocked = w.manual();
+    std::fs::set_permissions(workflows, writable).unwrap();
+    assert_eq!(blocked, "workflows_not_writable", "the live file matches the bundle but rollback needs to write it");
+    assert!(interrupted(&w.data));
+    assert_eq!(std::fs::read_to_string(&wf).unwrap(), "// deliver 0.6.3");
+    assert!(matches!(w.plan().plan.pin, Pin::Engine { case: "update", .. }));
     // The retry fails: the old copy comes back with its own workflow and signature.
     w.bundle("#!/bin/bash\nexit 3\n", "0.6.4");
     let d = w.run(&w.plan());

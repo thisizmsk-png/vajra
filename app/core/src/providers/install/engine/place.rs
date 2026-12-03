@@ -6,7 +6,7 @@
 //! never under `skills/`, where Claude Code would load a second `vajra` skill. Every write is through held directory
 //! fds (`fsat`); a journal in app data, written before the first rename, is the only thing recovery acts on.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -614,9 +614,20 @@ impl PlanView {
             if !dir.stat().is_ok_and(|stat| stat.private_dir(uid)) {
                 return Err("not_writable");
             }
-            let snap = workflows::snapshot(&dir, want.keys().cloned()).map_err(|e| e.code())?;
-            if !dir.can_create_entries() && !workflows::changes(&snap, want).is_empty() {
-                return Err("workflows_not_writable");
+            let pending = self.journal().filter(|journal| journal.phase != Phase::Committed);
+            let rollback = pending.as_ref().and_then(|journal| journal.before.as_ref());
+            let mut names: BTreeSet<_> = want.keys().cloned().collect();
+            if let Some(before) = rollback {
+                names.extend(before.workflows.keys().cloned());
+            }
+            let snap = workflows::snapshot(&dir, names).map_err(|e| e.code())?;
+            if !dir.can_create_entries() {
+                let rollback_writes = rollback.is_some_and(|before| {
+                    before.workflows.iter().any(|(name, expected)| snap.0.get(name) != Some(expected))
+                });
+                if rollback_writes || !workflows::changes(&snap, want).is_empty() {
+                    return Err("workflows_not_writable");
+                }
             }
             return Ok(snap);
         }
