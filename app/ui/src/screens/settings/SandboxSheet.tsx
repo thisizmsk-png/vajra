@@ -199,6 +199,7 @@ export function SandboxWarnings({ warnings }: { warnings: SandboxWarning[] }) {
 /** How an apply a crash cut short was finished, before this plan was read. Welcome and Settings show it from
  *  `useSandboxPlan`'s `recovered`. */
 export function Recovered({ r }: { r: SandboxResult }) {
+  if (r.reason === "doctor_interrupted") return <div role="status"><Text variant="body-sm">{C.doctorInterrupted}</Text></div>;
   return (
     <div role="status">
       <Text variant="body-sm" muted>{C.recovered}</Text>
@@ -209,6 +210,7 @@ export function Recovered({ r }: { r: SandboxResult }) {
 }
 
 function resultText(r: SandboxResult, guardOnly: boolean): string {
+  if (r.reason === "doctor_interrupted") return C.doctorInterrupted;
   if (r.reason === "settings_changed") return C.settingsChanged;
   if (guardOnly && r.outcome === "applied") return C.guardApplied;
   return C.outcome[r.outcome] ?? C.outcome.broken;
@@ -232,7 +234,8 @@ export function SandboxPanel() {
   const sb = useSandboxPlan();
   // The session's last apply, shared with the setup Safety step: after a broken one the chip never reads On.
   const last = useFacts(false).sandboxLastApply?.result.outcome ?? null;
-  const state = sandboxState(sb.answer, last);
+  const recoveryPending = sb.recovered?.reason === "doctor_interrupted";
+  const state = sandboxState(sb.answer, recoveryPending ? "broken" : last);
   // Once an apply ran, the sheet stays so its result (the check's lines, the backup, the restart note) is still there
   // after the refreshed state reads On.
   const [applied, setApplied] = useState(false);
@@ -249,7 +252,9 @@ export function SandboxPanel() {
         {sb.error && <Text variant="body-sm" muted>{`${C.failed} ${sb.error}`}</Text>}
         {sb.recovered && <Recovered r={sb.recovered} />}
         {state === "on" && !applied && sb.answer?.kind === "plan" && <SandboxWarnings warnings={sb.answer.plan.warnings} />}
-        {(state !== "on" || applied) && <SandboxSheet verify={last !== null} done={(r) => { setApplied(true); noteSandboxApply(r, false); void sb.afterApply(r); }} />}
+        {recoveryPending
+          ? <Button size="sm" onClick={() => void sb.reload()}>{C.checkAgain}</Button>
+          : (state !== "on" || applied) && <SandboxSheet verify={last !== null} done={(r) => { setApplied(true); noteSandboxApply(r, false); void sb.afterApply(r); }} />}
       </div>
     </section>
   );

@@ -829,6 +829,52 @@ fn crashed(h: &Home, old: Option<&Value>) -> Option<Vec<u8>> {
 
 /// bhishma L3: a crash after the write is finished by the doctor's verdict, never left unconfirmed.
 #[test]
+fn incomplete_doctor_pass_lines_cannot_confirm_apply_verify_or_recovery() {
+    use crate::vajra::bridge::Output;
+    for include_sandbox in [false, true] {
+        let h = Home::new();
+        let before = h.write_settings(&json!({"model": "kept"}));
+        let prepare = || match plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, include_sandbox) {
+            Offer::Plan(plan) => plan,
+            Offer::Manual(reason) => panic!("plan: {reason}"),
+        };
+        let repair = prepare();
+        let partial = [
+            (Some(0), true, false),
+            (Some(0), false, true),
+            (None, false, false),
+        ].map(|(code, timed_out, truncated)| Output {
+            code, timed_out, truncated, stdout: format!("{SANDBOX_PASS}{HOOKS_PASS}"),
+            stdout_raw: Vec::new(), stderr: String::new(),
+        });
+        for output in &partial {
+            let doctor = || Doctor::from_output(output);
+            assert_eq!(apply(&h.home(), &h.data(), &repair, 7, &doctor).outcome, "rolled_back");
+            assert_eq!(std::fs::read(h.settings()).unwrap(), before);
+        }
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            apply(&h.home(), &h.data(), &repair, 8, &|| panic!("crash after settings write"));
+        }));
+        assert!(crashed.is_err());
+        let journal = std::fs::read(h.journal()).unwrap();
+        for output in &partial {
+            let doctor = || Doctor::from_output(output);
+            let r = recover(&h.home(), &h.data(), &doctor).unwrap();
+            assert_eq!((r.outcome, r.reason, r.guard_only), ("broken", Some("doctor_interrupted"), !include_sandbox));
+            assert_eq!(std::fs::read(h.journal()).unwrap(), journal);
+            assert_eq!(std::fs::read(h.settings()).unwrap(), repair.after);
+            let verify = prepare();
+            assert!(verify.plan.changes.is_empty());
+            assert_eq!(apply(&h.home(), &h.data(), &verify, 9, &doctor).outcome, "not_active");
+            assert_eq!(std::fs::read(h.journal()).unwrap(), journal);
+        }
+        let completed = if include_sandbox { both } else { hooks_only };
+        assert_eq!(recover(&h.home(), &h.data(), &completed).unwrap().outcome, "applied");
+        assert!(!h.journal().exists());
+    }
+}
+
+#[test]
 fn a_crashed_apply_is_kept_when_the_doctor_now_confirms_it() {
     let h = Home::new();
     crashed(&h, Some(&json!({"model": "a"})));

@@ -611,9 +611,16 @@ pub struct Doctor {
 }
 
 impl Doctor {
+    pub(crate) fn from_output(output: &crate::vajra::bridge::Output) -> Self {
+        Self::read(output.stdout_whole().unwrap_or_default(), output.exit())
+    }
+
     /// Read the doctor's output. Only its sandbox and hook registration lines are kept, at most 12 and 300 characters
     /// each; the verdicts are its PASS lines.
     pub fn read(stdout: &str, exit: Option<i32>) -> Doctor {
+        if exit.is_none() {
+            return Self { lines: vec!["The engine self-check did not finish. Check again.".into()], ..Self::default() };
+        }
         let lines = stdout
             .lines()
             .filter(|l| l.contains("sandbox") || l.contains("denyWrite") || l.contains("hook registered") || l.contains("guard fails closed"))
@@ -625,7 +632,7 @@ impl Doctor {
 
     /// Whether this verdict confirms every block in `blocks`.
     pub fn confirms(&self, blocks: &[impl AsRef<str>]) -> bool {
-        blocks.iter().all(|b| match b.as_ref() {
+        self.exit.is_some() && blocks.iter().all(|b| match b.as_ref() {
             SANDBOX => self.active,
             HOOKS_BLOCK => self.hooks,
             _ => false,
@@ -1325,6 +1332,9 @@ pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() ->
         return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("not_ours"), backup: shown, doctor: None });
     };
     let d = verdict(home, doctor, j.guard_only, j.guard_project.as_deref(), project_enables_hooks);
+    if d.exit.is_none() {
+        return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("doctor_interrupted"), backup: shown, doctor: Some(d) });
+    }
     if d.confirms(&j.blocks) && engine_unchanged(home, &j.engine) {
         clear_journal(data);
         return Some(Applied { guard_only: j.guard_only, outcome: "applied", reason: Some("recovered"), backup: shown, doctor: Some(d) });

@@ -98,7 +98,10 @@ impl App {
             Err(std::sync::TryLockError::WouldBlock) => return Err(fail("sandbox_in_use", "a run, a terminal or an install is starting")),
         };
         // A crashed apply is finished first; if that changed the file, the consent below no longer matches.
-        self.sandbox_recover();
+        if self.sandbox_recover().is_some_and(|r| r.reason == Some("doctor_interrupted")) {
+            let _ = self.consents.take(token, sandbox::ID, "", std::time::Instant::now());
+            return Err(fail("doctor_interrupted", "the interrupted change still needs a completed engine self-check"));
+        }
         let prep = match self.sandbox_offer(include_sandbox, project_id) {
             Offer::Plan(p) => p,
             Offer::Manual(code) => {
@@ -126,8 +129,8 @@ impl App {
     /// Run `vajra-doctor.sh` and read its verdicts on the sandbox rule and the hooks.
     fn sandbox_doctor(&self) -> Doctor {
         match self.bridge.run(&Request::Doctor) {
-            Ok(o) => Doctor::read(&o.stdout, o.exit()),
-            Err(_) => Doctor::default(),
+            Ok(o) => Doctor::from_output(&o),
+            Err(_) => Doctor::read("", None),
         }
     }
 }

@@ -325,6 +325,25 @@ describe("one approval for the sandbox and the guard hooks", () => {
 });
 
 describe("Settings > Providers > OS sandbox", () => {
+  it("offers a read-only retry when crash recovery is waiting for a complete doctor result", async () => {
+    let complete = false;
+    const f = fakeIpc({ sandbox_plan: () => ({
+      ...BOTH,
+      plan: { ...BOTH.plan, changes: [], blocks: [], warnings: [] },
+      recovered: complete ? { outcome: "applied", reason: "recovered" }
+        : { outcome: "broken", reason: "doctor_interrupted" },
+    }) });
+    setTransport(f.transport);
+    render(<SandboxPanel />);
+    const panel = within(screen.getByRole("region", { name: C.title }));
+    expect(await panel.findByText(C.doctorInterrupted)).toBeTruthy();
+    expect(panel.queryByText(C.state.on)).toBeNull();
+    complete = true;
+    fireEvent.click(panel.getByRole("button", { name: C.checkAgain }));
+    expect(await panel.findByText(C.state.on)).toBeTruthy();
+    expect(f.calls.some((call) => call.cmd === "sandbox_apply")).toBe(false);
+  });
+
   it("shows the state, and no sheet once the policy is in", async () => {
     setTransport(fakeIpc({ sandbox_plan: { ...PLAN, plan: { ...PLAN.plan, changes: [] } } }).transport);
     render(<SandboxPanel />);

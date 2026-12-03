@@ -238,6 +238,9 @@ export function SafetyBody({ sandbox, warnings = [], guardOff, guardCheck, guard
   if (failedHooks?.fix_reason === "managed_hook_policy" || failedHooks?.fix_reason === "project_hook_settings") {
     return <><Text variant="body-sm">{failedHooks.detail}</Text><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
   }
+  if (recovered?.reason === "doctor_interrupted") {
+    return <><Recovered r={recovered} /><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
+  }
   if (guardCheck === "unread") {
     return (
       <>

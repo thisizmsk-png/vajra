@@ -1657,6 +1657,7 @@ export const S = {
       broken: "The change couldn't be confirmed or undone. Restore your settings file from the copy below.",
     } as Record<string, string>,
     settingsChanged: "The settings file changed during the check. Your newer changes were left alone. Review the change again.",
+    doctorInterrupted: "Vajra's check did not finish. Check again to retry verification.",
     doctorLines: "What Vajra's check reported",
     backup: (path: string) => `Copy of your old settings: ${path}`,
     restart: "Agent sessions that were already open pick up the sandbox when they restart.",
@@ -1678,6 +1679,7 @@ export const S = {
     manualOther: "This change can't be made here right now. Review again after fixing the settings file.",
     refused: {
       consent_required: "The settings file changed or the approval expired. Review the change again.",
+      doctor_interrupted: "Vajra's check did not finish. Review the change again to retry verification.",
       sandbox_in_use: "A run, session or terminal opened. Close them, then review again.",
       setup_running: "The change is already being applied.",
     } as Record<string, string>,

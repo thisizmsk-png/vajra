@@ -147,7 +147,7 @@ pub struct Output {
 }
 
 impl Output {
-    /// The run finished whole: not killed by the timeout and not cut at `OUTPUT_CAP`.
+    /// The run finished whole: no timeout, output cap or incomplete pipe read.
     pub fn whole(&self) -> bool {
         !self.truncated && !self.timed_out
     }
@@ -1061,10 +1061,13 @@ fn scrubbed_env(cmd: &mut Command, home: Option<&Path>, path: std::ffi::OsString
 fn read_capped(mut r: impl Read, cap: usize) -> (Vec<u8>, bool) {
     let (mut kept, mut over) = (Vec::new(), false);
     let mut buf = [0u8; 8192];
-    while let Ok(n) = r.read(&mut buf) {
-        if n == 0 {
-            break;
-        }
+    loop {
+        let n = match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return (kept, true),
+        };
         let room = cap.saturating_sub(kept.len());
         kept.extend_from_slice(&buf[..n.min(room)]);
         over |= n > room;
@@ -1220,8 +1223,8 @@ fn run_built(mut cmd: Command, stdin: Option<&[u8]>, timeout: Duration, grace: O
     // Kill leftovers (and on timeout the child itself) so the pipes close.
     kill_group(pid);
     let _ = child.wait();
-    let (so, to) = t_out.join().unwrap_or_default();
-    let (se, te) = t_err.join().unwrap_or_default();
+    let (so, to) = t_out.join().unwrap_or_else(|_| (Vec::new(), true));
+    let (se, te) = t_err.join().unwrap_or_else(|_| (Vec::new(), true));
     Ok(Output {
         code,
         stdout: String::from_utf8_lossy(&so).into_owned(),
@@ -1267,6 +1270,28 @@ pub fn parse_kb_line(line: &str) -> Option<KbHit> {
 /// means "no results".
 pub fn parse_kb_hits(stdout: &str) -> Vec<KbHit> {
     stdout.lines().filter_map(parse_kb_line).collect()
+}
+
+#[cfg(test)]
+mod pipe_capture_tests {
+    use super::read_capped;
+    use std::io::{self, Read};
+
+    struct BrokenPipe;
+
+    impl Read for BrokenPipe {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn a_read_failure_marks_retained_output_incomplete() {
+        let bytes = b"PASS guard fails closed\n";
+        let (output, incomplete) = read_capped(bytes.as_slice().chain(BrokenPipe), 1024);
+        assert_eq!(output, bytes);
+        assert!(incomplete);
+    }
 }
 
 #[cfg(test)]
