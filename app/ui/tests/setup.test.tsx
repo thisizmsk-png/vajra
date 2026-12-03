@@ -418,6 +418,47 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
 });
 
 describe("engine row", () => {
+  it("keeps the rollback report and output while the completion reload fetches a new Repair plan", async () => {
+    let cleared = false;
+    let finishRun!: () => void;
+    let finishPlan!: () => void;
+    const run = new Promise<void>((resolve) => { finishRun = resolve; });
+    const refreshed = new Promise<void>((resolve) => { finishPlan = resolve; });
+    const hash = "b".repeat(64);
+    const backup = "backup-20261112T201500Z";
+    const repairPlan = (planHash: string) => ({
+      ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash: planHash, pin: { ...ENGINE_PLAN.plan.pin, case: "repair" } },
+    });
+    const ipc = fakeIpc({
+      setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine, agents_occupied: cleared ? [] : ["arjuna.md"] } }),
+      setup_plan: () => cleared ? refreshed.then(() => repairPlan(hash)) : repairPlan(ENGINE_HASH),
+      setup_consent: { token: "token" },
+      setup_run: async () => {
+        await run;
+        return { report: { outcome: "rolled_back", exit: 1 }, backup, kept_skills: ["spec"] };
+      },
+      tail: { lines: [{ seq: 1, text: "Installer rolled back" }] },
+    });
+    setTransport(ipc.transport);
+    render(<SetupPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: C.enginePlan }));
+    fireEvent.click(await screen.findByRole("button", { name: C.engineVerb.repair }));
+    await waitFor(() => expect(ipc.calls.some((call) => call.cmd === "setup_run")).toBe(true));
+    cleared = true;
+    finishRun();
+    await waitFor(() => expect(ipc.calls.filter((call) => call.cmd === "setup_plan")).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: C.engineVerb.repair })).toBeNull();
+    const result = screen.getByText(C.outcome.rolled_back);
+    expect(screen.getByText(C.engineBackup(backup))).toBeTruthy();
+    expect(screen.getByText(C.engineKeptSkill("spec"))).toBeTruthy();
+    expect(screen.getByLabelText(C.output(C.engine)).textContent).toContain("Installer rolled back");
+    finishPlan();
+    const repair = await screen.findByRole("button", { name: C.engineVerb.repair });
+    expect(screen.getByText(C.outcome.rolled_back)).toBe(result);
+    fireEvent.click(repair);
+    await waitFor(() => expect(ipc.calls.filter((call) => call.cmd === "setup_consent").at(-1)?.args).toEqual({ id: "engine", hash }));
+  });
+
   it("refreshes an open Repair plan when Check again finds a cleared agent destination", async () => {
     let cleared = false;
     let finishPlan!: () => void;

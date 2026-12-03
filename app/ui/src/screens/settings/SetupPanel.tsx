@@ -70,7 +70,7 @@ type Sheet =
   | { at: "manual"; code: string }
   | { at: "plan"; plan: SetupPlan }
   | { at: "running"; plan: SetupPlan }
-  | { at: "done"; plan: SetupPlan; report: RunReport };
+  | { at: "done" };
 
 const MAX_OUTPUT = 400;
 
@@ -119,6 +119,7 @@ function EngineFacts({ p }: { p: SetupPlan }) {
  * Details, there before the click. `label` names the button. Settings leaves both out and shows everything. */
 export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], chooseAgentFirst = false, planRevision = 0, placementPending = false, onPlacementPending, onInstallRunning }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; chooseAgentFirst?: boolean; planRevision?: number | string; placementPending?: boolean; onPlacementPending?: (pending: boolean) => void; onInstallRunning?: (running: boolean) => void }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
+  const [completed, setCompleted] = useState<{ plan: SetupPlan; report: RunReport } | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [restoreError, setRestoreError] = useState("");
   const titleId = useId();
@@ -156,12 +157,18 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
   }, [planRevision, s.at]);
   const install = async (p: SetupPlan) => {
     onInstallRunning?.(true);
+    setCompleted(null);
     setS({ at: "running", plan: p });
     try {
       const { token } = await api.setupConsent(row.id, p.hash);
       const report = parseSetupRun(await api.setupRun(row.id, token));
       await out.pull();
-      setS(report ? { at: "done", plan: p, report } : { at: "error", detail: C.unreadable });
+      if (report) {
+        setCompleted({ plan: p, report });
+        setS({ at: "done" });
+      } else {
+        setS({ at: "error", detail: C.unreadable });
+      }
     } catch (e) {
       setS({ at: "error", detail: problemDetail(e) });
     }
@@ -202,10 +209,13 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
   }
   // The step's sentence stays under whatever the sheet is showing, so the step never reads as a bare spinner or error.
   const whyLine = guided && why ? <Text variant="body-sm" muted>{why}</Text> : null;
-  if (s.at === "planning") return <><LoadingRows rows={1} label={eng ? C.enginePlanning : C.planning} />{whyLine}</>;
-  if (s.at === "error") return <>{restoreAgents}<Problem title={C.planFailed} detail={s.detail} retry={plan} />{whyLine}</>;
-  if (s.at === "manual") return <>{restoreAgents}<Text variant="body-sm" muted>{(eng ? C.engineManual[s.code] : C.manual[s.code]) ?? C.manualOther}</Text>{whyLine}</>;
-  const p = s.plan;
+  const planning = s.at === "planning" ? <LoadingRows rows={1} label={eng ? C.enginePlanning : C.planning} />
+    : s.at === "error" ? <Problem title={C.planFailed} detail={s.detail} retry={plan} />
+    : s.at === "manual" ? <Text variant="body-sm" muted>{(eng ? C.engineManual[s.code] : C.manual[s.code]) ?? C.manualOther}</Text>
+    : null;
+  const p = "plan" in s ? s.plan : completed?.plan;
+  if (!p) return <>{s.at !== "planning" && restoreAgents}{planning}{whyLine}</>;
+  const report = completed?.report;
   const verb = eng ? C.engineVerb[p.engine?.case ?? "fresh"] ?? C.engineVerb.fresh : row.state === "broken" ? C.repair(row.name) : C.install(row.name);
   const notes = eng ? C.engineNote : C.note;
   const facts = (
@@ -237,17 +247,17 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
       </dl>
   );
   const noteLines = p.notes.map((n) => notes[n] && <Text key={n} variant="body-sm" muted>{notes[n]}</Text>);
-  const keptSkills = s.at === "done" && (
+  const keptSkills = report && (
     <>
-      {s.report.kept_agents.map((name) => <Text key={`a-${name}`} variant="body-sm">{C.engineKeptAgent(name)}</Text>)}
-      {s.report.kept_skills.map((name) => <Text key={`s-${name}`} variant="body-sm">{C.engineKeptSkill(name)}</Text>)}
+      {report.kept_agents.map((name) => <Text key={`a-${name}`} variant="body-sm">{C.engineKeptAgent(name)}</Text>)}
+      {report.kept_skills.map((name) => <Text key={`s-${name}`} variant="body-sm">{C.engineKeptSkill(name)}</Text>)}
     </>
   );
   const progress = (
     <>
       {s.at === "running" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.running}</Text></p>}
-      {s.at === "done" && <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[s.report.outcome] ?? C.outcome.broken}</Text></p>}
-      {s.at === "done" && s.report.backup && <Text variant="body-sm" muted>{C.engineBackup(s.report.backup)}</Text>}
+      {report && <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[report.outcome] ?? C.outcome.broken}</Text></p>}
+      {report?.backup && <Text variant="body-sm" muted>{C.engineBackup(report.backup)}</Text>}
       {keptSkills}
     </>
   );
@@ -264,13 +274,14 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
         {s.at !== "running" && restoreAgents}
         {p.needs_admin && <Text variant="body-sm">{C.admin[p.needs_admin.reason] ?? C.admin.not_writable}</Text>}
         {progress}
+        {planning}
         {why && <Text variant="body-sm" muted>{why}</Text>}
         <details className="v-wel__details">
           <summary>{S.welcome.details}</summary>
           <div className="v-wel__detailsbody">
             {facts}
             {noteLines}
-            {(s.at === "running" || s.at === "done") && out.lines.length > 0 && (
+            {(s.at === "running" || report) && out.lines.length > 0 && (
               <pre className="v-setup__output" aria-label={C.output(row.name)}>{out.lines.join("\n")}</pre>
             )}
           </div>
@@ -293,13 +304,14 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
         </div>
       )}
       {s.at === "running" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.running}</Text></p>}
-      {(s.at === "running" || s.at === "done") && out.lines.length > 0 && (
+      {(s.at === "running" || report) && out.lines.length > 0 && (
         <pre className="v-setup__output" aria-label={C.output(row.name)}>{out.lines.join("\n")}</pre>
       )}
-      {s.at === "done" && <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[s.report.outcome] ?? C.outcome.broken}</Text></p>}
-      {s.at === "done" && eng && s.report.outcome === "installed" && <Text variant="body-sm" muted>{C.engineRestart}</Text>}
-      {s.at === "done" && s.report.backup && <Text variant="body-sm" muted>{C.engineBackup(s.report.backup)}</Text>}
+      {report && <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[report.outcome] ?? C.outcome.broken}</Text></p>}
+      {eng && report?.outcome === "installed" && <Text variant="body-sm" muted>{C.engineRestart}</Text>}
+      {report?.backup && <Text variant="body-sm" muted>{C.engineBackup(report.backup)}</Text>}
       {keptSkills}
+      {planning}
     </section>
   );
 }
