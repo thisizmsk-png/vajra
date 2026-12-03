@@ -369,9 +369,14 @@ fn strip(groups: &mut Vec<Value>, path: &str, changes: &mut Vec<Change>) {
 /// the stale ones out and the engine's groups appended. Vajra hooks under an event the engine no longer uses go too.
 /// The user's own hooks are never touched; a `hooks` value of another shape refuses the plan.
 pub fn merge_hooks(cur: &mut Map<String, Value>, want: &Map<String, Value>, changes: &mut Vec<Change>) -> Result<(), &'static str> {
+    merge_hooks_with_override(cur, want, changes, false)
+}
+
+fn merge_hooks_with_override(cur: &mut Map<String, Value>, want: &Map<String, Value>, changes: &mut Vec<Change>, managed_hooks_enabled: bool) -> Result<(), &'static str> {
     // bhishma-327 L3: `disableAllHooks` turns the guard off with every other hook; the guard can't read On with it set.
     // It is turned off as a change of its own in the diff, the user's hooks still kept.
     match cur.get(HOOKS_OFF) {
+        _ if managed_hooks_enabled => {}
         None | Some(Value::Bool(false)) => {}
         Some(v) if v.is_object() || v.is_array() => return Err("settings_conflict"),
         Some(v) => {
@@ -532,7 +537,12 @@ pub(crate) fn plan_with_sandbox(home: &Path, data: &Path, pin: &Pinned, include_
     {
         return Offer::Manual(code);
     }
-    if let Err(c) = merge_hooks(&mut map, &hooks, &mut changes) {
+    let merged = if !include_sandbox && matches!(check_managed_worker_guard(home), Ok(ManagedGuard::HooksEnabled)) {
+        merge_hooks_with_override(&mut map, &hooks, &mut changes, true)
+    } else {
+        merge_hooks(&mut map, &hooks, &mut changes)
+    };
+    if let Err(c) = merged {
         return Offer::Manual(c);
     }
     let blocks = [SANDBOX, HOOKS_BLOCK].into_iter().filter(|b| changes.iter().any(|c| c.block == *b)).collect();
@@ -952,9 +962,9 @@ fn read_settings<T: serde::de::DeserializeOwned>(path: &Path, empty_file: Option
 
 /// The doctor's verdict, then the settings file's own: with every hook turned off, the hooks verdict is false and a
 /// FAIL line says why.
-fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor) -> Doctor {
+fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor, guard_only: bool) -> Doctor {
     let mut d = doctor();
-    if hooks_disabled(home) {
+    if hooks_disabled(home) && !(guard_only && matches!(check_managed_worker_guard(home), Ok(ManagedGuard::HooksEnabled))) {
         d.hooks = false;
         d.lines.push(format!("FAIL  {HOOKS_OFF} is on in the settings file: every hook, the guard included, is off"));
     }
@@ -1155,7 +1165,7 @@ thread_local! {
 pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor) -> Applied {
     let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { guard_only: !prep.include_sandbox, outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
     if prep.plan.changes.is_empty() {
-        let d = verdict(home, doctor);
+        let d = verdict(home, doctor, !prep.include_sandbox);
         let required: &[&str] = if prep.include_sandbox { &[SANDBOX, HOOKS_BLOCK] } else { &[HOOKS_BLOCK] };
         let ok = d.confirms(required) && engine_unchanged(home, &prep.engine);
         return done(if ok { "applied" } else { "not_active" }, Some("nothing_to_change"), &None, Some(d));
@@ -1221,7 +1231,7 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
         clear_journal(data);
         return done("broken", Some("settings_changed"), &saved, None);
     }
-    let d = verdict(home, doctor);
+    let d = verdict(home, doctor, !prep.include_sandbox);
     // L1b: the PASS speaks for the engine files the doctor ran; they must still be the ones the plan was checked
     // against, or the PASS proves nothing about this build's guard.
     let engine_ok = engine_unchanged(home, &prep.engine);
@@ -1263,7 +1273,7 @@ pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<
         clear_journal(data);
         return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("not_ours"), backup: shown, doctor: None });
     };
-    let d = verdict(home, doctor);
+    let d = verdict(home, doctor, j.guard_only);
     if d.confirms(&j.blocks) && engine_unchanged(home, &j.engine) {
         clear_journal(data);
         return Some(Applied { guard_only: j.guard_only, outcome: "applied", reason: Some("recovered"), backup: shown, doctor: Some(d) });

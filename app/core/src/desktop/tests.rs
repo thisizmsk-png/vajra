@@ -6719,6 +6719,20 @@ fn setup_checks_the_selected_projects_local_guard_override() {
 }
 
 #[test]
+fn setup_honors_managed_hooks_enabled_over_the_user_setting() {
+    let t = Tmp::new();
+    let app = t.app();
+    let mut settings: Value = serde_json::from_slice(crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
+    settings["disableAllHooks"] = json!(true);
+    fs::write(t.home().join(".claude/settings.json"), settings.to_string()).unwrap();
+    fs::write(t.home().join(".claude/remote-settings.json"), r#"{"disableAllHooks":false}"#).unwrap();
+    let report = app.setup_preflight(None).unwrap();
+    let row = report["rows"].as_array().unwrap().iter().find(|row| row["name"] == "hooks registered").unwrap();
+    assert_eq!(row["ok"], true, "{row}");
+    assert_eq!(row["managed_hooks_enabled"], true, "{row}");
+}
+
+#[test]
 fn setup_hooks_report_administrator_recovery_under_managed_policy() {
     let t = Tmp::new();
     let app = t.app();

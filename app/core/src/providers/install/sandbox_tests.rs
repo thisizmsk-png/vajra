@@ -240,6 +240,18 @@ fn a_stale_vajra_hook_is_replaced_and_a_users_hook_in_the_same_group_is_kept() {
 }
 
 #[test]
+fn guard_only_repair_keeps_a_user_disable_flag_overridden_by_managed_policy() {
+    let h = Home::new();
+    h.write_settings(&json!({"disableAllHooks": true}));
+    std::fs::write(h.home().join(".claude/remote-settings.json"), r#"{"disableAllHooks":false}"#).unwrap();
+    let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    assert!(!repair.plan.changes.is_empty());
+    assert!(repair.plan.changes.iter().all(|c| c.path != HOOKS_OFF));
+    assert_eq!(apply(&h.home(), &h.data(), &repair, 7, &hooks_only).outcome, "applied");
+    assert_eq!(h.read_settings()["disableAllHooks"], true);
+}
+
+#[test]
 fn a_guard_only_verification_confirms_hooks_with_the_sandbox_off() {
     let h = Home::new();
     let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };

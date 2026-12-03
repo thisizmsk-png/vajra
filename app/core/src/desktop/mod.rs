@@ -742,10 +742,14 @@ impl App {
                 return Ok(report);
             }
         };
+        let managed_hooks_enabled = managed_guard == sandbox::ManagedGuard::HooksEnabled;
+        if managed_hooks_enabled {
+            row["managed_hooks_enabled"] = json!(true);
+        }
         if row["ok"] != true {
             return Ok(report);
         }
-        if let Some(id) = project_id && managed_guard != sandbox::ManagedGuard::HooksEnabled {
+        if let Some(id) = project_id && !managed_hooks_enabled {
             let project_guard = self.projects.get(id).map_err(|_| "Could not read the selected project.".to_string())
                 .and_then(|p| sandbox::check_setup_project_hooks(Path::new(&p.root)));
             if let Err(detail) = project_guard {
@@ -757,7 +761,7 @@ impl App {
             }
         }
         let settings = || match sandbox::effective_hooks(&self.home) {
-            Ok(hooks) if hooks.disabled() => Err("Claude Code has disabled all hooks, including Vajra's guard.".to_string()),
+            Ok(hooks) if hooks.disabled() && !managed_hooks_enabled => Err("Claude Code has disabled all hooks, including Vajra's guard.".to_string()),
             Ok(hooks) if hooks.worker_guard_matches() => Ok(()),
             Ok(_) => Err("The worker guard's PreToolUse matcher no longer matches Vajra's policy.".to_string()),
             Err(()) => Err("Could not read the Claude Code settings to verify that Vajra's hooks are enabled.".to_string()),

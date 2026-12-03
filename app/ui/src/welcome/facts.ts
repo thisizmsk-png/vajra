@@ -80,7 +80,10 @@ export function refreshFacts(): Promise<void> {
     set(r.ok ? { setup: r.value, setupError: "" } : { setup: null, setupError: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable });
   }, (e) => { if (live()) set({ setup: null, setupError: problemDetail(e) }); })
     .then(() => live() ? Promise.all([
-      api.preflight("setup", selected).then((p) => { if (live()) set({ pre: p, preProjectId: selected, preFailed: false }); }, () => { if (live()) set({ pre: null, preProjectId: selected, preFailed: true }); }),
+      api.preflight("setup", selected).then((p) => {
+        if (live()) set({ pre: p, preProjectId: selected, preFailed: false });
+        return p;
+      }, () => { if (live()) set({ pre: null, preProjectId: selected, preFailed: true }); }),
       api.providerList().then((v) => {
         if (!live()) return;
         const r = parseProviderList(JSON.stringify(v ?? null));
@@ -97,9 +100,22 @@ export function refreshFacts(): Promise<void> {
           hookRepairPending: r.ok && r.value.kind === "plan" ? r.value.plan.blocks.includes("hooks") : facts.hookRepairPending,
           sandboxRecovered: r.ok ? r.value.recovered ?? facts.sandboxRecovered : facts.sandboxRecovered,
         });
+        return r.ok ? r.value : undefined;
       }, () => { if (live()) set({ sandbox: null }); }),
     ]) : undefined)
-    .then(() => { if (live()) set({ settled: true }); })
+    .then((answers) => {
+      if (!live() || !answers) return;
+      const [pre, , sandbox] = answers;
+      const hooks = pre?.rows.find((row) => row.name === "hooks registered");
+      let hookRepairPending = facts.hookRepairPending;
+      if (sandbox?.kind === "plan") {
+        hookRepairPending = sandbox.plan.changes.some((change) => change.block === "hooks" &&
+          !(change.path === "disableAllHooks" && hooks?.managed_hooks_enabled === true));
+      } else if (sandbox?.kind === "manual" && sandbox.code === "settings_link" && hooks?.ok && hooks.checked !== false) {
+        hookRepairPending = false;
+      }
+      set({ settled: true, hookRepairPending });
+    })
     .finally(() => { if (flight === run) flight = null; });
   flight = run;
   runningProject = selected;

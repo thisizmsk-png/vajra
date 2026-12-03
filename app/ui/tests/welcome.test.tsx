@@ -535,6 +535,34 @@ describe("setup: the engine, safety and agents steps", () => {
     }
   });
 
+  it("clears a pending repair when fresh guard checks verify linked settings", async () => {
+    let linked = false;
+    const repair = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [
+      { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] },
+    ] } };
+    boot({ ...ALL_READY, extra: { sandbox_plan: () => linked ? { schema: "vajra.sandbox_plan/1", manual: "settings_link" } : repair } });
+    await pickFirstRepo();
+    expect(await within(rowHead(W.safety.title)).findByText(W.safety.guardOffSummary)).toBeTruthy();
+    linked = true;
+    await focusWindow();
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(count("sandbox_apply")).toBe(0);
+  });
+
+  it.each([true, false])("ignores the overridden user hook toggle while preserving matcher repair %s", async (matcherRepair) => {
+    const changes = [{ block: "hooks", path: "disableAllHooks", op: "set", before: true, after: false }];
+    if (matcherRepair) changes.push({ block: "hooks", path: "hooks.PreToolUse", op: "set", before: true, after: false });
+    boot({ ...ALL_READY, pre: { rows: [...GIT_OK.slice(0, 2), { ...HOOKS_OK, managed_hooks_enabled: true }], start_enabled: true },
+      sandbox: { ...SBX_ON, plan: { ...SBX_ON.plan, changes } } });
+    await pickFirstRepo();
+    if (matcherRepair) {
+      expect(await within(rowHead(W.safety.title)).findByText(W.safety.guardOffSummary)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    } else {
+      expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    }
+  });
+
   it("keeps a confirmed guard repair required when a preview refresh fails", async () => {
     const repair = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [
       { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] },
