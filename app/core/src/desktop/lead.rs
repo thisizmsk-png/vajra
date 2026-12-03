@@ -325,7 +325,7 @@ impl App {
         };
         // After a restart the bus is empty; bring the history back from the Director-General's own transcript.
         self.rebuild_lead_stream(&orch, &self.project_redactor(Some(&t), &orch));
-        self.orchestrator_status(&orch, Some(&t), metadata_only)
+        self.orchestrator_status(&orch, metadata_only)
     }
 
     /// `lead_status` by project (FG-02c, decision Q2): the project's Director-General, with no run needed. A read only:
@@ -347,12 +347,12 @@ impl App {
         match self.recorded_orchestrator(project_id) {
             Ok(Some(orch)) => {
                 self.rebuild_lead_stream(&orch, &self.project_redactor(None, &orch));
-                self.orchestrator_status(&orch, None, metadata_only)
+                self.orchestrator_status(&orch, metadata_only)
             }
             Ok(None) => {
                 // Shown as conversation 1 in the project's folder, which is what its first ask starts.
                 let orch = Orchestrator { id: project.id.clone(), root: PathBuf::from(&project.root), dir: self.orchestrator_dir(&project.id), generation: 1, session: None };
-                let mut v = self.orchestrator_status(&orch, None, metadata_only)?;
+                let mut v = self.orchestrator_status(&orch, metadata_only)?;
                 if v["state"] == "idle" {
                     v["state"] = json!("not_started");
                     v["reason"] = json!("not asked yet");
@@ -364,7 +364,7 @@ impl App {
     }
 
     /// The ADR-15 2.1 state of one Director-General.
-    fn orchestrator_status(&self, orch: &Orchestrator, target: Option<&Target>, metadata_only: bool) -> Res {
+    fn orchestrator_status(&self, orch: &Orchestrator, metadata_only: bool) -> Res {
         let with_conversation = |status: Res| {
             let mut out = status?;
             out["project_id"] = json!(orch.id);
@@ -383,7 +383,7 @@ impl App {
         // M1 (vajra-174): the cheap preconditions an ask checks before it spawns, read now, so the header says "can't
         // answer" with the fix before the person types rather than after. An ask in flight already passed them.
         if busy.is_none() {
-            if let Err(e) = self.ask_preconditions(orch, target) {
+            if let Err(e) = self.ask_preconditions() {
                 let why = e.detail().unwrap_or_else(|| e.code().to_string());
                 // Agents off (git baseline) has its own fix; the setup step shows the same row.
                 let fix = self.workers.off_fix().filter(|f| !f.is_empty()).unwrap_or(SETUP_FIX);
@@ -1373,7 +1373,7 @@ impl App {
         }
         let env = self.lead.env();
         self.guard_preconditions(&env, false)?;
-        self.check_project_worker_guard(orch, target)?;
+        self.check_live_worker_guards()?;
         // Same environment for the version probe, the self-test and the ask, with the CLI's own directory on PATH.
         let env = cli_env(env, bin);
         // A run this app life launched is authoritative in memory: remember its directory under the guarded dir, so
@@ -1448,7 +1448,7 @@ impl App {
         // The last check before the process: the self-test can take minutes, and the project may be archived meanwhile.
         let launching = lock(&self.launching);
         self.active_project(&orch.id)?;
-        self.check_project_worker_guard(orch, target)?;
+        self.check_live_worker_guards()?;
         // Record first, spawn second: if the ledger cannot take the line, the Lead is never started.
         ledger(AskState::Queued, Some(framed.text()), None, None)?;
         // #186 L1: the file about to run is the one the version probe asked and the self-test proved. A window is left
@@ -1557,28 +1557,24 @@ impl App {
     /// What `orchestrator_status` checks before anyone types: the same guard preconditions the ask checks, on the same
     /// environment, so the header never reads "waiting for a question" for an ask that would be refused. The doctor
     /// can reuse a recent passing result here. Launch requires a fresh check.
-    fn ask_preconditions(&self, orch: &Orchestrator, target: Option<&Target>) -> Result<(), LeadError> {
+    fn ask_preconditions(&self) -> Result<(), LeadError> {
         if self.lead.closing.load(Ordering::SeqCst) {
             return Err(LeadError::ShuttingDown);
         }
         self.guard_preconditions(&self.lead.env(), true)?;
-        self.check_project_worker_guard(orch, target)
+        self.check_live_worker_guards()
     }
 
-    fn check_project_worker_guard(&self, orch: &Orchestrator, target: Option<&Target>) -> Result<(), LeadError> {
-        let mut folders: BTreeSet<_> = self.own_project_folders_for(&orch.id, &orch.root)?.into_iter().collect();
-        folders.extend(target.map(|t| t.cwd.clone()));
+    fn check_live_worker_guards(&self) -> Result<(), LeadError> {
         let runs: Vec<_> = lock(&self.runs).iter()
             .map(|(stream, run)| (stream.clone(), run.run_id.clone(), run.cwd.clone()))
             .collect();
-        // Classic Claude sessions share the app data across projects. An unknown provider must be checked too.
-        for (stream, run, cwd) in runs {
-            if self.run_in_project(&run, &orch.id)
-                || (self.sup.is_running(&stream).unwrap_or(false) && self.read_run_provider(&run) != Some(Engine::Codex))
-            {
-                folders.insert(cwd);
-            }
-        }
+        // Historical folders remain part of isolation, but only live classic sessions use project hook settings.
+        // Classic Claude sessions share app data across projects. Check unknown providers as well.
+        let folders: BTreeSet<_> = runs.into_iter()
+            .filter(|(stream, run, _)| self.sup.is_running(stream).unwrap_or(false) && self.read_run_provider(run) != Some(Engine::Codex))
+            .map(|(_, _, cwd)| cwd)
+            .collect();
         for folder in folders {
             check_classic_project_hooks(&folder).map_err(LeadError::ProjectGuardUnavailable)?;
         }

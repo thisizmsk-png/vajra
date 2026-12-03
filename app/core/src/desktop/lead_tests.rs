@@ -1021,6 +1021,8 @@ fn a_passing_status_does_not_authorize_an_ask_after_hook_registration_fails() {
 fn project_local_hook_disable_blocks_status_and_launch() {
     let t = Tmp::new();
     let app = t.app();
+    let stream = format!("run-{SID}");
+    app.sup.spawn(&stream, crate::sessions::SpawnSpec { argv: vec!["sleep".into(), "30".into()], cwd: t.repo(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
     let settings = t.repo().join(".claude");
     std::fs::create_dir(&settings).unwrap();
     std::fs::write(settings.join("settings.json"), r#"{"disableAllHooks":false}"#).unwrap();
@@ -1604,7 +1606,12 @@ fn an_external_worktree_of_the_leads_own_project_keeps_its_secret_file_rules() {
     // registered before the fixture's `.git` existed, so it is pinned as a launch would).
     let pid = super::super::test_project(&t.data(), &t.home(), &t.repo());
     app.record_run_as("20261108-1100", &wt, Some(&pid), SID, "deliver-x", true, 1).unwrap();
-    app.ask_lead(RUN_ID, "hi").unwrap();
+    // The completed worktree no longer contributes a worker guard prerequisite, but still gets its secret rules.
+    let settings = wt.join(".claude");
+    std::fs::create_dir(&settings).unwrap();
+    std::fs::write(settings.join("settings.local.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    assert_eq!(app.lead_status_for_project(&pid).unwrap()["available"], true);
+    app.ask_lead_for_project(&pid, "hi").unwrap();
     wait_until("the ask", || idle(&app));
     let got = std::fs::read_to_string(orch_dir(&t).join("settings.json")).unwrap();
     for base in [&t.repo(), &wt] {
