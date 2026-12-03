@@ -559,17 +559,15 @@ fn workflow_requires(workflow: &[u8], agent: &str) -> bool {
 
 fn workflow_directory(home: &std::path::Path) -> Option<(Dir, bool)> {
     let uid = super::place::uid();
-    let skills = Dir::open_path(home, uid).ok()?.open_dir_path(&[".claude", "skills"]).ok()?;
     let skill = super::place::SKILL;
-    if let Ok(root) = skills.open_dir(skill) {
+    let root = Dir::open_path(home, uid).and_then(|home| home.open_dir_path(&[".claude", "skills", skill]));
+    if let Ok(root) = root {
         return Some((root.open_dir("workflows").ok()?, false));
     }
 
-    // Resolve the user-selected checkout location only. Reopen its physical path
+    // Resolve the configured engine root only. Reopen its physical path
     // through checked descriptors, and never resolve links inside its workflows.
-    let target = skills.read_link_at(skill).ok()?;
-    let path = home.join(".claude/skills").join(target).canonicalize().ok()?;
-    path.to_str()?;
+    let path = home.join(".claude/skills").join(skill).canonicalize().ok()?;
     let checkout = Dir::open_path(&path, uid).ok()?;
     if !checkout.stat().ok()?.private_dir(uid) {
         return None;

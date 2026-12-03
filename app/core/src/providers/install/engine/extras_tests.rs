@@ -657,6 +657,29 @@ fn linked_agents_folder_routes_required_removals_to_manual_restore() {
 }
 
 #[test]
+fn linked_skills_folder_counts_only_required_agent_removals() {
+    let w = World::new("linked-skills-folder", GOOD);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    let physical_skills = w.home.join("real-skills");
+    std::fs::rename(w.skills(), &physical_skills).unwrap();
+    std::os::unix::fs::symlink(&physical_skills, w.skills()).unwrap();
+
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
+    let optional = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(optional.count, 0);
+    assert_eq!(optional.manual_restore, ["arjuna.md"]);
+    assert!(optional.required_manual_restore.is_empty());
+
+    std::fs::remove_file(w.agents().join("bhima.md")).unwrap();
+    let required = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(required.count, 1);
+    assert_eq!(required.required_manual_restore, ["bhima.md"]);
+    assert!(required.restore.is_empty());
+    assert!(!engine_allows_placement_repair(&w.home, &w.data));
+}
+
+#[test]
 fn switching_to_a_linked_checkout_counts_only_required_agent_removals() {
     let w = World::new("linked-checkout-agents", GOOD);
     assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
