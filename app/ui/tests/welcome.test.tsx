@@ -522,6 +522,22 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
   });
 
+  it("rechecks failed hooks when a concurrent repair leaves the guard-only preview empty", async () => {
+    let repaired = false;
+    boot({ ...ALL_READY, extra: {
+      preflight: () => ({ rows: repaired ? GIT_OK : [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: repaired }),
+      sandbox_plan: () => SBX_ON,
+    } });
+    await pickFirstRepo();
+    expect(await screen.findByText(S.sandbox.guardAlready)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    expect(screen.queryByRole("button", { name: S.sandbox.verify })).toBeNull();
+    repaired = true;
+    fireEvent.click(screen.getByRole("button", { name: W.retry }));
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(count("sandbox_apply")).toBe(0);
+  });
+
   it("verifies an empty guard-only plan after broken crash recovery with the sandbox off", async () => {
     let recovered = false;
     boot({ ...ALL_READY, extra: {

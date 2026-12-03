@@ -1111,12 +1111,28 @@ fn managed_guard_policy_uses_alphabetical_drop_ins_and_merges_lists() {
     std::fs::write(drop_ins.join("20-allow.json"), r#"{"disableAllHooks":false}"#).unwrap();
     std::fs::write(drop_ins.join("10-block.json"), r#"{"disableAllHooks":true}"#).unwrap();
     std::fs::write(drop_ins.join(".ignored.json"), r#"{"allowManagedHooksOnly":true}"#).unwrap();
-    assert_eq!(file_policy_restricts_guard(&system), Ok(false));
+    let restricts = || file_guard_policy(&system).map(|policy| managed_policy_restricts_guard(&policy));
+    assert_eq!(restricts(), Ok(false));
     std::fs::write(drop_ins.join("15-surfaces.json"), r#"{"strictPluginOnlyCustomization":["hooks"]}"#).unwrap();
     std::fs::write(drop_ins.join("30-surfaces.json"), r#"{"strictPluginOnlyCustomization":["mcp"]}"#).unwrap();
-    assert_eq!(file_policy_restricts_guard(&system), Ok(true));
+    assert_eq!(restricts(), Ok(true));
     std::fs::write(drop_ins.join("40-invalid.json"), "{").unwrap();
-    assert_eq!(file_policy_restricts_guard(&system), Err(()));
+    assert_eq!(restricts(), Err(()));
+}
+
+#[test]
+fn selected_managed_source_takes_priority_over_lower_guard_policy() {
+    let absent = Map::new();
+    let settings = |v: Value| v.as_object().unwrap().clone();
+    let profile = settings(json!({"disableAllHooks": false}));
+    let file = || Ok(settings(json!({"disableAllHooks": true, "allowManagedHooksOnly": true})));
+    assert_eq!(managed_sources_restrict_guard(&absent, &profile, || panic!("file source is skipped")), Ok(false));
+    assert_eq!(managed_sources_restrict_guard(&absent, &absent, file), Ok(true));
+    let remote = settings(json!({"allowManagedHooksOnly": true}));
+    assert_eq!(managed_sources_restrict_guard(&remote, &profile, file), Ok(true));
+    let merged = settings(json!({"disableAllHooks": false, "managedSourcesBehavior": "merge"}));
+    assert_eq!(managed_sources_restrict_guard(&absent, &merged, file), Ok(true));
+    assert_eq!(managed_sources_restrict_guard(&absent, &merged, || Ok(settings(json!({"disableAllHooks": true})))), Ok(false));
 }
 
 #[test]

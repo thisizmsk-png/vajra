@@ -657,6 +657,7 @@ pub(crate) fn effective_hooks(home: &Path) -> Result<EffectiveHooks, ()> {
 const MANAGED_GUARD_KEYS: [&str; 4] = [
     "allowManagedHooksOnly", "disableAllHooks", "strictPluginOnlyCustomization", "policyHelper",
 ];
+const MANAGED_SOURCES_BEHAVIOR: &str = "managedSourcesBehavior";
 
 fn managed_value_restricts_guard(key: &str, value: &Value) -> bool {
     if key == "strictPluginOnlyCustomization" {
@@ -671,21 +672,49 @@ fn managed_value_restricts_guard(key: &str, value: &Value) -> bool {
 pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<(), String> {
     let system = if cfg!(target_os = "macos") { "/Library/Application Support/ClaudeCode" } else { "/etc/claude-code" };
     let unknown = || "Could not verify Vajra's worker guard under managed Claude Code policy. Ask your administrator to verify the guard policy.".to_string();
-    if managed_preferences_restrict_guard() {
-        return Err(unknown());
-    }
-    let remote: Option<Map<String, Value>> = read_settings(&home.join(".claude/remote-settings.json")).map_err(|_| unknown())?;
-    if remote.as_ref().is_some_and(managed_policy_restricts_guard) || file_policy_restricts_guard(Path::new(system)).map_err(|_| unknown())? {
+    let remote = read_settings(&home.join(".claude/remote-settings.json")).map_err(|_| unknown())?.unwrap_or_default();
+    let profile = managed_guard_preferences().map_err(|_| unknown())?;
+    if managed_sources_restrict_guard(&remote, &profile, || file_guard_policy(Path::new(system))).map_err(|_| unknown())? {
         return Err("Managed Claude Code policy may suppress Vajra's worker guard. Ask your administrator to allow Vajra's hooks.".into());
     }
     Ok(())
+}
+
+fn has_managed_policy(settings: &Map<String, Value>) -> bool {
+    settings.iter().any(|(key, value)| !value.is_null() && key != MANAGED_SOURCES_BEHAVIOR && key != "wslInheritsWindowsSettings")
+}
+
+fn managed_sources_restrict_guard(
+    remote: &Map<String, Value>,
+    profile: &Map<String, Value>,
+    file: impl FnOnce() -> Result<Map<String, Value>, ()>,
+) -> Result<bool, ()> {
+    let highest = [remote, profile].into_iter().find(|s| has_managed_policy(s) || s.contains_key(MANAGED_SOURCES_BEHAVIOR));
+    let merge = highest.and_then(|s| s.get(MANAGED_SOURCES_BEHAVIOR)).and_then(Value::as_str) == Some("merge");
+    if !merge {
+        if let Some(selected) = [remote, profile].into_iter().find(|s| has_managed_policy(s)) {
+            return Ok(managed_policy_restricts_guard(selected));
+        }
+    }
+    let file = file()?;
+    if !merge {
+        return Ok(managed_policy_restricts_guard(&file));
+    }
+    let sources = [remote, profile, &file];
+    Ok(MANAGED_GUARD_KEYS.into_iter().any(|key| {
+        let mut values = sources.iter().filter_map(|source| source.get(key)).filter(|value| !value.is_null());
+        match key {
+            "disableAllHooks" => values.next().is_some_and(|value| managed_value_restricts_guard(key, value)),
+            _ => values.any(|value| managed_value_restricts_guard(key, value)),
+        }
+    }))
 }
 
 fn managed_policy_restricts_guard(policy: &Map<String, Value>) -> bool {
     MANAGED_GUARD_KEYS.into_iter().any(|key| policy.get(key).is_some_and(|value| managed_value_restricts_guard(key, value)))
 }
 
-fn file_policy_restricts_guard(system: &Path) -> Result<bool, ()> {
+fn file_guard_policy(system: &Path) -> Result<Map<String, Value>, ()> {
     let mut drop_ins = Vec::new();
     match std::fs::read_dir(system.join("managed-settings.d")) {
         Ok(entries) => {
@@ -705,7 +734,7 @@ fn file_policy_restricts_guard(system: &Path) -> Result<bool, ()> {
     let mut effective = Map::new();
     for path in std::iter::once(system.join("managed-settings.json")).chain(drop_ins) {
         let Some(file): Option<Map<String, Value>> = read_settings(&path)? else { continue };
-        for (key, value) in file.into_iter().filter(|(key, _)| MANAGED_GUARD_KEYS.contains(&key.as_str())) {
+        for (key, value) in file.into_iter().filter(|(key, _)| MANAGED_GUARD_KEYS.contains(&key.as_str()) || key == MANAGED_SOURCES_BEHAVIOR) {
             if let (Some(Value::Array(earlier)), Value::Array(later)) = (effective.get_mut(&key), &value) {
                 for item in later {
                     if !earlier.contains(item) {
@@ -717,11 +746,11 @@ fn file_policy_restricts_guard(system: &Path) -> Result<bool, ()> {
             }
         }
     }
-    Ok(managed_policy_restricts_guard(&effective))
+    Ok(effective)
 }
 
 #[cfg(target_os = "macos")]
-fn managed_preferences_restrict_guard() -> bool {
+fn managed_guard_preferences() -> Result<Map<String, Value>, ()> {
     use std::ffi::{CString, c_char, c_void};
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -739,44 +768,56 @@ fn managed_preferences_restrict_guard() -> bool {
         fn CFRelease(value: *const c_void);
     }
 
-    MANAGED_GUARD_KEYS.into_iter().any(|key| {
-        let name = CString::new(key).expect("managed key is a literal");
+    let mut preferences = Map::new();
+    for key in MANAGED_GUARD_KEYS.into_iter().chain([MANAGED_SOURCES_BEHAVIOR]) {
+        let c_name = CString::new(key).expect("managed key is a literal");
         // Core Foundation copies the UTF-8 strings. Release the strings and the copied
         // preference after inspecting it, and type-check before calling a typed accessor.
-        unsafe {
+        let entry = unsafe {
             let domain = CFStringCreateWithCString(std::ptr::null(), c"com.anthropic.claudecode".as_ptr(), 0x0800_0100);
-            let name = CFStringCreateWithCString(std::ptr::null(), name.as_ptr(), 0x0800_0100);
-            let restricted = if domain.is_null() || name.is_null() {
-                true
+            let name = CFStringCreateWithCString(std::ptr::null(), c_name.as_ptr(), 0x0800_0100);
+            let entry = if domain.is_null() || name.is_null() {
+                Err(())
             } else if CFPreferencesAppValueIsForced(name, domain) == 0 {
-                false
+                Ok(None)
             } else {
                 let value = CFPreferencesCopyAppValue(name, domain);
-                let restricted = if value.is_null() {
-                    true
+                let settings_value = if value.is_null() {
+                    Err(())
+                } else if key == MANAGED_SOURCES_BEHAVIOR {
+                    let merge = CFStringCreateWithCString(std::ptr::null(), c"merge".as_ptr(), 0x0800_0100);
+                    if merge.is_null() { Err(()) } else {
+                        let enabled = CFEqual(value, merge) != 0;
+                        CFRelease(merge);
+                        Ok(Value::String(if enabled { "merge" } else { "first-wins" }.into()))
+                    }
                 } else if CFGetTypeID(value) == CFBooleanGetTypeID() {
-                    managed_value_restricts_guard(key, &Value::Bool(CFBooleanGetValue(value) != 0))
+                    Ok(Value::Bool(CFBooleanGetValue(value) != 0))
                 } else if key == "strictPluginOnlyCustomization" && CFGetTypeID(value) == CFArrayGetTypeID() {
                     let hooks = CFStringCreateWithCString(std::ptr::null(), c"hooks".as_ptr(), 0x0800_0100);
                     let contains_hooks = hooks.is_null() || (0..CFArrayGetCount(value)).any(|i| CFEqual(CFArrayGetValueAtIndex(value, i), hooks) != 0);
                     if !hooks.is_null() { CFRelease(hooks); }
-                    contains_hooks
+                    Ok(Value::Bool(contains_hooks))
                 } else {
-                    true
+                    Ok(Value::Bool(true))
                 };
                 if !value.is_null() { CFRelease(value); }
-                restricted
+                settings_value.map(Some)
             };
             if !name.is_null() { CFRelease(name); }
             if !domain.is_null() { CFRelease(domain); }
-            restricted
+            entry
+        };
+        if let Some(value) = entry? {
+            preferences.insert(key.into(), value);
         }
-    })
+    }
+    Ok(preferences)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn managed_preferences_restrict_guard() -> bool {
-    false
+fn managed_guard_preferences() -> Result<Map<String, Value>, ()> {
+    Ok(Map::new())
 }
 
 fn read_effective_hooks(path: &Path) -> Result<EffectiveHooks, ()> {

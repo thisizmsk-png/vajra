@@ -60,7 +60,7 @@ export function sandboxState(a: SandboxAnswer | null, last?: SandboxResult["outc
 
 /** The sheet. `start` opens it on its plan at once (the Director-General's action); `done` fires after an apply with
  *  its result; `reload` (the setup step's refresh, same shape as the engine's one-click sheet) runs after any apply. */
-export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false, guardOnly = false }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean; guardOnly?: boolean }) {
+export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false, guardOnly = false, recheckGuard }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean; guardOnly?: boolean; recheckGuard?: () => Promise<void> }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const titleId = useId();
   const plan = useCallback(() => {
@@ -104,6 +104,9 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
         {recovered}
         <Text variant="body-sm" muted>{guardOnly ? C.guardAlready : C.already}</Text>
         <SandboxWarnings warnings={p.warnings} />
+        {s.at === "plan" && recheckGuard && (
+          <Button size="sm" onClick={() => void recheckGuard()}>{S.welcome.retry}</Button>
+        )}
         {s.at === "plan" && verify && (
           <div className="v-setup__actions">
             <Button size="sm" onClick={() => void apply(p)} disabled={s.busy}>{C.verify}</Button>
