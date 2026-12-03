@@ -229,7 +229,7 @@ function Result({ r, guardOnly }: { r: SandboxResult; guardOnly: boolean }) {
 export function SandboxPanel() {
   const sb = useSandboxPlan();
   // The session's last apply, shared with the setup Safety step: after a broken one the chip never reads On.
-  const last = useFacts(false).sandboxLastApply?.outcome ?? null;
+  const last = useFacts(false).sandboxLastApply?.result.outcome ?? null;
   const state = sandboxState(sb.answer, last);
   // Once an apply ran, the sheet stays so its result (the check's lines, the backup, the restart note) is still there
   // after the refreshed state reads On.
@@ -247,7 +247,7 @@ export function SandboxPanel() {
         {sb.error && <Text variant="body-sm" muted>{`${C.failed} ${sb.error}`}</Text>}
         {sb.recovered && <Recovered r={sb.recovered} />}
         {state === "on" && !applied && sb.answer?.kind === "plan" && <SandboxWarnings warnings={sb.answer.plan.warnings} />}
-        {(state !== "on" || applied) && <SandboxSheet verify={last !== null} done={(r) => { setApplied(true); noteSandboxApply(r); void sb.afterApply(r); }} />}
+        {(state !== "on" || applied) && <SandboxSheet verify={last !== null} done={(r) => { setApplied(true); noteSandboxApply(r, false); void sb.afterApply(r); }} />}
       </div>
     </section>
   );

@@ -389,7 +389,7 @@ describe("Settings > Providers > OS sandbox", () => {
       expect(sandboxState({ kind: "plan", plan: { ...PLAN.plan, changes: [], warnings: [] } } as never, "rolled_back")).toBe("off");
       expect(sandboxState({ kind: "plan", plan: { ...PLAN.plan, changes: [], warnings: [] } } as never, "applied")).toBe("on");
     } finally {
-      noteSandboxApply({ outcome: "applied", reason: null, backup: null, doctor: null });
+      noteSandboxApply({ outcome: "applied", reason: null, backup: null, doctor: null }, false);
     }
   });
 });

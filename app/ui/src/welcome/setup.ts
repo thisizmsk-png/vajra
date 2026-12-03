@@ -50,7 +50,7 @@ export type Setup = Model & {
 };
 
 export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
-  const last = f.sandboxLastApply?.outcome;
+  const last = f.sandboxLastApply?.result.outcome;
   const m0 = derive({ picked, notGit, tools: toolsOf(f.pre), agents: agentsOf(f), engine: engineOf(f), sandbox: sandboxOf(f), recovered: f.sandboxRecovered?.outcome, lastApply: last && last !== "applied" ? last : null });
   const C = S.welcome;
   // L9: the safety step reads On from the plan, so a clear "off" from the doctor's sandbox row (checked, not just

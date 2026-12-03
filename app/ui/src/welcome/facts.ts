@@ -34,7 +34,7 @@ export interface Facts {
   /** The first plan can finish a crashed apply; retain that outcome until a successful apply supersedes it. */
   sandboxRecovered: SandboxResult | null;
   /** The last apply from this app, kept while it was not applied (L9): a later plan alone can read On after it. */
-  sandboxLastApply: SandboxResult | null;
+  sandboxLastApply: { result: SandboxResult; guardOnly: boolean } | null;
   /** True once every read has answered (or failed) at least once. */
   settled: boolean;
 }
@@ -99,9 +99,9 @@ export function scanRepos(again = false) {
   );
 }
 
-export function noteSandboxApply(result: SandboxResult) {
+export function noteSandboxApply(result: SandboxResult, guardOnly: boolean) {
   if (result.outcome === "applied") set({ sandboxRecovered: null, sandboxLastApply: null });
-  else set({ sandboxLastApply: result });
+  else set({ sandboxLastApply: { result, guardOnly } });
 }
 
 const subscribe = (fn: () => void) => { subs.add(fn); return () => void subs.delete(fn); };
