@@ -356,6 +356,7 @@ export const S = {
       // The sandbox is the boundary; the guard is the second line. Said plainly, with its Terminal way behind Details.
       guardWhy: "The sandbox is on. Repair Vajra's guard to finish Setup.",
       guardUnread: "Couldn't verify Vajra's guard. Check again to finish Setup.",
+      previewUnread: "Couldn't read the optional sandbox preview",
       recoveredBroken: "An interrupted change couldn't be confirmed or undone. Open to see what to do",
       recoveredUndone: "An interrupted change was undone. Open to turn it on again",
       weakenedWord: "Weakened",

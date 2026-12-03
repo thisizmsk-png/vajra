@@ -52,8 +52,14 @@ export type Setup = Model & {
 export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   if (f.preProjectId !== (picked?.id ?? null)) f = { ...f, pre: null, preFailed: false };
   const last = f.sandboxLastApply?.result.outcome;
-  const m0 = derive({ picked, notGit, tools: toolsOf(f.pre), agents: agentsOf(f), engine: engineOf(f), sandbox: sandboxOf(f), recovered: f.sandboxRecovered?.outcome, lastApply: last && last !== "applied" ? last : null });
+  const sandbox = sandboxOf(f);
+  const model = derive({ picked, notGit, tools: toolsOf(f.pre), agents: agentsOf(f), engine: engineOf(f), sandbox, recovered: f.sandboxRecovered?.outcome, lastApply: last && last !== "applied" ? last : null });
   const C = S.welcome;
+  const safety = model.steps.safety;
+  // Only the sandbox preview is advisory. A retained failed change and the guard verdict still determine readiness.
+  const m0 = sandbox === "unknown" && model.steps.engine.ready && safety.kind === "todo"
+    ? reStep(model, { ...safety, kind: "warn", word: C.word.warn, summary: C.safety.previewUnread, ready: true })
+    : model;
   // L9: the safety step reads On from the plan, so a clear "off" from the doctor's sandbox row (checked, not just
   // unread) overrides it. M1 (owner, 2 Dec): the sandbox is advisory, so that is a warning that never holds setup back.
   // That row is the safety step's business, never a second message.
@@ -61,8 +67,7 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   const m = m0.steps.safety.kind === "pass" && sbxRow && !sbxRow.ok && sbxRow.checked !== false ? reStep(m0, { ...m0.steps.safety, kind: "warn", word: C.safety.offWord, summary: C.safety.doctorOff, ready: true }) : m0;
   // The guard is required. The plan can detect a hook repair even when the doctor sees registered commands.
   const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
-  const hookRepair = f.sandbox?.kind === "plan" && f.sandbox.plan.blocks.includes("hooks");
-  const guardOff = m.steps.engine.ready && (hookRepair || (!!hooks && !hooks.ok && hooks.checked !== false));
+  const guardOff = m.steps.engine.ready && (f.hookRepairPending || (!!hooks && !hooks.ok && hooks.checked !== false));
   const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory &&
     (!COVERED.has(r.name) || (r.name === "vajra doctor" && m.steps.engine.ready && r.checked !== false)));
   if (m.steps.engine.ready && m.steps.safety.ready && (!hooks || hooks.checked === false) && !guardOff) {

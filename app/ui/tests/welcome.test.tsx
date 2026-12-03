@@ -522,6 +522,38 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
   });
 
+  it.each([true, false])("keeps an unread sandbox preview advisory with guard readiness %s", async (guardReady) => {
+    boot({ ...ALL_READY, pre: { rows: guardReady ? GIT_OK : [...GIT_OK.slice(0, 2), { ...HOOKS_OFF, checked: false }], start_enabled: guardReady },
+      extra: { sandbox_plan: () => Promise.reject(new Error("preview unavailable")) } });
+    await pickFirstRepo();
+    if (guardReady) {
+      expect(await within(rowHead(W.safety.title)).findByText(W.safety.previewUnread)).toBeTruthy();
+      expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    } else {
+      expect(await screen.findByText(W.safety.guardUnread)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    }
+  });
+
+  it("keeps a confirmed guard repair required when a preview refresh fails", async () => {
+    const repair = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [
+      { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] },
+    ] } };
+    let failPreview = false;
+    boot({ ...ALL_READY, extra: { sandbox_plan: () => failPreview
+      ? Promise.reject(new Error("preview unavailable"))
+      : repair } });
+    await pickFirstRepo();
+    const safety = () => within(rowHead(W.safety.title));
+    expect(await safety().findByText(W.safety.guardOffSummary)).toBeTruthy();
+    const previews = count("sandbox_plan");
+    failPreview = true;
+    await focusWindow();
+    await waitFor(() => expect(count("sandbox_plan")).toBeGreaterThan(previews));
+    expect(safety().getByText(W.safety.guardOffSummary)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+  });
+
   it("checks the selected project's hook override and refreshes Safety after a manual fix", async () => {
     let repaired = false;
     const detail = "The project's settings.local.json sets disableAllHooks to true.";

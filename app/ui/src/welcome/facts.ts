@@ -33,6 +33,8 @@ export interface Facts {
   provs: { list: ProviderInfo[] | null; failed: boolean };
   /** The safety sandbox's plan (on, off, or why it cannot be planned); null when it could not be read. */
   sandbox: SandboxAnswer | null;
+  /** A confirmed guard repair survives a failed preview refresh until a fresh plan or successful apply. */
+  hookRepairPending: boolean;
   /** The first plan can finish a crashed apply; retain that outcome until a successful apply supersedes it. */
   sandboxRecovered: SandboxResult | null;
   /** The last apply from this app, kept while it was not applied (L9): a later plan alone can read On after it. */
@@ -41,7 +43,7 @@ export interface Facts {
   settled: boolean;
 }
 
-const EMPTY: Facts = { repos: { at: "loading" }, pre: null, preProjectId: null, preFailed: false, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, sandboxRecovered: null, sandboxLastApply: null, settled: false };
+const EMPTY: Facts = { repos: { at: "loading" }, pre: null, preProjectId: null, preFailed: false, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, hookRepairPending: false, sandboxRecovered: null, sandboxLastApply: null, settled: false };
 let facts: Facts = EMPTY;
 let asked = false;
 let scanned = false;
@@ -90,7 +92,11 @@ export function refreshFacts(): Promise<void> {
           if (at === epoch && r.ok && r.value.recovered) set({ sandboxRecovered: r.value.recovered });
           return;
         }
-        set({ sandbox: r.ok ? r.value : null, sandboxRecovered: r.ok ? r.value.recovered ?? facts.sandboxRecovered : facts.sandboxRecovered });
+        set({
+          sandbox: r.ok ? r.value : null,
+          hookRepairPending: r.ok && r.value.kind === "plan" ? r.value.plan.blocks.includes("hooks") : facts.hookRepairPending,
+          sandboxRecovered: r.ok ? r.value.recovered ?? facts.sandboxRecovered : facts.sandboxRecovered,
+        });
       }, () => { if (live()) set({ sandbox: null }); }),
     ]) : undefined)
     .then(() => { if (live()) set({ settled: true }); })
@@ -113,7 +119,7 @@ export function scanRepos(again = false) {
 }
 
 export function noteSandboxApply(result: SandboxResult, guardOnly: boolean) {
-  if (result.outcome === "applied") set({ sandboxRecovered: null, sandboxLastApply: null });
+  if (result.outcome === "applied") set({ sandboxRecovered: null, sandboxLastApply: null, hookRepairPending: false });
   else set({ sandboxLastApply: { result, guardOnly } });
 }
 
