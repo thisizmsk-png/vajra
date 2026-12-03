@@ -82,8 +82,10 @@ pub struct EngineRow {
     pub required_agents_to_restore: Vec<String>,
     /// Missing bundled agents whose destinations cannot be used by Repair.
     pub agents_occupied: Vec<String>,
-    /// Missing agents when Setup cannot inspect the workflows to decide which are required.
+    /// Missing agents with manual restore guidance in Settings.
     pub agents_manual_restore: Vec<String>,
+    /// Missing agents needing manual restore before Welcome can continue.
+    pub required_agents_manual_restore: Vec<String>,
     /// The agents and skills an engine install placed that are changed or gone since, and that the owner has not kept
     /// as theirs (bhishma L4, L8): each `{ kind, name, state }`. A removed one is never offered again.
     pub placed: Vec<crate::providers::install::engine::placed::Item>,
@@ -114,6 +116,7 @@ pub fn engine_row(installed: bool, installing: bool, interrupted: bool, marks: &
         required_agents_to_restore: Vec::new(),
         agents_occupied: Vec::new(),
         agents_manual_restore: Vec::new(),
+        required_agents_manual_restore: Vec::new(),
         placed: Vec::new(),
     }
 }

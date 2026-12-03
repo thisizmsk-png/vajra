@@ -1398,6 +1398,7 @@ impl App {
             l.engine.required_agents_to_restore = missing.required_restore;
             l.engine.agents_occupied = missing.occupied;
             l.engine.agents_manual_restore = missing.manual_restore;
+            l.engine.required_agents_manual_restore = missing.required_manual_restore;
         }
         l.engine.placed = crate::providers::install::engine::placed::status(&self.home, &self.data);
         (l.engine.line, l.engine.reason) = match line.source {
@@ -1529,8 +1530,13 @@ impl App {
         if name.is_empty() || name.len() > 256 || name.starts_with('.') || name.contains(['/', '\0']) {
             return Err(fail("bad_request", "not an entry name"));
         }
-        if !keep && which == placed::Which::Agent && !extras::agent_destination_vacant(&self.home, name) {
-            return Err(fail("agent_destination_occupied", "Make sure the agent path is clear and its folder is writable before choosing Add back."));
+        if !keep && which == placed::Which::Agent {
+            if !extras::engine_allows_agent_repair(&self.home, &self.data) {
+                return Err(fail("engine_agent_restore_manual", "Restore this agent manually from your verified engine copy."));
+            }
+            if !extras::agent_destination_vacant(&self.home, name) {
+                return Err(fail("agent_destination_occupied", "Make sure the agent path is clear and its folder is writable before choosing Add back."));
+            }
         }
         let found = placed::decide(&self.data, which, name, keep).map_err(|e| fail("io", e))?;
         if !found {

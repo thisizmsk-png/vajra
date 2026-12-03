@@ -418,6 +418,13 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
 });
 
 describe("engine row", () => {
+  it("names optional agent restores for a user-owned engine even when no placement notice remains", async () => {
+    panel({ ...engineOn, engine: { ...engineOn.engine, one_click: false, agents_missing: 0, agents_manual_restore: ["krishna.md"], required_agents_manual_restore: [], placed: [] } });
+    expect(await screen.findByText(C.agentsManualRestore("krishna.md"))).toBeTruthy();
+    expect(screen.getByText(C.agentDoctorCommand)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.placedOfferLabel("krishna.md") })).toBeNull();
+  });
+
   it("keeps the rollback report and output while the completion reload fetches a new Repair plan", async () => {
     let cleared = false;
     let finishRun!: () => void;
@@ -510,7 +517,7 @@ describe("engine row", () => {
     expect(r.getByText(C.engineBroken)).toBeTruthy();
     expect(r.getByText(LIST.engine.command)).toBeTruthy();
     const odd = parseSetupList({ ...LIST, engine: { installed: true, command: "x", state: "magic", one_click: true, line: "skills_copy" } });
-    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null, agents_to_restore: [], required_agents_to_restore: [], agents_occupied: [], agents_manual_restore: [], placed: [] });
+    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null, agents_to_restore: [], required_agents_to_restore: [], agents_occupied: [], agents_manual_restore: [], required_agents_manual_restore: [], placed: [] });
   });
 
   it("says to remove a leftover folder with no line, keeps only the known reason, and fits the bundled line", async () => {

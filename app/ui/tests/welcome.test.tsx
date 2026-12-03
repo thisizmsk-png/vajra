@@ -1327,7 +1327,7 @@ describe("setup: the engine, safety and agents steps", () => {
   });
 
   it("all five ready: every step is closed, one line says so, and the way on is the Director-General", async () => {
-    boot(ALL_READY);
+    boot({ ...ALL_READY, engine: engineRow(true, { one_click: false, agents_manual_restore: ["krishna.md"], required_agents_manual_restore: [] }) });
     await pickFirstRepo();
     expect(await screen.findByText(W.readyLine)).toBeTruthy();
     expect(screen.getByText(W.progress(5))).toBeTruthy();

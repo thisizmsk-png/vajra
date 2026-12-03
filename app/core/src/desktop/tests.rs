@@ -6231,8 +6231,8 @@ fn setup_names_changed_placed_entries_and_the_owner_keeps_or_offers_them() {
 
 #[test]
 fn setup_preserves_restore_for_a_missing_required_agent_with_an_occupied_destination() {
-    use crate::providers::install::engine::placed;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use crate::providers::install::engine::{place, placed};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
     let app = t.app();
@@ -6242,6 +6242,11 @@ fn setup_preserves_restore_for_a_missing_required_agent_with_an_occupied_destina
     fs::create_dir_all(skill.join("bundled-agents")).unwrap();
     fs::create_dir_all(skill.join("workflows")).unwrap();
     fs::create_dir_all(&agents).unwrap();
+    let info = fs::metadata(&skill).unwrap();
+    let marker = json!({ "version": "0.6.2", "tgz_sha256": "fixture" });
+    fs::write(skill.join(place::MARKER), marker.to_string()).unwrap();
+    let record = json!({ "version": "0.6.2", "tgz_sha256": "fixture", "dev": info.dev(), "ino": info.ino() });
+    fs::write(data.join(place::RECORD), record.to_string()).unwrap();
     fs::write(skill.join("bundled-agents/arjuna.md"), "bundled").unwrap();
     fs::write(skill.join("workflows/flow.js"), "agentType: 'arjuna'").unwrap();
     fs::write(data.join(placed::FILE), r#"{"agents":{"arjuna.md":{"mine":true}}}"#).unwrap();
@@ -6265,6 +6270,15 @@ fn setup_preserves_restore_for_a_missing_required_agent_with_an_occupied_destina
     assert_eq!(code(&error), "agent_destination_occupied");
     assert!(placed::load(&data).agents["arjuna.md"].mine);
     assert_eq!(app.setup_list().unwrap()["engine"]["required_agents_to_restore"], json!(["arjuna.md"]));
+    fs::create_dir(skill.join(".git")).unwrap();
+    let git_copy = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(git_copy["agents_missing"], 1);
+    assert_eq!(git_copy["required_agents_manual_restore"], json!(["arjuna.md"]));
+    assert_eq!(git_copy["agents_to_restore"], json!([]));
+    let error = app.setup_placed("agent", "arjuna.md", "offer").unwrap_err();
+    assert_eq!(code(&error), "engine_agent_restore_manual");
+    assert!(placed::load(&data).agents["arjuna.md"].mine);
+    fs::remove_dir(skill.join(".git")).unwrap();
     app.setup_placed("agent", "arjuna.md", "offer").unwrap();
     assert!(!placed::load(&data).agents.contains_key("arjuna.md"));
 }

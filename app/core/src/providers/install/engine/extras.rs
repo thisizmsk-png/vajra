@@ -142,6 +142,11 @@ pub(crate) fn agent_destination_vacant(home: &std::path::Path, name: &str) -> bo
     restore_dir(home).vacant(name)
 }
 
+pub(crate) fn engine_allows_agent_repair(home: &std::path::Path, data: &std::path::Path) -> bool {
+    super::place::Place::open_existing(home, data, super::place::uid())
+        .is_ok_and(|view| !matches!(view.found(), super::place::Found::UserCopy))
+}
+
 /// What an install would add now. Read only. `claude` and `skills` are None when those folders don't exist yet (then
 /// everything is missing).
 pub fn missing(claude: Option<&Dir>, skills: Option<&Dir>, uid: u32, s: &Shipped) -> Result<Missing, Refused> {
@@ -523,13 +528,14 @@ fn agents_absent(home: &std::path::Path, names: impl IntoIterator<Item = String>
     names.into_iter().filter(|n| !dir.join(n).is_file()).collect()
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct MissingAgents {
     pub count: usize,
     pub restore: Vec<String>,
     pub required_restore: Vec<String>,
     pub occupied: Vec<String>,
     pub manual_restore: Vec<String>,
+    pub required_manual_restore: Vec<String>,
 }
 
 // Match the doctor's literal agentType references and quoted Mahabharat roster names.
@@ -604,19 +610,33 @@ pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<
     let names = std::fs::read_dir(bundled).ok()?.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|n| plain(n) && n.ends_with(".md"));
     let missing = agents_absent(home, names);
     if missing.is_empty() {
-        return Some(MissingAgents { count: 0, restore: vec![], required_restore: vec![], occupied: vec![], manual_restore: vec![] });
+        return Some(MissingAgents::default());
     }
     let mut restore: Vec<_> = missing.iter().filter(|name| placed.agents.contains_key(*name)).cloned().collect();
     let scan = workflow_directory(home).and_then(|(workflows, linked)| {
-        required_restores(&workflows, if linked { &missing } else { &restore }).map(|required| (required, linked))
+        let manual = linked || !engine_allows_agent_repair(home, data);
+        required_restores(&workflows, if manual { &missing } else { &restore }).map(|required| (required, manual))
     });
-    let Some((mut required_restore, linked)) = scan else {
+    let Some((mut required_restore, manual)) = scan else {
         let mut manual_restore = missing;
         manual_restore.sort();
-        return Some(MissingAgents { count: manual_restore.len(), restore: vec![], required_restore: vec![], occupied: vec![], manual_restore });
+        return Some(MissingAgents {
+            count: manual_restore.len(),
+            required_manual_restore: manual_restore.clone(),
+            manual_restore,
+            ..MissingAgents::default()
+        });
     };
-    if linked {
-        return Some(MissingAgents { count: required_restore.len(), restore: vec![], required_restore: vec![], occupied: vec![], manual_restore: required_restore });
+    if manual {
+        restore.extend(required_restore.iter().cloned());
+        restore.sort();
+        restore.dedup();
+        return Some(MissingAgents {
+            count: required_restore.len(),
+            manual_restore: restore,
+            required_manual_restore: required_restore,
+            ..MissingAgents::default()
+        });
     }
     let mut count = missing.len();
     restore.sort();
@@ -626,7 +646,7 @@ pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<
     occupied.sort();
     restore.retain(|name| occupied.binary_search(name).is_err());
     required_restore.retain(|name| occupied.binary_search(name).is_err());
-    Some(MissingAgents { count, restore, required_restore, occupied, manual_restore: vec![] })
+    Some(MissingAgents { count, restore, required_restore, occupied, ..MissingAgents::default() })
 }
 
 #[cfg(test)]
