@@ -1270,7 +1270,7 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(isOpen(W.agents.title)).toBe(false);
   });
 
-  it("refreshes consent after an occupied agent destination is cleared", async () => {
+  it.each([false, true])("refreshes consent after an occupied agent destination is cleared (partial repair: %s)", async (partialRepair) => {
     const refreshHash = "ab".repeat(32);
     const repairPlan = (hash: string, agents: string[]) => ({
       ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents, skills: [] } },
@@ -1279,17 +1279,27 @@ describe("setup: the engine, safety and agents steps", () => {
     let finishPlan!: () => void;
     const refreshed = new Promise<void>((resolve) => { finishPlan = resolve; });
     boot({
-      engine: engineRow(true, { agents_missing: 1, agents_occupied: ["arjuna.md"] }), sandbox: SBX_ON,
+      engine: engineRow(true, { agents_missing: partialRepair ? 2 : 1, agents_occupied: ["arjuna.md"] }), sandbox: SBX_ON,
       extra: {
-        setup_plan: () => cleared ? refreshed.then(() => repairPlan(refreshHash, ["arjuna.md"])) : repairPlan(ENGINE_PLAN.plan.hash, []),
+        setup_plan: () => cleared ? refreshed.then(() => repairPlan(refreshHash, ["arjuna.md"])) : repairPlan(ENGINE_PLAN.plan.hash, partialRepair ? ["bhima.md"] : []),
         setup_consent: { token: "token" },
-        setup_run: { report: { outcome: "installed", exit: 0 } },
+        setup_run: () => {
+          world.engine = engineRow(true, { agents_missing: cleared ? 0 : 1, agents_occupied: cleared ? [] : ["arjuna.md"] });
+          return { report: { outcome: "installed", exit: 0 } };
+        },
+        tail: { lines: [{ seq: 1, text: "Installer added an agent" }] },
       },
     });
     await pickFirstRepo();
     expect(await screen.findByText(S.setup.agentDestinationOccupied("~/.claude/agents/arjuna.md"))).toBeTruthy();
-    expect(within(rowHead(W.agents.title)).getByText(W.agents.missingSummary(1))).toBeTruthy();
-    expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+    if (partialRepair) {
+      fireEvent.click(await screen.findByRole("button", { name: W.agents.add }));
+      const output = await screen.findByLabelText(S.setup.output(W.engine.title));
+      expect(output.closest("details")?.open).toBe(false);
+    } else {
+      expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+    }
+    await waitFor(() => expect(within(rowHead(W.agents.title)).getByText(W.agents.missingSummary(1))).toBeTruthy());
     expect(screen.queryByRole("button", { name: S.setup.placedOfferLabel("arjuna.md") })).toBeNull();
     await waitFor(() => expect(count("setup_plan")).toBe(1));
     cleared = true;
@@ -1297,10 +1307,10 @@ describe("setup: the engine, safety and agents steps", () => {
     await focusWindow();
     await waitFor(() => expect(count("setup_plan")).toBe(2));
     expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
-    expect(count("setup_consent")).toBe(0);
+    expect(count("setup_consent")).toBe(partialRepair ? 1 : 0);
     finishPlan();
     fireEvent.click(await screen.findByRole("button", { name: W.agents.add }));
-    await waitFor(() => expect(f.calls.find((call) => call.cmd === "setup_consent")?.args).toEqual({ id: "engine", hash: refreshHash }));
+    await waitFor(() => expect(f.calls.filter((call) => call.cmd === "setup_consent").at(-1)?.args).toEqual({ id: "engine", hash: refreshHash }));
   });
 
   it("all five ready: every step is closed, one line says so, and the way on is the Director-General", async () => {

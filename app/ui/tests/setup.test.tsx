@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
 import { parseSetupList, parseSetupRun, SETUP_SCHEMA } from "../src/setupContract";
-import { OneClick, SetupPanel } from "../src/screens/settings/SetupPanel";
+import { OneClick, SetupPanel, useSetup } from "../src/screens/settings/SetupPanel";
 
 const SIGN_IN_EVENT = "vajra:setup-sign-in";
 import { S } from "../strings";
@@ -418,6 +418,38 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
 });
 
 describe("engine row", () => {
+  it("refreshes an open Repair plan when Check again finds a cleared agent destination", async () => {
+    let cleared = false;
+    let finishPlan!: () => void;
+    const pendingPlan = new Promise<void>((resolve) => { finishPlan = resolve; });
+    const hash = "b".repeat(64);
+    const repairPlan = (planHash: string, agents: string[]) => ({
+      ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash: planHash, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents, skills: [] } },
+    });
+    const ipc = fakeIpc({
+      setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine, agents_occupied: cleared ? [] : ["arjuna.md"] } }),
+      setup_plan: () => cleared ? pendingPlan.then(() => repairPlan(hash, ["arjuna.md"])) : repairPlan(ENGINE_HASH, []),
+      setup_consent: { token: "token" },
+      setup_run: { report: { outcome: "installed", exit: 0 } },
+    });
+    function Recheck() {
+      const setup = useSetup();
+      return <><button onClick={() => void setup.reload()}>Check again</button><SetupPanel setup={setup} /></>;
+    }
+    setTransport(ipc.transport);
+    render(<Recheck />);
+    fireEvent.click(await screen.findByRole("button", { name: C.enginePlan }));
+    expect(await screen.findByRole("button", { name: C.engineVerb.repair })).toBeTruthy();
+    cleared = true;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(ipc.calls.filter((call) => call.cmd === "setup_plan")).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: C.engineVerb.repair })).toBeNull();
+    expect(ipc.calls.some((call) => call.cmd === "setup_consent")).toBe(false);
+    finishPlan();
+    fireEvent.click(await screen.findByRole("button", { name: C.engineVerb.repair }));
+    await waitFor(() => expect(ipc.calls.find((call) => call.cmd === "setup_consent")?.args).toEqual({ id: "engine", hash }));
+  });
+
   it("shows a Broken engine plainly, with the terminal command, and reads an unknown state as missing", async () => {
     panel({ ...LIST, engine: { ...LIST.engine, state: "broken", one_click: false } });
     const r = await rowOf(C.engine);

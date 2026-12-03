@@ -148,12 +148,12 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
     });
   };
   useEffect(() => {
-    if (seenRevision.current === planRevision || s.at === "running" || (guided && s.at === "done")) return;
+    if (seenRevision.current === planRevision || s.at === "running") return;
     seenRevision.current = planRevision;
     if (s.at !== "idle") plan();
     // Refresh when a saved choice or a changed destination invalidates the plan.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [guided, planRevision, s.at]);
+  }, [planRevision, s.at]);
   const install = async (p: SetupPlan) => {
     onInstallRunning?.(true);
     setS({ at: "running", plan: p });
@@ -374,7 +374,7 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
         </div>
       )}
       <OccupiedAgents names={occupied} />
-      {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} planRevision={placementRevision} placementPending={placementPending} onPlacementPending={setPlacementPending} onInstallRunning={setInstallRunning} />}
+      {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} planRevision={JSON.stringify([placementRevision, occupied])} placementPending={placementPending} onPlacementPending={setPlacementPending} onInstallRunning={setInstallRunning} />}
       {placed.length > 0 && <Placed items={placed} reload={reload} offered={() => setPlacementRevision((revision) => revision + 1)} pending={placementPending} onPending={setPlacementPending} occupied={occupied} installRunning={installRunning} />}
     </section>
   );
