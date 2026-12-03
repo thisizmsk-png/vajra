@@ -42,6 +42,55 @@ missing_agents() { # workflows-dir agents-dir -> space-separated missing names
 }
 AGENTS_FIX="in Vajra Desktop, open Settings > Providers > Set up. For a removed bundled agent, choose Add back on next install, then Repair. Install any other named agents individually."
 
+# Authenticate the exact bytes we parse, independently of the full-tree
+# check. Keep only bundled-agent entries for later restore guidance.
+authenticated_agent_digests() {
+  [ -x "$PYTHON3" ] || return 1
+  "$PYTHON3" -I - "$HOME" <<'PY'
+import hashlib
+import hmac
+import json
+import os
+import re
+import stat
+import sys
+
+dirs = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+def read_at(directory, name, cap):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, "rb") as file:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("unsafe file")
+        data = file.read(cap + 1)
+        if len(data) > cap:
+            raise ValueError("oversized file")
+        return data
+
+try:
+    claude = os.open(".claude", dirs, dir_fd=os.open(sys.argv[1], dirs))
+    state = os.open("vajra", dirs, dir_fd=claude)
+    skills = os.open("skills", dirs, dir_fd=claude)
+    skill = os.open("vajra", dirs, dir_fd=skills)
+    key = b"".join(read_at(state, ".hmac-key", 256).split())
+    signature = b"".join(read_at(state, "manifest.sig", 256).split())
+    manifest = read_at(skill, "manifest.json", 8 << 20)
+    if not re.fullmatch(rb"[0-9a-f]{64}", key):
+        sys.exit(1)
+    digest = hashlib.sha256(manifest).hexdigest().encode("ascii")
+    expected = hmac.new(bytes.fromhex(key.decode("ascii")), digest, hashlib.sha256).hexdigest().encode("ascii")
+    if not hmac.compare_digest(expected, signature):
+        sys.exit(1)
+    files = json.loads(manifest)["files"]
+    print(json.dumps({path: digest for path, digest in files.items()
+                      if re.fullmatch(r"bundled-agents/[A-Za-z0-9_-]+\.md", path)
+                      and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)}))
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    sys.exit(1)
+PY
+}
+
 # Check the source against the verified manifest and refuse to suggest copying
 # through links, or onto any existing destination entry.
 safe_agent_restore() {
@@ -149,6 +198,7 @@ else
 fi
 if [ -f "$SKILL/manifest.json.sig" ]; then warn "legacy shipped manifest.json.sig present; it is ignored (signatures live in ~/.claude/vajra/manifest.sig)"; fi
 integrity_ok=0
+agent_digests="$(authenticated_agent_digests)" || agent_digests=""
 if [ -f "$SKILL/hooks/session-start.sh" ]; then
   if problems="$(bash "$SKILL/hooks/session-start.sh" --check 2>&1)" && [ -z "$problems" ]; then
     integrity_ok=1
@@ -220,11 +270,16 @@ else
   if [ -z "$MISS" ]; then pass "agents: all $(printf '%s\n' $REQ | wc -l | tr -d ' ') agents the workflows use are in ~/.claude/agents"
   else
     fail "agents missing from ~/.claude/agents (the workflows need them): $MISS; $AGENTS_FIX"
+    restore_note=0
     for agent in $MISS; do
-      [ "$integrity_ok" = 1 ] || break
-      expected="$(jq -er --arg p "bundled-agents/$agent.md" '.files[$p] | strings' "$SKILL/manifest.json" 2>/dev/null)" || continue
+      [ "$integrity_ok" = 1 ] && [ -n "$agent_digests" ] || break
+      expected="$(printf '%s\n' "$agent_digests" | jq -er --arg p "bundled-agents/$agent.md" '.[$p] | strings')" || continue
       safe_agent_restore "$agent.md" "$expected" || continue
       source="$SKILL/bundled-agents/$agent.md"
+      if [ "$restore_note" = 0 ]; then
+        printf '%s\n' '      The paths below passed checks when this doctor ran. The copy opens them again. Run the doctor again if the paths or files change.'
+        restore_note=1
+      fi
       printf '      Restore %s in Terminal: mkdir -p %q && cp -n %q %q\n' "$agent" "$AGENTS_DIR" "$source" "$AGENTS_DIR/$agent.md"
     done
   fi

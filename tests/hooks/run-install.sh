@@ -135,6 +135,27 @@ out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
 [[ "$out" == *"FAIL  integrity:"* && "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor suppresses terminal repair when integrity verification fails" $?
 mv "$TEST_HOME/saved.sig" "$VS/manifest.sig"
 
+# In this isolated fixture, replace the manifest at the instant the full
+# integrity check succeeds. The doctor must still use the authenticated digest.
+cp "$SKILL/manifest.json" "$TEST_HOME/original-manifest.json"
+cp "$VS/manifest.sig" "$TEST_HOME/original.sig"
+cp "$SKILL/hooks/session-start.sh" "$TEST_HOME/original-session-start.sh"
+awk '
+  index($0, "[ -z \"$PROBLEMS\" ] && exit 0") {
+    print "  if [ -z \"$PROBLEMS\" ]; then mv \"$HOME/swapped-manifest.json\" \"$MANIFEST\" || exit 1; exit 0; fi"
+    next
+  }
+  { print }
+' "$TEST_HOME/original-session-start.sh" > "$SKILL/hooks/session-start.sh"
+VAJRA_OPERATOR_SIGN=1 bash "$SKILL/scripts/generate-manifest.sh" >/dev/null 2>&1
+jq '.files["bundled-agents/arjuna.md"] = ("0" * 64)' "$SKILL/manifest.json" > "$TEST_HOME/swapped-manifest.json"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[ ! -e "$TEST_HOME/swapped-manifest.json" ] &&
+  [[ "$out" == *"PASS  integrity:"* && "$out" == *"Restore arjuna in Terminal:"* ]]; check "doctor uses authenticated agent digest after the manifest is replaced" $?
+mv "$TEST_HOME/original-session-start.sh" "$SKILL/hooks/session-start.sh"
+mv "$TEST_HOME/original-manifest.json" "$SKILL/manifest.json"
+mv "$TEST_HOME/original.sig" "$VS/manifest.sig"
+
 mv "$SKILL/bundled-agents/arjuna.md" "$TEST_HOME/arjuna.md"
 ln -s "$TEST_HOME/arjuna.md" "$SKILL/bundled-agents/arjuna.md"
 out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
