@@ -13,6 +13,8 @@ set -uo pipefail
 # and python3 only from its absolute path, whatever PATH the caller (a Claude Code session, the app) had.
 PATH="/usr/bin:/bin:/usr/sbin:/sbin"; export PATH
 PYTHON3="/usr/bin/python3"
+PLATFORM="$(uname -s)"
+XCODE_SELECT="/usr/bin/xcode-select"
 
 SKILL="${HOME}/.claude/skills/vajra"
 VS="${HOME}/.claude/vajra"
@@ -35,19 +37,24 @@ required_agents() { # workflows-dir -> one name per line, sorted
       done | LC_ALL=C sort -u
   return 0
 }
-missing_agents() { # workflows-dir agents-dir -> space-separated missing names
+missing_agents() { # space-separated required names, agents-dir -> space-separated missing names
   local a out=""
-  for a in $(required_agents "$1"); do [ -f "$2/$a.md" ] || out="$out $a"; done
+  for a in $1; do [ -f "$2/$a.md" ] || out="$out $a"; done
   printf '%s' "${out# }"
 }
 AGENTS_FIX="in Vajra Desktop, open Settings > Providers > Set up. For a removed bundled agent, choose Add back on next install, then Repair. Install any other named agents individually."
 
 python_install_hint() {
-  case "$(uname -s)" in
+  case "$PLATFORM" in
     Darwin) printf '%s' 'install Apple Command Line Tools with xcode-select --install' ;;
     Linux) printf '%s' 'install your distribution package that provides /usr/bin/python3 (often named python3)' ;;
     *) printf '%s' 'install the system Python 3 package that provides /usr/bin/python3' ;;
   esac
+}
+
+system_python_configured() {
+  [ -x "$PYTHON3" ] || return 1
+  [ "$PLATFORM" != Darwin ] || "$XCODE_SELECT" -p >/dev/null 2>&1
 }
 
 # Authenticate the exact bytes we parse, independently of the full-tree
@@ -216,11 +223,19 @@ else
 fi
 if [ -f "$SKILL/manifest.json.sig" ]; then warn "legacy shipped manifest.json.sig present; it is ignored (signatures live in ~/.claude/vajra/manifest.sig)"; fi
 integrity_ok=0
+AGENTS_DIR="${HOME}/.claude/agents"
+REQ="$(required_agents "$SKILL/workflows" | tr '\n' ' ')"; REQ="${REQ% }"
+MISS="$(missing_agents "$REQ" "$AGENTS_DIR")"
 linked_checkout=""
-if [ -L "$SKILL" ]; then
-  linked_checkout="$(cd -P -- "$SKILL" 2>/dev/null && pwd -P)" || linked_checkout=""
+agent_digests=""
+restore_python=0
+if [ -n "$MISS" ] && system_python_configured && "$PYTHON3" -I -c 'pass' >/dev/null 2>&1; then
+  restore_python=1
+  if [ -L "$SKILL" ]; then
+    linked_checkout="$(cd -P -- "$SKILL" 2>/dev/null && pwd -P)" || linked_checkout=""
+  fi
+  agent_digests="$(authenticated_agent_digests "$linked_checkout")" || agent_digests=""
 fi
-agent_digests="$(authenticated_agent_digests "$linked_checkout")" || agent_digests=""
 if [ -f "$SKILL/hooks/session-start.sh" ]; then
   if problems="$(bash "$SKILL/hooks/session-start.sh" --check 2>&1)" && [ -z "$problems" ]; then
     integrity_ok=1
@@ -247,7 +262,9 @@ if [ -f "$SKILL/hooks/pre-tool-use.sh" ] && [ "$HAVE_JQ" = 1 ]; then
 fi
 
 # --- Router smoke test -------------------------------------------------------
-if [ -f "$SKILL/hooks/user-prompt-submit.sh" ]; then
+if [ "$PLATFORM" = Darwin ] && ! system_python_configured; then
+  warn "router and catalog checks skipped because system Python is unavailable"
+elif [ -f "$SKILL/hooks/user-prompt-submit.sh" ]; then
   out="$(printf '%s' '{"session_id":"doctor","hook_event_name":"UserPromptSubmit","prompt":"/vajra help","cwd":"/tmp"}' | bash "$SKILL/hooks/user-prompt-submit.sh" 2>/dev/null)"; rc=$?
   if [ "$rc" != 0 ]; then
     fail "router hook exited $rc (it must always exit 0)"
@@ -283,16 +300,13 @@ done
 [ -f "$SKILL/workflows/vajra-deliver.js" ] || warn "workflows/vajra-deliver.js not shipped in this checkout"
 
 # --- Agents the workflows need ---------------------------------------------------
-AGENTS_DIR="${HOME}/.claude/agents"
-REQ="$(required_agents "$SKILL/workflows" | tr '\n' ' ')"; REQ="${REQ% }"
 if [ -z "$REQ" ]; then
   warn "agents: no agentType found in workflows/*.js"
 else
-  MISS="$(missing_agents "$SKILL/workflows" "$AGENTS_DIR")"
   if [ -z "$MISS" ]; then pass "agents: all $(printf '%s\n' $REQ | wc -l | tr -d ' ') agents the workflows use are in ~/.claude/agents"
   else
     fail "agents missing from ~/.claude/agents (the workflows need them): $MISS; $AGENTS_FIX"
-    if [ "$integrity_ok" = 1 ] && [ -z "$agent_digests" ] && ! "$PYTHON3" -I -c 'pass' >/dev/null 2>&1; then
+    if [ "$integrity_ok" = 1 ] && [ "$restore_python" = 0 ]; then
       printf '      To enable verified restores for the named agents, %s. Then rerun this doctor for the targeted restore instructions.\n' "$(python_install_hint)"
     fi
     restore_note=0

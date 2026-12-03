@@ -603,8 +603,12 @@ pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<
         return Some(MissingAgents::default());
     }
     let mut restore: Vec<_> = missing.iter().filter(|name| placed.agents.contains_key(*name)).cloned().collect();
+    let linked_agents = Dir::open_path(home, super::place::uid())
+        .and_then(|dir| dir.open_dir(".claude"))
+        .and_then(|dir| dir.read_link_at(AGENTS))
+        .is_ok();
     let scan = workflow_directory(home).and_then(|(workflows, linked)| {
-        let manual = linked || !engine_allows_placement_repair(home, data);
+        let manual = linked_agents || linked || !engine_allows_placement_repair(home, data);
         required_restores(&workflows, if manual { &missing } else { &restore }).map(|required| (required, manual))
     });
     let Some((mut required_restore, manual)) = scan else {

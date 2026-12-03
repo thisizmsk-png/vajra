@@ -633,6 +633,30 @@ fn acknowledged_optional_agent_stays_restorable_without_blocking_welcome() {
 }
 
 #[test]
+fn linked_agents_folder_routes_required_removals_to_manual_restore() {
+    let w = World::new("linked-agents-folder", GOOD);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    let target = w.home.join("real-agents");
+    std::fs::rename(w.agents(), &target).unwrap();
+    std::os::unix::fs::symlink(&target, w.agents()).unwrap();
+    for name in ["arjuna.md", "bhima.md"] {
+        std::fs::remove_file(target.join(name)).unwrap();
+        assert!(placed::decide(&w.data, placed::Which::Agent, name, true).unwrap());
+    }
+    assert_eq!(
+        agents_missing(&w.home, &w.data),
+        Some(MissingAgents {
+            count: 1,
+            manual_restore: vec!["arjuna.md".into(), "bhima.md".into()],
+            required_manual_restore: vec!["bhima.md".into()],
+            ..MissingAgents::default()
+        }),
+    );
+    assert!(adds(&w.plan()).0.is_empty());
+    assert!(placed::load(&w.data).agents.contains_key("bhima.md"));
+}
+
+#[test]
 fn switching_to_a_linked_checkout_counts_only_required_agent_removals() {
     let w = World::new("linked-checkout-agents", GOOD);
     assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);

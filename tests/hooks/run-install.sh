@@ -135,14 +135,25 @@ restore="$(printf '%s\n' "$out" | sed -n 's/^      Restore arjuna in Terminal: /
 cp "$SKILL/manifest.json" "$TEST_HOME/with-python-manifest.json"
 cp "$VS/manifest.sig" "$TEST_HOME/with-python.sig"
 cp "$SKILL/scripts/vajra-doctor.sh" "$TEST_HOME/with-python-doctor.sh"
+cat > "$TEST_HOME/python-launcher" <<'SH'
+#!/bin/sh
+touch "$HOME/doctor-python-launched"
+exit 1
+SH
+printf '#!/bin/sh\nexit 1\n' > "$TEST_HOME/no-developer-tools"
+chmod +x "$TEST_HOME/python-launcher" "$TEST_HOME/no-developer-tools"
 for platform in Darwin Linux; do
   case "$platform" in
     Darwin) hint="xcode-select --install"; wrong_hint="distribution package" ;;
     Linux) hint="distribution package that provides /usr/bin/python3"; wrong_hint="xcode-select --install" ;;
   esac
   awk -v os="$platform" '
-    /^PYTHON3=/ { print "PYTHON3=\"$HOME/unavailable-python3\""; next }
-    index($0, "case \"$(uname -s)\" in") { print "  case " os " in"; next }
+    /^PYTHON3=/ {
+      print "PYTHON3=\"$HOME/" (os == "Darwin" ? "python-launcher" : "unavailable-python3") "\""
+      next
+    }
+    /^PLATFORM=/ { print "PLATFORM=" os; next }
+    /^XCODE_SELECT=/ { print "XCODE_SELECT=\"$HOME/no-developer-tools\""; next }
     { print }
   ' "$TEST_HOME/with-python-doctor.sh" > "$SKILL/scripts/vajra-doctor.sh"
   VAJRA_OPERATOR_SIGN=1 bash "$SKILL/scripts/generate-manifest.sh" >/dev/null 2>&1
@@ -152,6 +163,7 @@ for platform in Darwin Linux; do
     "$out" != *"$wrong_hint"* && "$out" != *"Restore arjuna in Terminal:"* && "$out" != *"Restore arjuna manually"* ]];
   check "doctor explains verified targeted restores without system Python on $platform" $?
 done
+[ ! -e "$TEST_HOME/doctor-python-launched" ]; check "doctor leaves the macOS Python launcher alone without active developer tools" $?
 mv "$TEST_HOME/with-python-doctor.sh" "$SKILL/scripts/vajra-doctor.sh"
 mv "$TEST_HOME/with-python-manifest.json" "$SKILL/manifest.json"
 mv "$TEST_HOME/with-python.sig" "$VS/manifest.sig"
@@ -241,6 +253,28 @@ out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"; rc=$?
 printf '%s' "$out" | grep -q "PASS  hook registered: PreToolUse"; check "doctor reports PASS lines" $?
 printf '%s' "$out" | grep -q "PASS  agents: all [0-9][0-9]* agents the workflows use"; check "doctor passes the agents check" $?
 printf '%s' "$out" | grep -q "$KEY1"; [ $? -ne 0 ]; check "doctor never prints the key" $?
+
+# A healthy agent install can still verify the catalog, but needs no restore probe.
+cat > "$TEST_HOME/python-launcher" <<'SH'
+#!/bin/sh
+case "$2" in -|-c) touch "$HOME/doctor-restore-python-probed" ;; esac
+exec /usr/bin/python3 "$@"
+SH
+cp "$SKILL/manifest.json" "$TEST_HOME/healthy-manifest.json"
+cp "$VS/manifest.sig" "$TEST_HOME/healthy.sig"
+cp "$SKILL/scripts/vajra-doctor.sh" "$TEST_HOME/healthy-doctor.sh"
+awk '
+  /^PYTHON3=/ { print "PYTHON3=\"$HOME/python-launcher\""; next }
+  /^PLATFORM=/ { print "PLATFORM=Linux"; next }
+  { print }
+' "$TEST_HOME/healthy-doctor.sh" > "$SKILL/scripts/vajra-doctor.sh"
+VAJRA_OPERATOR_SIGN=1 bash "$SKILL/scripts/generate-manifest.sh" >/dev/null 2>&1
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"PASS  integrity:"* && "$out" == *"PASS  agents: all"* && ! -e "$TEST_HOME/doctor-restore-python-probed" ]]
+check "doctor skips targeted restore Python probes when all required agents are present" $?
+mv "$TEST_HOME/healthy-doctor.sh" "$SKILL/scripts/vajra-doctor.sh"
+mv "$TEST_HOME/healthy-manifest.json" "$SKILL/manifest.json"
+mv "$TEST_HOME/healthy.sig" "$VS/manifest.sig"
 
 # --- session-start on a clean signed install ---
 out="$(printf '%s' '{"session_id":"s","source":"startup"}' | bash "$SKILL/hooks/session-start.sh")"; rc=$?
