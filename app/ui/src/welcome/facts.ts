@@ -110,7 +110,7 @@ export function refreshFacts(): Promise<void> {
       let hookRepairPending = facts.hookRepairPending;
       if (sandbox?.kind === "plan") {
         hookRepairPending = sandbox.plan.changes.some((change) => change.block === "hooks" &&
-          !(change.path === "disableAllHooks" && hooks?.managed_hooks_enabled === true));
+          !(change.path === "disableAllHooks" && hooks?.hooks_enabled_override === true));
       } else if (sandbox?.kind === "manual" && sandbox.code === "settings_link" && hooks?.ok && hooks.checked !== false) {
         hookRepairPending = false;
       }

@@ -228,7 +228,7 @@ export function EngineBody({ engine, reload, why = C.engine.why, label }: { engi
 /** `guardOff`: Setup's checks say Vajra's own guard needs repair, whatever the sandbox says.
  *  The sandbox itself is advisory (owner, 2 Dec): off reads
  *  as a recommendation with the honest proof wording, never as a blocker. */
-export function SafetyBody({ sandbox, warnings = [], guardOff, guardCheck, guardCheckDetail, failedHooks, recovered, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; warnings?: SandboxWarning[]; guardOff: boolean; guardCheck?: "pending" | "unread"; guardCheckDetail?: string; failedHooks?: PreflightRow; recovered: SandboxResult | null; last?: { guardOnly: boolean } | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult, guardOnly: boolean) => void }) {
+export function SafetyBody({ sandbox, warnings = [], guardOff, guardCheck, guardCheckDetail, failedHooks, projectId, recovered, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; warnings?: SandboxWarning[]; guardOff: boolean; guardCheck?: "pending" | "unread"; guardCheckDetail?: string; failedHooks?: PreflightRow; projectId?: string; recovered: SandboxResult | null; last?: { guardOnly: boolean } | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult, guardOnly: boolean) => void }) {
   // After an apply the sheet stays, so what the check said (and the restart note) is still readable once the step reads
   // On. An applied change folds itself under "What changed" (G1, vajra-87), so it no longer reads like one to approve.
   const [applied, setApplied] = useState(false);
@@ -270,7 +270,7 @@ export function SafetyBody({ sandbox, warnings = [], guardOff, guardCheck, guard
       <Text variant="body-sm">{why}</Text>
       {guardOff && failedHooks?.detail && <Text variant="body-sm">{failedHooks.detail}</Text>}
       {recovered && <Recovered r={recovered} />}
-      {sandbox !== "needsEngine" && <SandboxSheet key={String(guardOnly)} start reload={reload} autoFocus guardOnly={guardOnly} recheckGuard={guardOff ? reload : undefined} verify={!guardOff && (last !== null || recoveryNeedsVerify)} done={(r) => { setApplied(true); setAppliedGuardOnly(guardOnly); onApplied?.(r, guardOnly); }} />}
+      {sandbox !== "needsEngine" && <SandboxSheet key={String(guardOnly)} start reload={reload} autoFocus guardOnly={guardOnly} guardProjectId={guardOnly ? projectId : undefined} recheckGuard={guardOff ? reload : undefined} verify={!guardOff && (last !== null || recoveryNeedsVerify)} done={(r) => { setApplied(true); setAppliedGuardOnly(guardOnly); onApplied?.(r, guardOnly); }} />}
       {!last && appliedGuardOnly && !guardOff && sandbox === "off" && (
         <Button size="sm" onClick={() => setAppliedGuardOnly(false)}>{S.sandbox.review}</Button>
       )}

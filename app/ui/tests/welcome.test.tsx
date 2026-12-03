@@ -552,11 +552,12 @@ describe("setup: the engine, safety and agents steps", () => {
   it.each([true, false])("ignores the overridden user hook toggle while preserving matcher repair %s", async (matcherRepair) => {
     const changes = [{ block: "hooks", path: "disableAllHooks", op: "set", before: true, after: false }];
     if (matcherRepair) changes.push({ block: "hooks", path: "hooks.PreToolUse", op: "set", before: true, after: false });
-    boot({ ...ALL_READY, pre: { rows: [...GIT_OK.slice(0, 2), { ...HOOKS_OK, managed_hooks_enabled: true }], start_enabled: true },
+    boot({ ...ALL_READY, pre: { rows: [...GIT_OK.slice(0, 2), { ...HOOKS_OK, hooks_enabled_override: true }], start_enabled: true },
       sandbox: { ...SBX_ON, plan: { ...SBX_ON.plan, changes } } });
     await pickFirstRepo();
     if (matcherRepair) {
       expect(await within(rowHead(W.safety.title)).findByText(W.safety.guardOffSummary)).toBeTruthy();
+      await waitFor(() => expect(f.calls.some((call) => call.cmd === "sandbox_plan" && call.args?.guardOnly === true && call.args?.projectId === P)).toBe(true));
       expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
     } else {
       expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();

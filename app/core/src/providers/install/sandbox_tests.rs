@@ -240,6 +240,25 @@ fn a_stale_vajra_hook_is_replaced_and_a_users_hook_in_the_same_group_is_kept() {
 }
 
 #[test]
+fn guard_only_plan_preserves_the_project_overridden_preference_and_binds_the_scope() {
+    let h = Home::new();
+    h.write_settings(&json!({"disableAllHooks": true}));
+    let enabled = |id: &str| matches!(id, "project-a" | "project-b");
+    let offer = |project| match plan_for_project(&h.home(), &h.data(), &Pinned::BUILT, false, Some(project), &enabled) {
+        Offer::Plan(plan) => plan,
+        Offer::Manual(reason) => panic!("guard plan: {reason}"),
+    };
+    let repair = offer("project-a");
+    assert_ne!(repair.plan.hash, offer("project-b").plan.hash);
+    assert!(repair.plan.changes.iter().all(|c| c.path != HOOKS_OFF));
+    let refused = apply_for_project(&h.home(), &h.data(), &repair, 7, &hooks_only, &|_| false);
+    assert_eq!(refused.outcome, "rolled_back");
+    let applied = apply_for_project(&h.home(), &h.data(), &repair, 8, &hooks_only, &enabled);
+    assert_eq!(applied.outcome, "applied");
+    assert_eq!(h.read_settings()["disableAllHooks"], true);
+}
+
+#[test]
 fn guard_only_repair_keeps_a_user_disable_flag_overridden_by_managed_policy() {
     let h = Home::new();
     h.write_settings(&json!({"disableAllHooks": true}));

@@ -742,26 +742,27 @@ impl App {
                 return Ok(report);
             }
         };
-        let managed_hooks_enabled = managed_guard == sandbox::ManagedGuard::HooksEnabled;
-        if managed_hooks_enabled {
-            row["managed_hooks_enabled"] = json!(true);
-        }
+        let mut hooks_enabled_override = managed_guard == sandbox::ManagedGuard::HooksEnabled;
         if row["ok"] != true {
             return Ok(report);
         }
-        if let Some(id) = project_id && !managed_hooks_enabled {
-            let project_guard = self.projects.get(id).map_err(|_| "Could not read the selected project.".to_string())
-                .and_then(|p| sandbox::check_setup_project_hooks(Path::new(&p.root)));
-            if let Err(detail) = project_guard {
-                row["ok"] = json!(false);
-                row["detail"] = json!(detail);
-                row["fix_reason"] = json!("project_hook_settings");
-                report["start_enabled"] = json!(false);
-                return Ok(report);
+        if let Some(id) = project_id && !hooks_enabled_override {
+            match self.setup_project_hooks_enabled(id) {
+                Ok(enabled) => hooks_enabled_override = enabled,
+                Err(detail) => {
+                    row["ok"] = json!(false);
+                    row["detail"] = json!(detail);
+                    row["fix_reason"] = json!("project_hook_settings");
+                    report["start_enabled"] = json!(false);
+                    return Ok(report);
+                }
             }
         }
+        if hooks_enabled_override {
+            row["hooks_enabled_override"] = json!(true);
+        }
         let settings = || match sandbox::effective_hooks(&self.home) {
-            Ok(hooks) if hooks.disabled() && !managed_hooks_enabled => Err("Claude Code has disabled all hooks, including Vajra's guard.".to_string()),
+            Ok(hooks) if hooks.disabled() && !hooks_enabled_override => Err("Claude Code has disabled all hooks, including Vajra's guard.".to_string()),
             Ok(hooks) if hooks.worker_guard_matches() => Ok(()),
             Ok(_) => Err("The worker guard's PreToolUse matcher no longer matches Vajra's policy.".to_string()),
             Err(()) => Err("Could not read the Claude Code settings to verify that Vajra's hooks are enabled.".to_string()),
@@ -772,6 +773,11 @@ impl App {
             report["start_enabled"] = json!(false);
         }
         Ok(report)
+    }
+
+    fn setup_project_hooks_enabled(&self, id: &str) -> Result<bool, String> {
+        let project = self.projects.get(id).map_err(|_| "Could not read the selected project.".to_string())?;
+        crate::providers::install::sandbox::check_setup_project_hooks(Path::new(&project.root))
     }
 
     /// The worker runtime (6d dispatches through it), built the first time it is asked for. Refused while agents are off.

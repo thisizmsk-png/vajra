@@ -60,24 +60,24 @@ export function sandboxState(a: SandboxAnswer | null, last?: SandboxResult["outc
 
 /** The sheet. `start` opens it on its plan at once (the Director-General's action); `done` fires after an apply with
  *  its result; `reload` (the setup step's refresh, same shape as the engine's one-click sheet) runs after any apply. */
-export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false, guardOnly = false, recheckGuard }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean; guardOnly?: boolean; recheckGuard?: () => Promise<void> }) {
+export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false, guardOnly = false, guardProjectId, recheckGuard }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean; guardOnly?: boolean; guardProjectId?: string; recheckGuard?: () => Promise<void> }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const titleId = useId();
   const plan = useCallback(() => {
     setS({ at: "planning" });
-    api.sandboxPlan(guardOnly).then((v) => {
+    api.sandboxPlan(guardOnly, guardProjectId).then((v) => {
       const r = parseSandboxPlan(v);
       if (!r.ok) setS({ at: "error", detail: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable });
       else if (guardOnly && r.value.kind === "plan" && r.value.plan.blocks.includes("sandbox")) setS({ at: "error", detail: S.setup.updateNeeded });
       else setS(r.value.kind === "plan" ? { at: "plan", plan: r.value.plan, busy: r.value.busy, recovered: r.value.recovered } : { at: "manual", code: r.value.code, recovered: r.value.recovered });
     }, (e) => setS({ at: "error", detail: problemDetail(e) }));
-  }, [guardOnly]);
+  }, [guardOnly, guardProjectId]);
   useEffect(() => { if (start) plan(); }, [start, plan]);
   const apply = async (p: SandboxPlan) => {
     setS({ at: "applying", plan: p });
     try {
       const { token } = await api.sandboxConsent(p.hash);
-      const result = parseSandboxResult(await api.sandboxApply(token, guardOnly));
+      const result = parseSandboxResult(await api.sandboxApply(token, guardOnly, guardProjectId));
       if (!result) return setS({ at: "error", detail: S.setup.unreadable });
       setS({ at: "done", plan: p, result });
       done?.(result);

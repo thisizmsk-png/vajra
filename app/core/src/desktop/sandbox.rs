@@ -31,7 +31,7 @@ impl App {
             return None;
         }
         let doctor = || self.sandbox_doctor();
-        let r = sandbox::recover(&self.home, &self.data, &doctor)?;
+        let r = sandbox::recover_for_project(&self.home, &self.data, &doctor, &|id| self.setup_project_hooks_enabled(id).unwrap_or(false))?;
         self.lead.forget_doctor();
         self.sandbox_audit(&r, None);
         Some(r)
@@ -47,10 +47,10 @@ impl App {
     /// can't be offered (`manual`). `busy` says whether apply would refuse right now; `recovered` is how a crashed apply
     /// was just finished. Read only, but for that recovery.
     pub fn sandbox_plan(&self) -> Res {
-        self.sandbox_plan_mode(true)
+        self.sandbox_plan_mode(true, None)
     }
 
-    pub fn sandbox_plan_mode(&self, include_sandbox: bool) -> Res {
+    pub fn sandbox_plan_mode(&self, include_sandbox: bool, project_id: Option<&str>) -> Res {
         // Recovery only with the in-flight slot AND the engine exclusion, so no run launches and no terminal opens
         // while it may write the settings file (bhishma-327 L4). Either held elsewhere: try again next plan.
         let recovered = self.consents.begin(sandbox::ID).ok().and_then(|_slot| {
@@ -61,7 +61,7 @@ impl App {
             };
             self.sandbox_recover()
         });
-        let mut out = match sandbox::plan_with_sandbox(&self.home, &self.data, &Pinned::BUILT, include_sandbox) {
+        let mut out = match self.sandbox_offer(include_sandbox, project_id) {
             Offer::Plan(p) => json!({ "schema": sandbox::SCHEMA, "plan": p.plan, "busy": self.sandbox_busy() }),
             Offer::Manual(code) => json!({ "schema": sandbox::SCHEMA, "manual": code }),
         };
@@ -82,10 +82,15 @@ impl App {
     /// `sandbox_apply`: re-plan, spend `token` on that plan's hash, then back up, journal, write atomically, run the
     /// doctor and roll back unless it confirms every block the plan changed. Audited with the outcome only.
     pub fn sandbox_apply(&self, token: &str) -> Res {
-        self.sandbox_apply_mode(token, true)
+        self.sandbox_apply_mode(token, true, None)
     }
 
-    pub fn sandbox_apply_mode(&self, token: &str, include_sandbox: bool) -> Res {
+    fn sandbox_offer(&self, include_sandbox: bool, project_id: Option<&str>) -> Offer {
+        sandbox::plan_for_project(&self.home, &self.data, &Pinned::BUILT, include_sandbox, project_id,
+            &|id| self.setup_project_hooks_enabled(id).unwrap_or(false))
+    }
+
+    pub fn sandbox_apply_mode(&self, token: &str, include_sandbox: bool, project_id: Option<&str>) -> Res {
         let _running = self.consents.begin(sandbox::ID).map_err(|e| fail(e.code(), "the sandbox change is already being applied"))?;
         let _excl = match self.engine_excl.try_write() {
             Ok(g) => g,
@@ -94,7 +99,7 @@ impl App {
         };
         // A crashed apply is finished first; if that changed the file, the consent below no longer matches.
         self.sandbox_recover();
-        let prep = match sandbox::plan_with_sandbox(&self.home, &self.data, &Pinned::BUILT, include_sandbox) {
+        let prep = match self.sandbox_offer(include_sandbox, project_id) {
             Offer::Plan(p) => p,
             Offer::Manual(code) => {
                 // The token is spent either way.
@@ -110,7 +115,8 @@ impl App {
         }
         let now = crate::control::time::unix_ms(std::time::SystemTime::now());
         let doctor = || self.sandbox_doctor();
-        let r = sandbox::apply(&self.home, &self.data, &prep, now, &doctor);
+        let r = sandbox::apply_for_project(&self.home, &self.data, &prep, now, &doctor,
+            &|id| self.setup_project_hooks_enabled(id).unwrap_or(false));
         // The Director-General reads the doctor again on its next ask.
         self.lead.forget_doctor();
         self.sandbox_audit(&r, Some(&prep));

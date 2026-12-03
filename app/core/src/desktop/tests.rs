@@ -6706,6 +6706,14 @@ fn setup_checks_the_selected_projects_local_guard_override() {
     assert!(check(&off)["detail"].as_str().unwrap().contains("settings.json sets disableAllHooks"));
     fs::write(settings.join("settings.local.json"), r#"{"disableAllHooks":false}"#).unwrap();
     assert_eq!(check(&off)["ok"], true);
+    let user_file = t.home().join(".claude/settings.json");
+    let mut user: Value = serde_json::from_slice(crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
+    user["disableAllHooks"] = json!(true);
+    fs::write(&user_file, user.to_string()).unwrap();
+    assert_eq!(check(&off)["ok"], true);
+    assert_eq!(check(&off)["hooks_enabled_override"], true);
+    assert_eq!(check(&on)["ok"], false);
+    fs::write(&user_file, crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
     fs::write(settings.join("settings.local.json"), r#"{"disableAllHooks":true}"#).unwrap();
     assert!(check(&off)["detail"].as_str().unwrap().contains("settings.local.json sets disableAllHooks"));
     let remote = t.home().join(".claude/remote-settings.json");
@@ -6729,7 +6737,7 @@ fn setup_honors_managed_hooks_enabled_over_the_user_setting() {
     let report = app.setup_preflight(None).unwrap();
     let row = report["rows"].as_array().unwrap().iter().find(|row| row["name"] == "hooks registered").unwrap();
     assert_eq!(row["ok"], true, "{row}");
-    assert_eq!(row["managed_hooks_enabled"], true, "{row}");
+    assert_eq!(row["hooks_enabled_override"], true, "{row}");
 }
 
 #[test]

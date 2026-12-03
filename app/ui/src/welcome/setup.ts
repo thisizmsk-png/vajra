@@ -34,8 +34,8 @@ export function sandboxOf(f: Facts): Read<Sandbox> {
   const a = f.sandbox;
   if (!a) return f.settled ? "unknown" : "loading";
   if (a.kind === "manual") return a.code === "engine_missing" ? "needsEngine" : "off";
-  const managedHooksEnabled = f.pre?.rows.some((row) => row.name === "hooks registered" && row.managed_hooks_enabled === true);
-  if (a.plan.changes.some((change) => change.path !== "disableAllHooks" || !managedHooksEnabled)) return "off";
+  const hooksEnabledOverride = f.pre?.rows.some((row) => row.name === "hooks registered" && row.hooks_enabled_override === true);
+  if (a.plan.changes.some((change) => change.path !== "disableAllHooks" || !hooksEnabledOverride)) return "off";
   return a.plan.warnings.some((w) => !isHookNote(w)) ? "weakened" : "on";
 }
 

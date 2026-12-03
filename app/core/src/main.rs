@@ -606,8 +606,8 @@ fn setup_run(app: State<'_, App>, id: String, token: String) -> Res {
 /// AC-3.4.10: the exact change that turns on Claude Code's OS sandbox with the engine's policy, as a list of changes.
 /// Read only. Main window only: the app manifest guards it and only the main window's capability allows it.
 #[tauri::command(async)]
-fn sandbox_plan(app: State<'_, App>, guard_only: Option<bool>) -> Res {
-    if guard_only == Some(true) { app.sandbox_plan_mode(false) } else { app.sandbox_plan() }
+fn sandbox_plan(app: State<'_, App>, guard_only: Option<bool>, project_id: Option<String>) -> Res {
+    if guard_only == Some(true) { app.sandbox_plan_mode(false, project_id.as_deref()) } else { app.sandbox_plan() }
 }
 
 /// The user's Apply click on the sandbox plan whose hash is `hash`: a single-use consent token. Main window only.
@@ -618,8 +618,8 @@ fn sandbox_consent(app: State<'_, App>, hash: String) -> Res {
 
 /// Apply the consented sandbox change: backup, atomic merge, doctor, rollback on failure. Main window only.
 #[tauri::command(async)]
-fn sandbox_apply(app: State<'_, App>, token: String, guard_only: Option<bool>) -> Res {
-    if guard_only == Some(true) { app.sandbox_apply_mode(&token, false) } else { app.sandbox_apply(&token) }
+fn sandbox_apply(app: State<'_, App>, token: String, guard_only: Option<bool>, project_id: Option<String>) -> Res {
+    if guard_only == Some(true) { app.sandbox_apply_mode(&token, false, project_id.as_deref()) } else { app.sandbox_apply(&token) }
 }
 
 /// A CLI's own sign-in in a user terminal tab. The UI names a catalog harness id, never a program; the core builds the

@@ -126,6 +126,7 @@ pub struct Plan {
 pub struct Prepared {
     pub plan: Plan,
     include_sandbox: bool,
+    guard_project: Option<String>,
     pub before: Option<Vec<u8>>,
     pub after: Vec<u8>,
     /// Every engine file the plan was checked against (relative to HOME) with its sha256: the doctor's PASS counts only
@@ -518,6 +519,10 @@ pub fn plan(home: &Path, data: &Path, pin: &Pinned) -> Offer {
 }
 
 pub(crate) fn plan_with_sandbox(home: &Path, data: &Path, pin: &Pinned, include_sandbox: bool) -> Offer {
+    plan_for_project(home, data, pin, include_sandbox, None, &|_| false)
+}
+
+pub(crate) fn plan_for_project(home: &Path, data: &Path, pin: &Pinned, include_sandbox: bool, guard_project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> bool) -> Offer {
     let policy = match include_sandbox.then(|| policy(home, pin)).transpose() {
         Ok(policy) => policy,
         Err(code) => return Offer::Manual(code),
@@ -537,7 +542,7 @@ pub(crate) fn plan_with_sandbox(home: &Path, data: &Path, pin: &Pinned, include_
     {
         return Offer::Manual(code);
     }
-    let merged = if !include_sandbox && matches!(check_managed_worker_guard(home), Ok(ManagedGuard::HooksEnabled)) {
+    let merged = if !include_sandbox && setup_hooks_override(home, guard_project, project_enables_hooks) {
         merge_hooks_with_override(&mut map, &hooks, &mut changes, true)
     } else {
         merge_hooks(&mut map, &hooks, &mut changes)
@@ -558,12 +563,14 @@ pub(crate) fn plan_with_sandbox(home: &Path, data: &Path, pin: &Pinned, include_
     struct Bound<'a> {
         id: &'a str,
         include_sandbox: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        guard_project: Option<&'a str>,
         settings: &'a str,
         before: Option<String>,
         after: String,
         changes: &'a [Change],
     }
-    let bound = Bound { id: ID, include_sandbox, settings: &settings, before: before.as_deref().map(sha), after: sha(&after), changes: &changes };
+    let bound = Bound { id: ID, include_sandbox, guard_project, settings: &settings, before: before.as_deref().map(sha), after: sha(&after), changes: &changes };
     let hash = sha(&serde_json::to_vec(&bound).unwrap_or_default());
     let plan = Plan {
         schema: SCHEMA,
@@ -582,7 +589,7 @@ pub(crate) fn plan_with_sandbox(home: &Path, data: &Path, pin: &Pinned, include_
         engine.push((POLICY.to_string(), sha(pin.policy)));
     }
     engine.extend(pin.scripts.iter().map(|(n, b)| (format!("{ENGINE}{n}"), sha(b))));
-    Offer::Plan(Box::new(Prepared { plan, include_sandbox, before, after, engine }))
+    Offer::Plan(Box::new(Prepared { plan, include_sandbox, guard_project: guard_project.map(str::to_owned), before, after, engine }))
 }
 
 /// What the doctor said: whether it reports the sandbox rule active and the guard hooks registered, its exit code and
@@ -666,7 +673,7 @@ pub(crate) fn effective_hooks(home: &Path) -> Result<EffectiveHooks, ()> {
 
 /// Project-local overrides live at the main Git checkout, including launches from a subdirectory or linked worktree.
 /// Shared settings and any older local file come from the starting directory.
-pub(crate) fn check_setup_project_hooks(cwd: &Path) -> Result<(), String> {
+pub(crate) fn check_setup_project_hooks(cwd: &Path) -> Result<bool, String> {
     let root = cwd.ancestors().find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok()).unwrap_or(cwd);
     let common = crate::projects::identity::git_common_dir(root);
     let local_root = common.as_deref().filter(|dir| dir.file_name().is_some_and(|name| name == ".git"))
@@ -681,11 +688,11 @@ pub(crate) fn check_setup_project_hooks(cwd: &Path) -> Result<(), String> {
             .map_err(|_| format!("Could not read {} to verify the project guard.", path.display()))?;
         match policy.as_ref().and_then(|policy| policy.get(HOOKS_OFF)).and_then(Value::as_bool) {
             Some(true) => return Err(format!("{} sets disableAllHooks to true. Set it to false or remove the setting, then check again.", path.display())),
-            Some(false) => return Ok(()),
+            Some(false) => return Ok(true),
             None => {}
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 const MANAGED_GUARD_KEYS: [&str; 3] = [
@@ -962,9 +969,17 @@ fn read_settings<T: serde::de::DeserializeOwned>(path: &Path, empty_file: Option
 
 /// The doctor's verdict, then the settings file's own: with every hook turned off, the hooks verdict is false and a
 /// FAIL line says why.
-fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor, guard_only: bool) -> Doctor {
+fn setup_hooks_override(home: &Path, project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> bool) -> bool {
+    match check_managed_worker_guard(home) {
+        Ok(ManagedGuard::HooksEnabled) => true,
+        Ok(ManagedGuard::Unspecified) => project.is_some_and(project_enables_hooks),
+        _ => false,
+    }
+}
+
+fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor, guard_only: bool, project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> bool) -> Doctor {
     let mut d = doctor();
-    if hooks_disabled(home) && !(guard_only && matches!(check_managed_worker_guard(home), Ok(ManagedGuard::HooksEnabled))) {
+    if hooks_disabled(home) && !(guard_only && setup_hooks_override(home, project, project_enables_hooks)) {
         d.hooks = false;
         d.lines.push(format!("FAIL  {HOOKS_OFF} is on in the settings file: every hook, the guard included, is off"));
     }
@@ -1030,6 +1045,8 @@ struct Journal {
     blocks: Vec<String>,
     #[serde(default)]
     guard_only: bool,
+    #[serde(default)]
+    guard_project: Option<String>,
     /// The pinned engine files (relative to HOME) and their sha256, for the after-doctor re-check (L1b). Missing in a
     /// journal an older build wrote, which then has nothing to re-check.
     #[serde(default)]
@@ -1163,9 +1180,13 @@ thread_local! {
 /// Apply `prep`, already re-planned by the caller with the consented hash. `doctor` re-runs vajra-doctor.sh after the
 /// write; anything but a verdict confirming every block the plan changed rolls the file back.
 pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor) -> Applied {
+    apply_for_project(home, data, prep, now_ms, doctor, &|_| false)
+}
+
+pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor, project_enables_hooks: &dyn Fn(&str) -> bool) -> Applied {
     let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { guard_only: !prep.include_sandbox, outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
     if prep.plan.changes.is_empty() {
-        let d = verdict(home, doctor, !prep.include_sandbox);
+        let d = verdict(home, doctor, !prep.include_sandbox, prep.guard_project.as_deref(), project_enables_hooks);
         let required: &[&str] = if prep.include_sandbox { &[SANDBOX, HOOKS_BLOCK] } else { &[HOOKS_BLOCK] };
         let ok = d.confirms(required) && engine_unchanged(home, &prep.engine);
         return done(if ok { "applied" } else { "not_active" }, Some("nothing_to_change"), &None, Some(d));
@@ -1194,6 +1215,7 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
         backup: saved.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
         blocks: prep.plan.blocks.iter().map(|b| b.to_string()).collect(),
         guard_only: !prep.include_sandbox,
+        guard_project: prep.guard_project.clone(),
         engine: prep.engine.clone(),
     };
     if write_journal(data, &journal).is_err() {
@@ -1231,7 +1253,7 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
         clear_journal(data);
         return done("broken", Some("settings_changed"), &saved, None);
     }
-    let d = verdict(home, doctor, !prep.include_sandbox);
+    let d = verdict(home, doctor, !prep.include_sandbox, prep.guard_project.as_deref(), project_enables_hooks);
     // L1b: the PASS speaks for the engine files the doctor ran; they must still be the ones the plan was checked
     // against, or the PASS proves nothing about this build's guard.
     let engine_ok = engine_unchanged(home, &prep.engine);
@@ -1250,6 +1272,10 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
 /// Otherwise the doctor decides, as it would have: confirmed keeps the change, anything else puts the old state back
 /// from the backup (checked against the journal's hash). The caller holds the apply's in-flight slot.
 pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<Applied> {
+    recover_for_project(home, data, doctor, &|_| false)
+}
+
+pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor, project_enables_hooks: &dyn Fn(&str) -> bool) -> Option<Applied> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = data.join(BACKUPS);
     let bytes = fsx::read_nofollow_capped(&dir.join(JOURNAL), ENGINE_CAP).ok()?;
@@ -1273,7 +1299,7 @@ pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<
         clear_journal(data);
         return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("not_ours"), backup: shown, doctor: None });
     };
-    let d = verdict(home, doctor, j.guard_only);
+    let d = verdict(home, doctor, j.guard_only, j.guard_project.as_deref(), project_enables_hooks);
     if d.confirms(&j.blocks) && engine_unchanged(home, &j.engine) {
         clear_journal(data);
         return Some(Applied { guard_only: j.guard_only, outcome: "applied", reason: Some("recovered"), backup: shown, doctor: Some(d) });
