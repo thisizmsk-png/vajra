@@ -254,8 +254,15 @@ fn plain_name(name: &str) -> bool {
 
 /// Find recorded removals, including those whose change notices were acknowledged.
 pub fn missing_skills(home: &Path, data: &Path) -> Vec<String> {
-    let skills = Dir::open_path(home, super::place::uid())
+    let uid = super::place::uid();
+    let skills = Dir::open_path(home, uid)
         .and_then(|home| home.open_dir_path(&[".claude", "skills"]))
+        // Resolve the configured parent for this read-only scan. Each skill
+        // name is still checked without following links.
+        .or_else(|error| {
+            let physical = home.join(".claude/skills").canonicalize().map_err(|_| error)?;
+            Dir::open_path(&physical, uid)
+        })
         .map_err(|e| e.kind());
     load(data).skills.into_keys()
         .filter(|name| plain_name(name) && entry_state(&skills, name, |_| false) == Some("removed"))

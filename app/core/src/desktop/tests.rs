@@ -6374,7 +6374,24 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
     assert_eq!(code(&error), "skill_destination_occupied");
     assert!(placed::load(&data).skills["spec"].mine);
-    fs::remove_dir(destination).unwrap();
+    fs::remove_dir(&destination).unwrap();
+
+    let skills = checkout.parent().unwrap();
+    let physical = t.home().join("real-skills");
+    fs::rename(skills, &physical).unwrap();
+    std::os::unix::fs::symlink(&physical, skills).unwrap();
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["placed"], json!([]));
+    assert_eq!(engine["placement_repair_allowed"], false);
+    assert_eq!(engine["skills_manual_restore"], json!(["spec"]));
+    assert_eq!(code(&app.setup_placed("skill", "spec", "offer").unwrap_err()), "engine_skill_restore_manual");
+    assert!(placed::load(&data).skills["spec"].mine);
+    std::os::unix::fs::symlink("missing", &destination).unwrap();
+    assert_eq!(app.setup_list().unwrap()["engine"]["skills_manual_restore"], json!([]));
+    fs::remove_file(&destination).unwrap();
+    fs::remove_file(skills).unwrap();
+    fs::rename(&physical, skills).unwrap();
+
     app.setup_placed("skill", "spec", "offer").unwrap();
     assert!(!placed::load(&data).skills.contains_key("spec"));
 }

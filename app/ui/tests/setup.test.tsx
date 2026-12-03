@@ -425,7 +425,7 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
 describe("engine row", () => {
   it("names a manual restore for a removed skill on a user-owned engine", async () => {
     panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: false, skills_manual_restore: ["spec"], placed: [{ kind: "skill", name: "spec", state: "removed" }] } });
-    expect(await screen.findByText(/if integrity passes.*manifest\.json.*listed files under bundled-skills for spec.*copy only those regular files one at a time.*skip unlisted files and symlinks/i)).toBeTruthy();
+    expect(await screen.findByText(/if both the signing key and integrity checks pass.*manifest\.json.*listed files under bundled-skills for spec.*copy only those regular files one at a time.*skip unlisted files and symlinks/i)).toBeTruthy();
     expect(screen.getByText(C.agentDoctorCommand)).toBeTruthy();
     expect(screen.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
     expect(screen.getByRole("button", { name: C.placedKeepLabel("spec") })).toBeTruthy();
@@ -433,7 +433,7 @@ describe("engine row", () => {
 
   it("names optional agent restores for a user-owned engine even when no placement notice remains", async () => {
     panel({ ...engineOn, engine: { ...engineOn.engine, one_click: false, agents_missing: 0, agents_manual_restore: ["krishna.md"], required_agents_manual_restore: [], placed: [] } });
-    expect(await screen.findByText(C.agentsManualRestore("krishna.md"))).toBeTruthy();
+    expect(await screen.findByText(/if both the signing key and integrity checks pass.*restore only krishna\.md/i)).toBeTruthy();
     expect(screen.getByText(C.agentDoctorCommand)).toBeTruthy();
     expect(screen.queryByRole("button", { name: C.placedOfferLabel("krishna.md") })).toBeNull();
   });
