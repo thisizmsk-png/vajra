@@ -240,10 +240,30 @@ fn a_stale_vajra_hook_is_replaced_and_a_users_hook_in_the_same_group_is_kept() {
 }
 
 #[test]
+fn guard_only_preview_and_verdict_check_the_project_even_when_user_hooks_are_enabled() {
+    let h = Home::new();
+    h.write_settings(&json!({"disableAllHooks": false}));
+    let id = Some("project-a");
+    let denied = |_: &str| Err("Project settings disable all hooks.".to_string());
+    assert!(matches!(
+        plan_for_project(&h.home(), &h.data(), &Pinned::BUILT, false, id, &denied),
+        Offer::Manual("project_hook_settings")
+    ));
+    let Offer::Plan(repair) = plan_for_project(&h.home(), &h.data(), &Pinned::BUILT, false, id, &|_| Ok(false)) else {
+        panic!("guard plan");
+    };
+    let before = std::fs::read(h.settings()).unwrap();
+    let r = apply_for_project(&h.home(), &h.data(), &repair, 7, &hooks_only, &denied);
+    assert_eq!(r.outcome, "rolled_back");
+    assert!(r.doctor.unwrap().lines.iter().any(|line| line.contains("Project settings disable")));
+    assert_eq!(std::fs::read(h.settings()).unwrap(), before);
+}
+
+#[test]
 fn guard_only_plan_preserves_the_project_overridden_preference_and_binds_the_scope() {
     let h = Home::new();
     h.write_settings(&json!({"disableAllHooks": true}));
-    let enabled = |id: &str| matches!(id, "project-a" | "project-b");
+    let enabled = |id: &str| Ok(matches!(id, "project-a" | "project-b"));
     let offer = |project| match plan_for_project(&h.home(), &h.data(), &Pinned::BUILT, false, Some(project), &enabled) {
         Offer::Plan(plan) => plan,
         Offer::Manual(reason) => panic!("guard plan: {reason}"),
@@ -251,7 +271,7 @@ fn guard_only_plan_preserves_the_project_overridden_preference_and_binds_the_sco
     let repair = offer("project-a");
     assert_ne!(repair.plan.hash, offer("project-b").plan.hash);
     assert!(repair.plan.changes.iter().all(|c| c.path != HOOKS_OFF));
-    let refused = apply_for_project(&h.home(), &h.data(), &repair, 7, &hooks_only, &|_| false);
+    let refused = apply_for_project(&h.home(), &h.data(), &repair, 7, &hooks_only, &|_| Ok(false));
     assert_eq!(refused.outcome, "rolled_back");
     let applied = apply_for_project(&h.home(), &h.data(), &repair, 8, &hooks_only, &enabled);
     assert_eq!(applied.outcome, "applied");

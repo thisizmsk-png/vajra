@@ -535,14 +535,18 @@ describe("setup: the engine, safety and agents steps", () => {
     }
   });
 
-  it.each([true, false])("handles a missing sandbox policy with guard readiness %s", async (guardReady) => {
+  it.each([
+    { guardReady: true, unread: false },
+    { guardReady: false, unread: false },
+    { guardReady: false, unread: true },
+  ])("handles a missing sandbox policy with guard readiness $guardReady and unread hooks $unread", async ({ guardReady, unread }) => {
     const repair = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [
       { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] },
     ] } };
     let repaired = guardReady;
     boot({ ...ALL_READY, extra: {
-      preflight: () => ({ rows: repaired ? GIT_OK : [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: repaired }),
-      sandbox_plan: (args?: Record<string, unknown>) => args?.guardOnly ? repair : SBX_NO_ENGINE,
+      preflight: () => ({ rows: repaired ? GIT_OK : [...GIT_OK.slice(0, 2), { ...HOOKS_OFF, checked: !unread }], start_enabled: repaired }),
+      sandbox_plan: (args?: Record<string, unknown>) => args?.guardOnly ? (repaired ? SBX_ON : repair) : SBX_NO_ENGINE,
       sandbox_consent: { token: "t".repeat(32) },
       sandbox_apply: () => {
         repaired = true;
@@ -554,10 +558,11 @@ describe("setup: the engine, safety and agents steps", () => {
       expect(await within(rowHead(W.safety.title)).findByText(W.safety.guardOffSummary)).toBeTruthy();
       expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
       fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
-      expect(f.calls.find((call) => call.cmd === "sandbox_plan" && call.args?.guardOnly)?.args?.projectId).toBe(P);
+      expect(f.calls.some((call) => call.cmd === "sandbox_plan" && call.args?.guardOnly && call.args?.projectId === P)).toBe(true);
     }
     expect(await within(rowHead(W.safety.title)).findByText(W.safety.previewUnread)).toBeTruthy();
     expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    if (!guardReady) expect(f.calls.find((call) => call.cmd === "sandbox_apply")?.args?.projectId).toBe(P);
   });
 
   it("clears a pending repair when fresh guard checks verify linked settings", async () => {

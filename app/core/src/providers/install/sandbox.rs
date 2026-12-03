@@ -519,10 +519,18 @@ pub fn plan(home: &Path, data: &Path, pin: &Pinned) -> Offer {
 }
 
 pub(crate) fn plan_with_sandbox(home: &Path, data: &Path, pin: &Pinned, include_sandbox: bool) -> Offer {
-    plan_for_project(home, data, pin, include_sandbox, None, &|_| false)
+    plan_for_project(home, data, pin, include_sandbox, None, &|_| Ok(false))
 }
 
-pub(crate) fn plan_for_project(home: &Path, data: &Path, pin: &Pinned, include_sandbox: bool, guard_project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> bool) -> Offer {
+pub(crate) fn plan_for_project(home: &Path, data: &Path, pin: &Pinned, include_sandbox: bool, guard_project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> Result<bool, String>) -> Offer {
+    let hooks_override = if include_sandbox {
+        false
+    } else {
+        match setup_hooks_override(home, guard_project, project_enables_hooks) {
+            Ok(enabled) => enabled,
+            Err(error) => return Offer::Manual(error.code),
+        }
+    };
     let policy = match include_sandbox.then(|| policy(home, pin)).transpose() {
         Ok(policy) => policy,
         Err(code) => return Offer::Manual(code),
@@ -542,7 +550,7 @@ pub(crate) fn plan_for_project(home: &Path, data: &Path, pin: &Pinned, include_s
     {
         return Offer::Manual(code);
     }
-    let merged = if !include_sandbox && setup_hooks_override(home, guard_project, project_enables_hooks) {
+    let merged = if hooks_override {
         merge_hooks_with_override(&mut map, &hooks, &mut changes, true)
     } else {
         merge_hooks(&mut map, &hooks, &mut changes)
@@ -969,17 +977,34 @@ fn read_settings<T: serde::de::DeserializeOwned>(path: &Path, empty_file: Option
 
 /// The doctor's verdict, then the settings file's own: with every hook turned off, the hooks verdict is false and a
 /// FAIL line says why.
-fn setup_hooks_override(home: &Path, project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> bool) -> bool {
-    match check_managed_worker_guard(home) {
-        Ok(ManagedGuard::HooksEnabled) => true,
-        Ok(ManagedGuard::Unspecified) => project.is_some_and(project_enables_hooks),
-        _ => false,
-    }
+pub(crate) struct SetupHookError {
+    pub code: &'static str,
+    pub detail: String,
 }
 
-fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor, guard_only: bool, project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> bool) -> Doctor {
+pub(crate) fn setup_hooks_override(home: &Path, project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> Result<bool, String>) -> Result<bool, SetupHookError> {
+    let managed = check_managed_worker_guard(home).map_err(|detail| SetupHookError { code: "managed_hook_policy", detail })?;
+    if managed == ManagedGuard::HooksEnabled {
+        return Ok(true);
+    }
+    project.map_or(Ok(false), project_enables_hooks).map_err(|detail| SetupHookError { code: "project_hook_settings", detail })
+}
+
+fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor, guard_only: bool, project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> Result<bool, String>) -> Doctor {
     let mut d = doctor();
-    if hooks_disabled(home) && !(guard_only && setup_hooks_override(home, project, project_enables_hooks)) {
+    let hooks_override = if guard_only {
+        match setup_hooks_override(home, project, project_enables_hooks) {
+            Ok(enabled) => enabled,
+            Err(error) => {
+                d.hooks = false;
+                d.lines.push(format!("FAIL  {}", error.detail));
+                return d;
+            }
+        }
+    } else {
+        false
+    };
+    if hooks_disabled(home) && !hooks_override {
         d.hooks = false;
         d.lines.push(format!("FAIL  {HOOKS_OFF} is on in the settings file: every hook, the guard included, is off"));
     }
@@ -1180,10 +1205,10 @@ thread_local! {
 /// Apply `prep`, already re-planned by the caller with the consented hash. `doctor` re-runs vajra-doctor.sh after the
 /// write; anything but a verdict confirming every block the plan changed rolls the file back.
 pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor) -> Applied {
-    apply_for_project(home, data, prep, now_ms, doctor, &|_| false)
+    apply_for_project(home, data, prep, now_ms, doctor, &|_| Ok(false))
 }
 
-pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor, project_enables_hooks: &dyn Fn(&str) -> bool) -> Applied {
+pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor, project_enables_hooks: &dyn Fn(&str) -> Result<bool, String>) -> Applied {
     let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { guard_only: !prep.include_sandbox, outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
     if prep.plan.changes.is_empty() {
         let d = verdict(home, doctor, !prep.include_sandbox, prep.guard_project.as_deref(), project_enables_hooks);
@@ -1272,10 +1297,10 @@ pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_m
 /// Otherwise the doctor decides, as it would have: confirmed keeps the change, anything else puts the old state back
 /// from the backup (checked against the journal's hash). The caller holds the apply's in-flight slot.
 pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<Applied> {
-    recover_for_project(home, data, doctor, &|_| false)
+    recover_for_project(home, data, doctor, &|_| Ok(false))
 }
 
-pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor, project_enables_hooks: &dyn Fn(&str) -> bool) -> Option<Applied> {
+pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor, project_enables_hooks: &dyn Fn(&str) -> Result<bool, String>) -> Option<Applied> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = data.join(BACKUPS);
     let bytes = fsx::read_nofollow_capped(&dir.join(JOURNAL), ENGINE_CAP).ok()?;

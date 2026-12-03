@@ -103,15 +103,25 @@ export function refreshFacts(): Promise<void> {
         return r.ok ? r.value : undefined;
       }, () => { if (live()) set({ sandbox: null }); }),
     ]) : undefined)
-    .then((answers) => {
+    .then(async (answers) => {
       if (!live() || !answers) return;
       const [pre, , sandbox] = answers;
       const hooks = pre?.rows.find((row) => row.name === "hooks registered");
+      let guardPlan = sandbox;
+      if (facts.setup?.engine.installed && sandbox?.kind !== "plan" && sandbox?.code !== "settings_link") {
+        // The full plan can fail on its sandbox policy before inspecting the guard settings.
+        const answer = await api.sandboxPlan(true, selected ?? undefined).then(parseSandboxPlan, () => undefined);
+        if (!live()) return;
+        if (answer?.ok) {
+          guardPlan = answer.value;
+          if (answer.value.recovered) set({ sandboxRecovered: answer.value.recovered });
+        }
+      }
       let hookRepairPending = facts.hookRepairPending;
-      if (sandbox?.kind === "plan") {
-        hookRepairPending = sandbox.plan.changes.some((change) => change.block === "hooks" &&
+      if (guardPlan?.kind === "plan") {
+        hookRepairPending = guardPlan.plan.changes.some((change) => change.block === "hooks" &&
           !(change.path === "disableAllHooks" && hooks?.hooks_enabled_override === true));
-      } else if (sandbox?.kind === "manual" && sandbox.code === "settings_link" && hooks?.ok && hooks.checked !== false) {
+      } else if (guardPlan?.kind === "manual" && guardPlan.code === "settings_link" && hooks?.ok && hooks.checked !== false) {
         hookRepairPending = false;
       }
       set({ settled: true, hookRepairPending });

@@ -731,32 +731,19 @@ impl App {
         let Some(row) = report["rows"].as_array_mut().and_then(|rows| rows.iter_mut().find(|row| row["name"] == "hooks registered")) else {
             return Ok(report);
         };
-        let managed_guard = match sandbox::check_managed_worker_guard(&self.home) {
-            Ok(guard) => guard,
-            Err(detail) => {
+        let hooks_enabled_override = match sandbox::setup_hooks_override(&self.home, project_id, &|id| self.setup_project_hooks_enabled(id)) {
+            Ok(enabled) => enabled,
+            Err(error) => {
                 row["ok"] = json!(false);
                 row["checked"] = json!(true);
-                row["detail"] = json!(detail);
-                row["fix_reason"] = json!("managed_hook_policy");
+                row["detail"] = json!(error.detail);
+                row["fix_reason"] = json!(error.code);
                 report["start_enabled"] = json!(false);
                 return Ok(report);
             }
         };
-        let mut hooks_enabled_override = managed_guard == sandbox::ManagedGuard::HooksEnabled;
         if row["ok"] != true {
             return Ok(report);
-        }
-        if let Some(id) = project_id && !hooks_enabled_override {
-            match self.setup_project_hooks_enabled(id) {
-                Ok(enabled) => hooks_enabled_override = enabled,
-                Err(detail) => {
-                    row["ok"] = json!(false);
-                    row["detail"] = json!(detail);
-                    row["fix_reason"] = json!("project_hook_settings");
-                    report["start_enabled"] = json!(false);
-                    return Ok(report);
-                }
-            }
         }
         if hooks_enabled_override {
             row["hooks_enabled_override"] = json!(true);

@@ -6733,6 +6733,11 @@ fn setup_checks_the_selected_projects_local_guard_override() {
     fs::write(&local, r#"{"disableAllHooks":true}"#).unwrap();
     assert_eq!(check(&off)["fix_reason"], "project_hook_settings");
     assert_eq!(check(&on)["ok"], true);
+    let mut rows = super::passing_check_rows();
+    rows.iter_mut().find(|r| r.name == "hooks registered").unwrap().ok = false;
+    *lock(&app.test_check_rows) = Some(rows);
+    assert_eq!(check(&off)["fix_reason"], "project_hook_settings");
+    *lock(&app.test_check_rows) = Some(super::passing_check_rows());
     assert_eq!(app.start_gate(GateKind::Classic), Ok(()));
 }
 

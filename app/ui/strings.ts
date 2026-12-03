@@ -1671,6 +1671,8 @@ export const S = {
       policy_refused: "The engine's safety rules would loosen the sandbox, so Vajra won't apply them. Install the engine again in Setup.",
       settings_link: "Your agent settings file is a link to another file, so Vajra won't write through it. Replace the link with the file itself, then review again.",
       settings_unreadable: "Your agent settings file isn't valid settings Vajra can read. Fix or move it, then review again.",
+      project_hook_settings: "The selected project's agent settings prevent verifying the guard. Fix the project settings and check again in Safety.",
+      managed_hook_policy: "Managed agent policy prevents verifying the guard. Ask your administrator to review the hook policy.",
       settings_conflict: "A sandbox or hooks setting in your agent settings file is in a form Vajra doesn't recognise, so Vajra won't overwrite it. Remove that setting, then review again.",
     } as Record<string, string>,
     manualOther: "This change can't be made here right now. Review again after fixing the settings file.",
