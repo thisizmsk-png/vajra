@@ -445,8 +445,9 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         }
         kept.borrow_mut().agents.extend(retained.agents.iter().cloned());
         kept.borrow_mut().skills.extend(retained.skills.iter().cloned());
-        let saved = place.save_kept(journal, &retained).is_ok() && placed::note_kept(m.data, &journal.staged.0, added, &retained).is_ok();
-        removed && saved
+        let journal_saved = place.save_kept(journal, &retained).is_ok();
+        let record_saved = placed::note_kept(m.data, &journal.staged.0, added, &retained).is_ok();
+        removed && journal_saved && record_saved
     };
     let _lock = match lock(&place) {
         Ok(l) => l,

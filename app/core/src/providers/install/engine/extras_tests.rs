@@ -1051,6 +1051,37 @@ fn rollback_recovery_retries_the_kept_record() {
     assert_eq!(placed_states(&w), [("agent", "arjuna.md".to_string(), "changed")]);
 }
 
+#[test]
+fn rollback_records_kept_placements_even_when_the_journal_rewrite_fails() {
+    let w = World::new("kept-journal-write-failure", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+    let journal = place.swap_in(&staged, &p.found).unwrap();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    let journal = place.save_before(&journal, place::Before { workflows: Default::default(), sig: None, flag: false, added: added.clone() }).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    place.save_placements(&journal, &added).unwrap();
+    std::fs::write(w.skills().join("spec/SKILL.md"), "my edits").unwrap();
+
+    let obstruction = w.data.join(format!("{}.tmp", place::JOURNAL));
+    std::fs::create_dir(&obstruction).unwrap();
+    let failed = w.run(&w.plan());
+    assert_eq!((failed.report.outcome, failed.report.reason), (Outcome::Broken, Some("rollback_failed")));
+    assert_eq!(failed.kept_skills, ["spec"]);
+    assert!(place.journal().unwrap().kept.skills.is_empty());
+    assert!(placed::load(&w.data).skills.contains_key("spec"));
+
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    std::fs::remove_dir(&obstruction).unwrap();
+    assert_eq!(placed_states(&w), [("skill", "spec".into(), "removed")]);
+    let retry = w.plan();
+    assert!(!adds(&retry).1.contains(&"spec".to_string()));
+    assert_eq!(w.run(&retry).report.outcome, Outcome::Installed);
+    assert!(place.journal().is_none());
+    assert!(!w.skills().join("spec").exists());
+}
+
 /// bhishma L8 and L4: a committed install records exactly what it placed (never the user's own entries of the same
 /// names), Setup names an edit, and a deleted skill is not re-offered.
 #[test]
