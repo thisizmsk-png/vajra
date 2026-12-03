@@ -206,6 +206,30 @@ describe("the sandbox sheet", () => {
     expect(ipc.calls.filter((c) => c.cmd === "sandbox_plan").length).toBe(2);
   });
 
+  it("reviews a fresh guard-only plan in place when empty Verify detects a newer save", async () => {
+    const nextHash = "cd".repeat(32);
+    let changed = false;
+    const ipc = fakeIpc({
+      sandbox_plan: () => ({ ...PLAN, plan: { ...PLAN.plan, hash: changed ? nextHash : HASH,
+        changes: changed ? [{ block: "hooks", path: "hooks.PostToolUse", op: "set", after: [] }] : [] } }),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => {
+        changed = true;
+        return { outcome: "broken", reason: "settings_changed", guard_only: true };
+      },
+    });
+    setTransport(ipc.transport);
+    render(<SandboxSheet start verify guardOnly />);
+    fireEvent.click(await screen.findByRole("button", { name: C.verify }));
+    expect(await screen.findByText(C.settingsChanged)).toBeTruthy();
+    expect(screen.queryByText(C.guardAlready)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    expect((await screen.findByLabelText(C.diffLabel)).textContent).toContain("hooks.PostToolUse");
+    expect(screen.getByRole("button", { name: C.apply })).toBeTruthy();
+    expect(ipc.calls.filter((c) => c.cmd === "sandbox_plan").map((c) => c.args?.guardOnly)).toEqual([true, true]);
+    expect(ipc.calls.filter((c) => c.cmd === "sandbox_consent").map((c) => c.args?.hash)).toEqual([HASH]);
+  });
+
   it("asks again when the consent is refused, and offers no Apply while something is live", async () => {
     sheet({ sandbox_plan: PLAN, sandbox_consent: { token: "t".repeat(32) }, sandbox_apply: () => { throw { error: "consent_required", detail: "x" }; } });
     fireEvent.click(screen.getByRole("button", { name: C.review }));

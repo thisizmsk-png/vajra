@@ -95,6 +95,8 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
   const recovered = (s.at === "manual" || s.at === "plan") && s.recovered ? <Recovered r={s.recovered} /> : null;
   if (s.at === "manual") return <>{recovered}<Text variant="body-sm" muted>{C.manual[s.code] ?? C.manualOther}</Text></>;
   const p = s.plan;
+  const settingsChanged = s.at === "done" && s.result.reason === "settings_changed";
+  const reviewChanged = settingsChanged && <Button size="sm" onClick={plan}>{C.review}</Button>;
   if (p.changes.length === 0) {
     // Nothing left to write. After an apply that did not land (`verify`), the rules can be in the file while this
     // session still holds that failure: the same consented apply on the empty plan only re-runs the check, and an
@@ -102,8 +104,10 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
     return (
       <>
         {recovered}
-        <Text variant="body-sm" muted>{guardOnly ? C.guardAlready : C.already}</Text>
-        <SandboxWarnings warnings={p.warnings} />
+        {!settingsChanged && <>
+          <Text variant="body-sm" muted>{guardOnly ? C.guardAlready : C.already}</Text>
+          <SandboxWarnings warnings={p.warnings} />
+        </>}
         {s.at === "plan" && recheckGuard && (
           <Button size="sm" onClick={() => void recheckGuard()}>{S.welcome.retry}</Button>
         )}
@@ -115,6 +119,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
         )}
         {s.at === "applying" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.applying}</Text></p>}
         {s.at === "done" && <Result r={s.result} guardOnly={guardOnly} />}
+        {reviewChanged}
       </>
     );
   }
@@ -173,7 +178,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
       )}
       {s.at === "applying" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.applying}</Text></p>}
       {s.at === "done" && <Result r={s.result} guardOnly={guardOnly} />}
-      {s.at === "done" && s.result.reason === "settings_changed" && <Button size="sm" onClick={plan}>{C.review}</Button>}
+      {reviewChanged}
     </section>
   );
 }

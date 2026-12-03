@@ -1282,6 +1282,10 @@ pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_m
     // L1b: the PASS speaks for the engine files the doctor ran; they must still be the ones the plan was checked
     // against, or the PASS proves nothing about this build's guard.
     let engine_ok = engine_unchanged(home, &prep.engine);
+    if !prep.include_sandbox && !still_our_write(&path, &written, &prep.after) {
+        clear_journal(data);
+        return done("broken", Some("settings_changed"), &saved, Some(d));
+    }
     if d.confirms(&prep.plan.blocks) && engine_ok {
         clear_journal(data);
         return done("applied", None, &saved, Some(d));
@@ -1325,10 +1329,15 @@ pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() ->
         return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("not_ours"), backup: shown, doctor: None });
     };
     let d = verdict(home, doctor, j.guard_only, j.guard_project.as_deref(), project_enables_hooks);
+    let confirmed = d.confirms(&j.blocks) && engine_unchanged(home, &j.engine);
+    if j.guard_only && !still_our_write(&path, &owner, &now) {
+        clear_journal(data);
+        return Some(Applied { guard_only: true, outcome: "rolled_back", reason: Some("settings_changed"), backup: shown, doctor: Some(d) });
+    }
     if d.exit.is_none() {
         return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("doctor_interrupted"), backup: shown, doctor: Some(d) });
     }
-    if d.confirms(&j.blocks) && engine_unchanged(home, &j.engine) {
+    if confirmed {
         clear_journal(data);
         return Some(Applied { guard_only: j.guard_only, outcome: "applied", reason: Some("recovered"), backup: shown, doctor: Some(d) });
     }

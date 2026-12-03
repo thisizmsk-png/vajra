@@ -1205,6 +1205,37 @@ fn a_recovery_whose_file_is_not_provably_ours_is_broken_not_silent() {
 }
 
 #[test]
+fn guard_only_apply_and_recovery_preserve_a_settings_save_during_the_doctor() {
+    for recovering in [false, true] {
+        let h = Home::new();
+        h.write_settings(&json!({"model": "before"}));
+        let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+        let mut changed: Value = serde_json::from_slice(&repair.after).unwrap();
+        changed["hooks"]["PostToolUse"][0]["matcher"] = json!("StaleMatcher");
+        let doctor = || {
+            assert!(h.journal().exists());
+            assert_eq!(std::fs::read(h.settings()).unwrap(), repair.after);
+            h.write_settings(&changed);
+            hooks_only()
+        };
+        let result = if recovering {
+            let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                apply(&h.home(), &h.data(), &repair, 7, &|| panic!("crash after the settings write"));
+            }));
+            assert!(crash.is_err());
+            recover(&h.home(), &h.data(), &doctor).unwrap()
+        } else {
+            apply(&h.home(), &h.data(), &repair, 7, &doctor)
+        };
+        let expected = if recovering { "rolled_back" } else { "broken" };
+        assert_eq!((result.outcome, result.reason, result.guard_only), (expected, Some("settings_changed"), true));
+        assert!(result.backup.is_some());
+        assert_eq!(h.read_settings(), changed);
+        assert!(!h.journal().exists());
+    }
+}
+
+#[test]
 fn broken_crash_recovery_retains_guard_only_scope() {
     let h = Home::new();
     let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
