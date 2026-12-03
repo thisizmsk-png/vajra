@@ -240,6 +240,18 @@ fn a_stale_vajra_hook_is_replaced_and_a_users_hook_in_the_same_group_is_kept() {
 }
 
 #[test]
+fn a_guard_only_verification_confirms_hooks_with_the_sandbox_off() {
+    let h = Home::new();
+    let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    // Another writer applied the hook repair before verification.
+    h.write_settings(&serde_json::from_slice(&repair.after).unwrap());
+    let Offer::Plan(verify) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("verify plan") };
+    assert!(verify.plan.changes.is_empty());
+    assert_eq!(apply(&h.home(), &h.data(), &verify, 2, &hooks_only).outcome, "applied");
+    assert_eq!(apply(&h.home(), &h.data(), &verify, 3, &sandbox_only).outcome, "not_active");
+}
+
+#[test]
 fn once_applied_there_is_nothing_left_to_change_in_either_block() {
     let h = Home::new();
     h.write_settings(&json!({"model": "a", "hooks": {"PreToolUse": [{"hooks": [{"command": "mine"}]}]}}));
@@ -847,6 +859,57 @@ fn the_owners_weakening_settings_are_named_on_the_plan() {
     assert!(h.prepared().plan.warnings.is_empty());
 }
 
+/// bhishma-335 N6: local binding, extra write paths and a proxy of the owner's are named too. The policy sets none of
+/// them, so whatever is there is the owner's and is kept.
+#[test]
+fn local_binding_extra_write_paths_and_an_own_proxy_are_named() {
+    let h = Home::new();
+    h.write_settings(&json!({"sandbox": {"filesystem": {"allowWrite": ["~/scratch"]}, "network": {"allowLocalBinding": true, "httpProxyPort": 8080, "socksProxyPort": 1080}}}));
+    let p = h.prepared();
+    let named: Vec<_> = p.plan.warnings.iter().map(|w| (w.code, w.path.as_str())).collect();
+    for want in [
+        ("weakens", "sandbox.network.allowLocalBinding"),
+        ("weakens", "sandbox.filesystem.allowWrite"),
+        ("own_proxy", "sandbox.network.httpProxyPort"),
+        ("own_proxy", "sandbox.network.socksProxyPort"),
+    ] {
+        assert!(named.contains(&want), "{want:?} in {named:?}");
+    }
+    let after: Value = serde_json::from_slice(&p.after).unwrap();
+    assert_eq!((after["sandbox"]["filesystem"]["allowWrite"].clone(), after["sandbox"]["network"]["httpProxyPort"].clone()), (json!(["~/scratch"]), json!(8080)), "kept");
+    // Off or empty is not named.
+    h.write_settings(&json!({"sandbox": {"filesystem": {"allowWrite": []}, "network": {"allowLocalBinding": false}}}));
+    assert!(h.prepared().plan.warnings.is_empty());
+}
+
+/// bhishma-335 N3: a kept wrapper of the owner's that runs a Vajra hook script is named on the plan, with its event
+/// and command, so the duplicate can be removed. The exact registered entry is Vajra's own and is not named.
+#[test]
+fn a_kept_hook_that_also_runs_a_vajra_hook_is_named() {
+    let h = Home::new();
+    let wrapper = "my-timer bash \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\" --log";
+    h.write_settings(&json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": wrapper}]}], "Stop": [{"hooks": [{"type": "command", "command": "my-notify.sh"}]}]}}));
+    let p = h.prepared();
+    let notes: Vec<_> = p.plan.warnings.iter().filter(|w| w.code == "hook_runs_vajra").map(|w| (w.path.as_str(), w.value.clone())).collect();
+    assert_eq!(notes, vec![("hooks.PreToolUse", json!(wrapper))], "only the wrapper; Vajra's own entries and other hooks are not named");
+}
+
+#[test]
+fn a_passing_custom_reference_does_not_reorder_matching_hooks() {
+    let h = Home::new();
+    let mut settings: Value = serde_json::from_slice(&h.prepared().after).unwrap();
+    let command = "echo \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\"";
+    settings["hooks"]["PreToolUse"].as_array_mut().unwrap().insert(
+        0,
+        json!({"matcher": "*", "hooks": [{"type": "command", "command": command, "onFailure": "block"}]}),
+    );
+    h.write_settings(&settings);
+    let p = h.prepared();
+    assert!(p.plan.changes.is_empty(), "{:?}", p.plan.changes);
+    assert_eq!(serde_json::from_slice::<Value>(&p.after).unwrap(), settings);
+    assert!(p.plan.warnings.iter().any(|w| w.code == "hook_runs_vajra" && w.value == json!(command)));
+}
+
 /// bhishma-327 L2: only the exact registered entry is Vajra's. A user's wrapper that names the engine's hook path is
 /// theirs and is kept; a re-run still replaces a stale exact entry.
 #[test]
@@ -858,7 +921,10 @@ fn a_users_wrapper_naming_the_hook_path_is_kept() {
     let p = h.prepared();
     assert!(p.plan.changes.iter().all(|c| c.op != "remove"), "{:?}", p.plan.changes);
     let after: Value = serde_json::from_slice(&p.after).unwrap();
-    assert_eq!(after["hooks"]["PreToolUse"][0]["hooks"][0], wrapper);
+    let pre = after["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(pre[0]["hooks"][0]["onFailure"], "block");
+    assert_eq!(pre.last().unwrap()["hooks"][0], wrapper);
+    assert!(p.plan.changes.iter().any(|c| c.path == "hooks.PreToolUse" && c.op == "prepend"));
     assert_eq!(after["hooks"]["Stop"][0]["hooks"][0], logger);
     assert!(is_vajra_command("bash \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\""));
     for c in ["bash \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\" x", "x bash \"$HOME/.claude/skills/vajra/hooks/a.sh\"", "bash \"$HOME/.claude/skills/vajra/hooks/../a.sh\"", "bash \"$HOME/.claude/skills/vajra/hooks/.sh\""] {
@@ -1010,4 +1076,18 @@ fn a_recovery_whose_file_is_not_provably_ours_is_broken_not_silent() {
     assert!(r.backup.is_some(), "the backup is named for a manual restore");
     assert_eq!(std::fs::read(h.settings()).unwrap(), after);
     assert!(!h.journal().exists());
+}
+
+#[test]
+fn managed_customization_locks_only_the_named_surfaces() {
+    use serde_json::json;
+    let key = "strictPluginOnlyCustomization";
+    for value in [json!(true), json!(["mcp", "hooks"])] {
+        assert!(managed_value_restricts_guard(key, &value), "{value}");
+    }
+    for value in [json!(false), json!([]), json!(["mcp"])] {
+        assert!(!managed_value_restricts_guard(key, &value), "{value}");
+    }
+    assert!(!managed_value_restricts_guard("disableAllHooks", &json!(false)));
+    assert!(managed_value_restricts_guard("disableAllHooks", &json!(true)));
 }

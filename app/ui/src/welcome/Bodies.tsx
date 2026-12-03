@@ -7,8 +7,8 @@ import { Button, Input, Text } from "../../components/ui/base";
 import { S } from "../../strings";
 import { api } from "../ipc";
 import { OneClick, Steps } from "../screens/settings/SetupPanel";
-import { Recovered, SandboxSheet } from "../screens/settings/SandboxSheet";
-import type { SandboxResult } from "../sandboxContract";
+import { Recovered, SandboxSheet, SandboxWarnings } from "../screens/settings/SandboxSheet";
+import type { SandboxResult, SandboxWarning } from "../sandboxContract";
 import { Problem } from "../screens/states";
 import { openSignIn } from "../terminal/TerminalDock";
 import type { EngineRow } from "../setupContract";
@@ -224,29 +224,40 @@ export function EngineBody({ engine, reload, why = C.engine.why, label }: { engi
 
 /* ---- 4. Safety ------------------------------------------------------------------------------------------------------ */
 
-/** `guardOff`: the sandbox is on and the Start checks say Vajra's own guard is not registered. `line` is the Terminal
- *  way to turn it on, the only way there is today, kept under Details. */
-export function SafetyBody({ sandbox, guardOff, line, recovered, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; guardOff: boolean; line: string; recovered: SandboxResult | null; last?: SandboxResult | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult) => void }) {
-  // After an apply the sheet stays, so what the check said (and the restart note) is still readable once the step reads On.
+/** `guardOff`: Setup's checks say Vajra's own guard needs repair, whatever the sandbox says.
+ *  The sandbox itself is advisory (owner, 2 Dec): off reads
+ *  as a recommendation with the honest proof wording, never as a blocker. */
+export function SafetyBody({ sandbox, warnings = [], guardOff, recovered, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; warnings?: SandboxWarning[]; guardOff: boolean; recovered: SandboxResult | null; last?: { guardOnly: boolean } | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult, guardOnly: boolean) => void }) {
+  // After an apply the sheet stays, so what the check said (and the restart note) is still readable once the step reads
+  // On. An applied change folds itself under "What changed" (G1, vajra-87), so it no longer reads like one to approve.
   const [applied, setApplied] = useState(false);
+  const [appliedGuardOnly, setAppliedGuardOnly] = useState(false);
+  const guardOnly = guardOff || (last?.guardOnly ?? appliedGuardOnly);
   if (sandbox === "loading" && !applied) return <Text variant="body-sm" muted>{C.checking}</Text>;
+  const on = sandbox === "on" && !guardOff;
   // A retained apply that did not land keeps the sheet, even after a remount, so its check can be run again (codex-335).
-  if (sandbox === "on" && !guardOff && !applied && !last && (!recovered || recovered.outcome === "applied")) {
+  if (on && !applied && !last && (!recovered || recovered.outcome === "applied")) {
     return (
       <>
         <Text variant="body-sm" muted>{C.safety.onWhy}</Text>
+        <SandboxWarnings warnings={warnings} />
         {recovered && <Recovered r={recovered} />}
       </>
     );
   }
+  const why = guardOff ? (sandbox === "on" ? C.safety.guardWhy : C.safety.guardOffWhy)
+    : sandbox === "on" ? C.safety.onWhy : sandbox === "weakened" ? C.safety.weakenedWhy
+    : sandbox === "off" ? C.safety.offWhy : C.safety.why;
   // The sheet reads the exact change at once (reading changes nothing) and shows it with its Apply button.
   return (
     <>
       {/* The sentence first here: the change under it is long, and its Apply button sits at its end. */}
-      <Text variant="body-sm">{guardOff ? C.safety.guardWhy : sandbox === "on" ? C.safety.onWhy : sandbox === "weakened" ? C.safety.weakenedWhy : C.safety.why}</Text>
+      <Text variant="body-sm">{why}</Text>
       {recovered && <Recovered r={recovered} />}
-      {guardOff && line && <Details label={C.safety.guardDetails}><pre className="v-wel__code" tabIndex={0} aria-label={C.engine.lines}>{line}</pre></Details>}
-      {sandbox !== "needsEngine" && <SandboxSheet start reload={reload} autoFocus verify={last !== null} done={(r) => { setApplied(true); onApplied?.(r); }} />}
+      {sandbox !== "needsEngine" && <SandboxSheet key={String(guardOnly)} start reload={reload} autoFocus guardOnly={guardOnly} verify={!guardOff && last !== null} done={(r) => { setApplied(true); setAppliedGuardOnly(guardOnly); onApplied?.(r, guardOnly); }} />}
+      {!last && appliedGuardOnly && !guardOff && sandbox === "off" && (
+        <Button size="sm" onClick={() => setAppliedGuardOnly(false)}>{S.sandbox.review}</Button>
+      )}
     </>
   );
 }

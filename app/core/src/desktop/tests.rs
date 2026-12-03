@@ -6669,6 +6669,23 @@ fn start_run_reads_the_real_start_checks() {
     assert!(lock(&app.runs).is_empty());
 }
 
+#[test]
+fn setup_requires_effective_hooks_without_changing_the_classic_launch_gate() {
+    let t = Tmp::new();
+    let app = t.app();
+    let target = t.0.join("linked-settings.json");
+    fs::write(&target, r#"{"disableAllHooks":true}"#).unwrap();
+    std::os::unix::fs::symlink(&target, t.home().join(".claude/settings.json")).unwrap();
+
+    let setup = app.setup_preflight().unwrap();
+    let hooks = setup["rows"].as_array().unwrap().iter().find(|row| row["name"] == "hooks registered").unwrap();
+    assert_eq!(hooks["ok"], false, "{setup}");
+    assert!(hooks["detail"].as_str().unwrap().contains("disabled all hooks"), "{setup}");
+    assert_eq!(setup["start_enabled"], false, "{setup}");
+    assert_eq!(app.preflight().unwrap()["start_enabled"], true);
+    assert_eq!(app.start_gate(GateKind::Classic), Ok(()));
+}
+
 /// #337 review and bhishma L1/L2: the seated launch path checks, under its lock, only the rows its seats' harnesses use.
 /// A Codex-only run starts past failing classic rows, is refused on git, and a Claude Code seat brings the claude row in.
 #[test]

@@ -24,6 +24,7 @@ export interface Facts {
   repos: Repos;
   /** The Start checks; null until they answer, and when they cannot be read. */
   pre: Preflight | null;
+  preFailed: boolean;
   /** The agent CLIs and the engine row; null until it answers. `setupError` says why it could not be read. */
   setup: SetupList | null;
   setupError: string;
@@ -34,12 +35,12 @@ export interface Facts {
   /** The first plan can finish a crashed apply; retain that outcome until a successful apply supersedes it. */
   sandboxRecovered: SandboxResult | null;
   /** The last apply from this app, kept while it was not applied (L9): a later plan alone can read On after it. */
-  sandboxLastApply: SandboxResult | null;
+  sandboxLastApply: { result: SandboxResult; guardOnly: boolean } | null;
   /** True once every read has answered (or failed) at least once. */
   settled: boolean;
 }
 
-const EMPTY: Facts = { repos: { at: "loading" }, pre: null, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, sandboxRecovered: null, sandboxLastApply: null, settled: false };
+const EMPTY: Facts = { repos: { at: "loading" }, pre: null, preFailed: false, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, sandboxRecovered: null, sandboxLastApply: null, settled: false };
 let facts: Facts = EMPTY;
 let asked = false;
 let scanned = false;
@@ -55,6 +56,7 @@ onTransportReset(() => { epoch += 1; facts = EMPTY; asked = false; scanned = fal
 export function refreshFacts(): Promise<void> {
   if (flight) return flight;
   asked = true;
+  if (facts.preFailed) set({ preFailed: false });
   const at = epoch;
   const live = () => at === epoch;
   // The setup list goes first: asking for it makes the core resolve the user's PATH again, which the checks then read.
@@ -64,7 +66,7 @@ export function refreshFacts(): Promise<void> {
     set(r.ok ? { setup: r.value, setupError: "" } : { setup: null, setupError: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable });
   }, (e) => { if (live()) set({ setup: null, setupError: problemDetail(e) }); })
     .then(() => Promise.all([
-      api.preflight().then((p) => { if (live()) set({ pre: p }); }, () => { if (live()) set({ pre: null }); }),
+      api.preflight("setup").then((p) => { if (live()) set({ pre: p, preFailed: false }); }, () => { if (live()) set({ pre: null, preFailed: true }); }),
       api.providerList().then((v) => {
         if (!live()) return;
         const r = parseProviderList(JSON.stringify(v ?? null));
@@ -94,9 +96,9 @@ export function scanRepos(again = false) {
   );
 }
 
-export function noteSandboxApply(result: SandboxResult) {
+export function noteSandboxApply(result: SandboxResult, guardOnly: boolean) {
   if (result.outcome === "applied") set({ sandboxRecovered: null, sandboxLastApply: null });
-  else set({ sandboxLastApply: result });
+  else set({ sandboxLastApply: { result, guardOnly } });
 }
 
 const subscribe = (fn: () => void) => { subs.add(fn); return () => void subs.delete(fn); };

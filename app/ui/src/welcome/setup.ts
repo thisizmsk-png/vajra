@@ -2,7 +2,7 @@
 // chat's setup line and the Start screen, so they can never disagree about what is left. Pure and small: the shell
 // imports it without loading the setup view.
 import type { Preflight } from "../ipc";
-import type { SandboxAnswer } from "../sandboxContract";
+import { isHookNote } from "../sandboxContract";
 import type { EngineRow } from "../setupContract";
 import { S } from "../../strings";
 import type { Facts } from "./facts";
@@ -31,38 +31,45 @@ export const engineOf = (f: Facts): Read<EngineRow> => (f.setupError ? "failed" 
 
 /** On when the sandbox's plan has nothing left to change; a plan that cannot be made for want of the engine waits for it. */
 export function sandboxOf(f: Facts): Read<Sandbox> {
-  const a: SandboxAnswer | null = f.sandbox;
+  const a = f.sandbox;
   if (!a) return f.settled ? "unknown" : "loading";
   if (a.kind === "manual") return a.code === "engine_missing" ? "needsEngine" : "off";
   if (a.plan.changes.length > 0) return "off";
-  return a.plan.warnings.length > 0 ? "weakened" : "on";
+  return a.plan.warnings.some((w) => !isHookNote(w)) ? "weakened" : "on";
 }
 
 /** The Start checks the five steps already cover: each of these is some step's business, never a second message. */
 const COVERED = new Set(["claude", "vajra doctor", "hooks registered", "sandbox", "git", "python3", "workflow"]);
 
 export type Setup = Model & {
-  /** The sandbox is on and Vajra's own guard is not registered: the safety step says so and stays the blocker. */
+  /** Setup requires Vajra's guard even when the sandbox is off. */
   guardOff: boolean;
   /** Failing Start checks that are no step's business (a refused projects folder, a missing tool). */
   other: Preflight["rows"];
 };
 
 export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
-  const last = f.sandboxLastApply?.outcome;
+  const last = f.sandboxLastApply?.result.outcome;
   const m0 = derive({ picked, notGit, tools: toolsOf(f.pre), agents: agentsOf(f), engine: engineOf(f), sandbox: sandboxOf(f), recovered: f.sandboxRecovered?.outcome, lastApply: last && last !== "applied" ? last : null });
-  // L9: the safety step reads On from the plan, so the doctor's sandbox row is required too: a clear "off" from it
-  // (checked, not just unread) overrides the plan. That row is the safety step's business, never a second message.
-  const sbxRow = f.pre?.rows.find((r) => r.name === "sandbox");
-  const m = m0.steps.safety.ready && sbxRow && !sbxRow.ok && sbxRow.checked !== false ? reStep(m0, { ...m0.steps.safety, kind: "warn", word: S.welcome.word.warn, summary: S.welcome.safety.doctorOff, ready: false }) : m0;
-  // Only a clear "not registered" counts; a check that was not made never does.
-  const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
-  const guardOff = m.steps.engine.ready && m.steps.safety.ready && !!hooks && !hooks.ok && hooks.checked !== false;
-  const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory && !COVERED.has(r.name));
-  if (!guardOff) return { ...m, guardOff, other };
   const C = S.welcome;
-  const steps = { ...m.steps, safety: { ...m.steps.safety, kind: "warn" as const, word: C.word.warn, summary: C.safety.guardSummary, ready: false } };
-  return { steps, first: STEPS.find((s) => !steps[s].ready) ?? null, ready: STEPS.filter((s) => steps[s].ready).length, loading: m.loading, guardOff, other };
+  // L9: the safety step reads On from the plan, so a clear "off" from the doctor's sandbox row (checked, not just
+  // unread) overrides it. M1 (owner, 2 Dec): the sandbox is advisory, so that is a warning that never holds setup back.
+  // That row is the safety step's business, never a second message.
+  const sbxRow = f.pre?.rows.find((r) => r.name === "sandbox");
+  const m = m0.steps.safety.kind === "pass" && sbxRow && !sbxRow.ok && sbxRow.checked !== false ? reStep(m0, { ...m0.steps.safety, kind: "warn", word: C.safety.offWord, summary: C.safety.doctorOff, ready: true }) : m0;
+  // The guard is required. The plan can detect a hook repair even when the doctor sees registered commands.
+  const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
+  const hookRepair = f.sandbox?.kind === "plan" && f.sandbox.plan.blocks.includes("hooks");
+  const guardOff = m.steps.engine.ready && (hookRepair || (!!hooks && !hooks.ok && hooks.checked !== false));
+  const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory &&
+    (!COVERED.has(r.name) || (r.name === "vajra doctor" && m.steps.engine.ready && r.checked !== false)));
+  if (m.steps.engine.ready && m.steps.safety.ready && (!hooks || hooks.checked === false) && !guardOff) {
+    const summary = f.pre || f.preFailed ? C.unread : C.checking;
+    return { ...reStep(m, { ...m.steps.safety, kind: "todo", word: C.word.todo, summary, ready: false }), guardOff, other };
+  }
+  if (!guardOff || !m.steps.safety.ready) return { ...m, guardOff, other };
+  const summary = m.steps.safety.kind === "pass" ? C.safety.guardSummary : C.safety.guardOffSummary;
+  return { ...reStep(m, { ...m.steps.safety, kind: "warn", word: C.word.warn, summary, ready: false }), guardOff, other };
 }
 
 /** The model with its safety step replaced, its blocker and count worked out again. */

@@ -720,6 +720,27 @@ impl App {
         Ok(out)
     }
 
+    /// Setup also checks the effective user settings. Classic launch and Home keep their existing preflight.
+    pub fn setup_preflight(&self) -> Res {
+        use crate::providers::install::sandbox;
+        let mut report = self.preflight()?;
+        let Some(row) = report["rows"].as_array_mut().and_then(|rows| rows.iter_mut().find(|row| row["name"] == "hooks registered" && row["ok"] == true)) else {
+            return Ok(report);
+        };
+        let settings = || match sandbox::effective_hooks(&self.home) {
+            Ok(hooks) if hooks.disabled() => Err("Claude Code has disabled all hooks, including Vajra's guard.".to_string()),
+            Ok(hooks) if hooks.worker_guard_matches() => Ok(()),
+            Ok(_) => Err("The worker guard's PreToolUse matcher no longer matches Vajra's policy.".to_string()),
+            Err(()) => Err("Could not read the Claude Code settings to verify that Vajra's hooks are enabled.".to_string()),
+        };
+        if let Err(detail) = sandbox::check_managed_worker_guard(&self.home).and_then(|()| settings()) {
+            row["ok"] = json!(false);
+            row["detail"] = json!(detail);
+            report["start_enabled"] = json!(false);
+        }
+        Ok(report)
+    }
+
     /// The worker runtime (6d dispatches through it), built the first time it is asked for. Refused while agents are off.
     pub fn worker_runtime(&self, cfg: impl FnOnce() -> workers::Config) -> Result<&workers::WorkerRuntime, Value> {
         let runs = self.runs.clone();

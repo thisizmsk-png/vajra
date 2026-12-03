@@ -275,6 +275,9 @@ export function Inbox() {
       {plan && plan.commands.length > 0
         ? <><p>{S.inbox.approveRuns}</p><ul className="v-ibx__cmds" aria-label={S.inbox.commands}>{plan.commands.map((c) => <li key={c}><code>{c}</code></li>)}</ul></>
         : <p>{S.inbox.approveNoCommands}</p>}
+      {/* bhishma-331 L3: the rollback and health checks are in the hash, so the confirm shows them too, not only the card. */}
+      {plan && plan.rollback.length > 0 && <><p>{S.inbox.approveRollback}</p><ul className="v-ibx__cmds" aria-label={S.inbox.rollback}>{plan.rollback.map((c) => <li key={c}><code>{c}</code></li>)}</ul></>}
+      {plan && plan.health_checks.length > 0 && <><p>{S.inbox.approveHealth}</p><ul className="v-ibx__cmds" aria-label={S.inbox.healthChecks}>{plan.health_checks.map((c) => <li key={c}><code>{c}</code></li>)}</ul></>}
       <p className="v-ibx__warn">{S.inbox.approveStillAsks}</p>
       {confirming?.plan_sha256 && <p>{S.inbox.planHash}: <code className="v-ibx__hash">{confirming.plan_sha256}</code></p>}
     </AlertDialog>

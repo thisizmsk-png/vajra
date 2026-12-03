@@ -476,6 +476,9 @@ describe("P-14: Approve asks first, and Reject opens its reason only when presse
     fireEvent.click(within(c).getByRole("button", { name: S.inbox.approve }));
     const d = screen.getByRole("alertdialog");
     expect(within(d).getByRole("list", { name: S.inbox.commands }).textContent).toContain("make deploy");
+    // bhishma-331 L3: everything the hash covers that runs is in the confirm, not only on the card.
+    expect(within(d).getByRole("list", { name: S.inbox.rollback }).textContent).toContain("make rollback");
+    expect(within(d).getByRole("list", { name: S.inbox.healthChecks }).textContent).toContain("curl /health");
     expect(within(d).getByText(S.inbox.approveStillAsks)).toBeTruthy();
     expect(within(d).getByText(SHA)).toBeTruthy();
     expect(n("act_approve_plan")).toBe(0);

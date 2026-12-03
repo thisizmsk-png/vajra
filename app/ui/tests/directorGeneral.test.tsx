@@ -553,6 +553,8 @@ describe("run proposals (D4: only a human starts a run)", () => {
     const { f } = mount({ start_proposal: { action_id: "a9", state: "started", run: {} } }, cur({ proposals: [proposal()] }));
     await screen.findByRole("log", { name: S.dg.transcript });
     expect(within(card()).getByText("Add per-key rate limits to the public API")).toBeTruthy();
+    // bhishma-332 L2: the title is named as the Director-General's own wording, in the heading's name too.
+    expect(within(card()).getByRole("heading", { name: `${S.dg.draftTitle}Start a run?` })).toBeTruthy();
     expect(within(card()).getByText("main")).toBeTruthy();
     expect(within(card()).getByText("2")).toBeTruthy();
     fireEvent.click(within(card()).getByRole("button", { name: S.dg.start }));
@@ -720,7 +722,7 @@ describe("a run drafted by the Director-General", () => {
     const card = await screen.findByRole("article", { name: S.dg.proposal });
     // The three-word ask the person typed is in the transcript; the card carries the drafted run.
     expect(screen.getByText("dark mode")).toBeTruthy();
-    expect(within(card).getByRole("heading", { name: "Add a dark mode" })).toBeTruthy();
+    expect(within(card).getByRole("heading", { name: `${S.dg.draftTitle}Add a dark mode` })).toBeTruthy();
     const ask = card.querySelector(".v-prop__ask")!;
     expect(ask.textContent).toBe(drafted);
     expect(ask.textContent).toMatch(/Plan:[\s\S]*Acceptance criteria:/);

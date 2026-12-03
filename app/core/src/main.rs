@@ -342,8 +342,8 @@ fn project_migration_confirm(app: State<'_, App>, roots: Vec<String>) -> Res {
 }
 
 #[tauri::command(async)]
-fn preflight(app: State<'_, App>) -> Res {
-    app.preflight()
+fn preflight(app: State<'_, App>, mode: Option<String>) -> Res {
+    if mode.as_deref() == Some("setup") { app.setup_preflight() } else { app.preflight() }
 }
 
 /// A verify blocks on a subprocess and on the four verify slots, and the History screen asks for every campaign at
@@ -606,8 +606,8 @@ fn setup_run(app: State<'_, App>, id: String, token: String) -> Res {
 /// AC-3.4.10: the exact change that turns on Claude Code's OS sandbox with the engine's policy, as a list of changes.
 /// Read only. Main window only: the app manifest guards it and only the main window's capability allows it.
 #[tauri::command(async)]
-fn sandbox_plan(app: State<'_, App>) -> Res {
-    app.sandbox_plan()
+fn sandbox_plan(app: State<'_, App>, guard_only: Option<bool>) -> Res {
+    if guard_only == Some(true) { app.sandbox_plan_mode(false) } else { app.sandbox_plan() }
 }
 
 /// The user's Apply click on the sandbox plan whose hash is `hash`: a single-use consent token. Main window only.
@@ -618,8 +618,8 @@ fn sandbox_consent(app: State<'_, App>, hash: String) -> Res {
 
 /// Apply the consented sandbox change: backup, atomic merge, doctor, rollback on failure. Main window only.
 #[tauri::command(async)]
-fn sandbox_apply(app: State<'_, App>, token: String) -> Res {
-    app.sandbox_apply(&token)
+fn sandbox_apply(app: State<'_, App>, token: String, guard_only: Option<bool>) -> Res {
+    if guard_only == Some(true) { app.sandbox_apply_mode(&token, false) } else { app.sandbox_apply(&token) }
 }
 
 /// A CLI's own sign-in in a user terminal tab. The UI names a catalog harness id, never a program; the core builds the

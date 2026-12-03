@@ -99,8 +99,10 @@ pub struct Change {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Warning {
     pub path: String,
-    /// `sockets_all_open` (every Unix socket is reachable from a sandboxed command) or `socket_app_open` (an entry
-    /// reaches this app's data folder, where its control socket is).
+    /// `sockets_all_open` (every Unix socket is reachable from a sandboxed command), `socket_app_open` (an entry
+    /// reaches this app's data folder, where its control socket is), `weakens` (a key of the owner's that loosens the
+    /// sandbox), `own_proxy` (the owner's proxy decides egress, not the domain list) or `hook_runs_vajra` (a kept hook
+    /// that also runs a Vajra hook script; a note, not a weakening).
     pub code: &'static str,
     pub value: Value,
 }
@@ -123,6 +125,7 @@ pub struct Plan {
 /// A plan and the bytes it was made from and would write.
 pub struct Prepared {
     pub plan: Plan,
+    include_sandbox: bool,
     pub before: Option<Vec<u8>>,
     pub after: Vec<u8>,
     /// Every engine file the plan was checked against (relative to HOME) with its sha256: the doctor's PASS counts only
@@ -333,6 +336,12 @@ fn vajra_pairs(groups: &[Value]) -> Vec<(Value, Value)> {
     out
 }
 
+fn first_guard_reference_needs_reordering(groups: &[Value]) -> bool {
+    groups.iter().flat_map(|group| group.get("hooks").and_then(Value::as_array).into_iter().flatten())
+        .find(|handler| handler.get("command").and_then(Value::as_str).is_some_and(|command| command.contains(MARK)))
+        .is_some_and(|handler| handler.get("onFailure").and_then(Value::as_str) != Some("block"))
+}
+
 /// Take every Vajra hook out of one event's groups, recording each, and drop a group only when that left it empty.
 fn strip(groups: &mut Vec<Value>, path: &str, changes: &mut Vec<Change>) {
     let mut emptied = vec![false; groups.len()];
@@ -394,13 +403,21 @@ pub fn merge_hooks(cur: &mut Map<String, Value>, want: &Map<String, Value>, chan
                 hooks.insert(ev.clone(), groups.clone());
             }
             Some(Value::Array(have)) => {
-                if vajra_pairs(have) == vajra_pairs(wanted) {
+                let pre_tool_use = ev == "PreToolUse";
+                if vajra_pairs(have) == vajra_pairs(wanted) && !(pre_tool_use && first_guard_reference_needs_reordering(have)) {
                     continue;
                 }
                 strip(have, &path, changes);
-                for g in wanted {
-                    changes.push(Change { block: HOOKS_BLOCK, path: path.clone(), op: "append", before: None, after: g.clone() });
-                    have.push(g.clone());
+                // The installed doctor inspects the first PreToolUse command that mentions Vajra's hook path.
+                // Put the repaired guard first while preserving every custom group's contents and relative order.
+                if pre_tool_use && first_guard_reference_needs_reordering(have) {
+                    changes.push(Change { block: HOOKS_BLOCK, path, op: "prepend", before: None, after: groups.clone() });
+                    have.splice(0..0, wanted.iter().cloned());
+                } else {
+                    for g in wanted {
+                        changes.push(Change { block: HOOKS_BLOCK, path: path.clone(), op: "append", before: None, after: g.clone() });
+                        have.push(g.clone());
+                    }
                 }
             }
             Some(_) => return Err("settings_conflict"),
@@ -444,19 +461,43 @@ pub fn weakening(settings: &Map<String, Value>) -> Vec<Warning> {
         Value::Bool(false) | Value::Null => false,
         _ => true,
     };
-    for (p, path) in [
-        ("/excludedCommands", "sandbox.excludedCommands"),
-        ("/ignoreViolations", "sandbox.ignoreViolations"),
-        ("/enableWeakerNestedSandbox", "sandbox.enableWeakerNestedSandbox"),
-        ("/network/allowUnixSockets", "sandbox.network.allowUnixSockets"),
+    // bhishma-335 N6: the policy sets no `allowLocalBinding`, no `allowWrite` and no proxy, so any of these is the owner's.
+    // A proxy of their own decides which sites a sandboxed command reaches, in place of the domain list: named as such.
+    for (p, path, code) in [
+        ("/excludedCommands", "sandbox.excludedCommands", "weakens"),
+        ("/ignoreViolations", "sandbox.ignoreViolations", "weakens"),
+        ("/enableWeakerNestedSandbox", "sandbox.enableWeakerNestedSandbox", "weakens"),
+        ("/network/allowUnixSockets", "sandbox.network.allowUnixSockets", "weakens"),
+        ("/network/allowLocalBinding", "sandbox.network.allowLocalBinding", "weakens"),
+        ("/filesystem/allowWrite", "sandbox.filesystem.allowWrite", "weakens"),
+        ("/network/httpProxyPort", "sandbox.network.httpProxyPort", "own_proxy"),
+        ("/network/socksProxyPort", "sandbox.network.socksProxyPort", "own_proxy"),
     ] {
         if let Some(v) = sb.pointer(p).filter(|v| set(v)) {
-            out.push(Warning { path: path.into(), code: "weakens", value: v.clone() });
+            out.push(Warning { path: path.into(), code, value: v.clone() });
         }
     }
     if let Some(Value::Array(d)) = sb.pointer("/network/allowedDomains") {
         for x in d.iter().filter(|x| x.as_str().is_none_or(|s| s.is_empty() || s.contains('*'))) {
             out.push(Warning { path: "sandbox.network.allowedDomains".into(), code: "weakens", value: x.clone() });
+        }
+    }
+    out
+}
+
+/// bhishma-335 N3: a hook of the owner's that the merge keeps (it is not the exact registered form, `is_vajra_command`)
+/// whose command mentions a Vajra hook script. The reference can also be diagnostic text, so report the command without
+/// claiming it runs the script. Keep the existing warning code for the UI contract.
+/// A note, not a weakening: it never makes the sandbox read Weakened.
+pub fn kept_vajra_wrappers(settings: &Map<String, Value>) -> Vec<Warning> {
+    let Some(Value::Object(hooks)) = settings.get(HOOKS_BLOCK) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (ev, groups) in hooks {
+        let handlers = groups.as_array().into_iter().flatten().flat_map(|g| g.get("hooks").and_then(Value::as_array).into_iter().flatten());
+        for c in handlers.filter_map(|h| h.get("command").and_then(Value::as_str)) {
+            if !is_vajra_command(c) && hook_script(c).is_some() {
+                out.push(Warning { path: format!("hooks.{ev}"), code: "hook_runs_vajra", value: Value::String(c.to_string()) });
+            }
         }
     }
     out
@@ -468,9 +509,17 @@ fn sha(b: &[u8]) -> String {
 
 /// Plan the change. Read-only.
 pub fn plan(home: &Path, data: &Path, pin: &Pinned) -> Offer {
-    let (policy, hooks) = match (policy(home, pin), hooks(home, pin)) {
-        (Ok(p), Ok(h)) => (p, h),
-        (Err(c), _) | (_, Err(c)) => return Offer::Manual(c),
+    plan_with_sandbox(home, data, pin, true)
+}
+
+pub(crate) fn plan_with_sandbox(home: &Path, data: &Path, pin: &Pinned, include_sandbox: bool) -> Offer {
+    let policy = match include_sandbox.then(|| policy(home, pin)).transpose() {
+        Ok(policy) => policy,
+        Err(code) => return Offer::Manual(code),
+    };
+    let hooks = match hooks(home, pin) {
+        Ok(hooks) => hooks,
+        Err(code) => return Offer::Manual(code),
     };
     let (before, mut map) = match current(home) {
         Ok(Some((b, m))) => (Some(b), m),
@@ -478,7 +527,12 @@ pub fn plan(home: &Path, data: &Path, pin: &Pinned) -> Offer {
         Err(c) => return Offer::Manual(c),
     };
     let mut changes = Vec::new();
-    if let Err(c) = merge(&mut map, &policy, "", &mut changes).and_then(|()| merge_hooks(&mut map, &hooks, &mut changes)) {
+    if let Some(policy) = policy
+        && let Err(code) = merge(&mut map, &policy, "", &mut changes)
+    {
+        return Offer::Manual(code);
+    }
+    if let Err(c) = merge_hooks(&mut map, &hooks, &mut changes) {
         return Offer::Manual(c);
     }
     let blocks = [SANDBOX, HOOKS_BLOCK].into_iter().filter(|b| changes.iter().any(|c| c.block == *b)).collect();
@@ -486,18 +540,20 @@ pub fn plan(home: &Path, data: &Path, pin: &Pinned) -> Offer {
     // An entry over the app's data folder is named once, as the socket warning.
     let socket_named = warnings.iter().any(|s| s.path == "sandbox.network.allowUnixSockets");
     warnings.extend(weakening(&map).into_iter().filter(|w| !(socket_named && w.path == "sandbox.network.allowUnixSockets")));
+    warnings.extend(kept_vajra_wrappers(&map));
     let mut after = serde_json::to_vec_pretty(&Value::Object(map)).unwrap_or_default();
     after.push(b'\n');
     let settings = home.join(SETTINGS).display().to_string();
     #[derive(Serialize)]
     struct Bound<'a> {
         id: &'a str,
+        include_sandbox: bool,
         settings: &'a str,
         before: Option<String>,
         after: String,
         changes: &'a [Change],
     }
-    let bound = Bound { id: ID, settings: &settings, before: before.as_deref().map(sha), after: sha(&after), changes: &changes };
+    let bound = Bound { id: ID, include_sandbox, settings: &settings, before: before.as_deref().map(sha), after: sha(&after), changes: &changes };
     let hash = sha(&serde_json::to_vec(&bound).unwrap_or_default());
     let plan = Plan {
         schema: SCHEMA,
@@ -511,9 +567,12 @@ pub fn plan(home: &Path, data: &Path, pin: &Pinned) -> Offer {
         hash,
     };
     // What the doctor's verdict will be measured against: the pinned policy, hooks file and scripts, as checked above.
-    let mut engine = vec![(POLICY.to_string(), sha(pin.policy)), (HOOKS.to_string(), sha(pin.hooks))];
+    let mut engine = vec![(HOOKS.to_string(), sha(pin.hooks))];
+    if include_sandbox {
+        engine.push((POLICY.to_string(), sha(pin.policy)));
+    }
     engine.extend(pin.scripts.iter().map(|(n, b)| (format!("{ENGINE}{n}"), sha(b))));
-    Offer::Plan(Box::new(Prepared { plan, before, after, engine }))
+    Offer::Plan(Box::new(Prepared { plan, include_sandbox, before, after, engine }))
 }
 
 /// What the doctor said: whether it reports the sandbox rule active and the guard hooks registered, its exit code and
@@ -557,6 +616,167 @@ pub fn hooks_disabled(home: &Path) -> bool {
         Ok(None) => false,
         Err(_) => true,
     }
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct EffectiveHooks {
+    #[serde(rename = "disableAllHooks", default)]
+    disabled: Value,
+    #[serde(default)]
+    hooks: EffectiveHookGroups,
+}
+
+#[derive(Default, Deserialize)]
+struct EffectiveHookGroups {
+    #[serde(rename = "PreToolUse", default)]
+    pre_tool_use: Vec<Value>,
+}
+
+impl EffectiveHooks {
+    pub(crate) fn disabled(&self) -> bool {
+        self.disabled != Value::Bool(false) && !self.disabled.is_null()
+    }
+
+    /// Use the same matcher-and-handler comparison as the Setup merge for the worker guard.
+    pub(crate) fn worker_guard_matches(&self) -> bool {
+        let expected: Value = serde_json::from_slice(Pinned::BUILT.hooks).expect("bundled Vajra hooks are JSON");
+        let Some(expected) = expected["hooks"]["PreToolUse"].as_array() else { return false };
+        let guards = |groups: &[Value]| vajra_pairs(groups).into_iter().filter(|(_, h)| {
+            h.get("command").and_then(Value::as_str).and_then(hook_script).as_deref() == Some("hooks/pre-tool-use.sh")
+        }).collect::<Vec<_>>();
+        let expected = guards(expected);
+        !expected.is_empty() && guards(&self.hooks.pre_tool_use) == expected
+    }
+}
+
+/// Read the effective settings for guard checks. Claude Code can use a linked file; the editor refuses to replace it.
+pub(crate) fn effective_hooks(home: &Path) -> Result<EffectiveHooks, ()> {
+    read_effective_hooks(&home.join(SETTINGS))
+}
+
+const MANAGED_GUARD_KEYS: [&str; 4] = [
+    "allowManagedHooksOnly", "disableAllHooks", "strictPluginOnlyCustomization", "policyHelper",
+];
+
+fn managed_value_restricts_guard(key: &str, value: &Value) -> bool {
+    if key == "strictPluginOnlyCustomization" {
+        value == &Value::Bool(true) || value.as_array().is_some_and(|surfaces| surfaces.iter().any(|surface| surface.as_str() == Some("hooks")))
+    } else {
+        !value.is_null() && value != &Value::Bool(false)
+    }
+}
+
+/// The user-installed guard cannot prove protection if policy suppresses it or delegates policy to
+/// a helper whose effective values this process cannot verify.
+pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<(), String> {
+    let system = if cfg!(target_os = "macos") { "/Library/Application Support/ClaudeCode" } else { "/etc/claude-code" };
+    let unknown = || "Could not verify Vajra's worker guard under managed Claude Code policy. Ask your administrator to verify the guard policy.".to_string();
+    if managed_preferences_restrict_guard() {
+        return Err(unknown());
+    }
+    let system = Path::new(system);
+    let mut paths = vec![home.join(".claude/remote-settings.json"), system.join("managed-settings.json")];
+    match std::fs::read_dir(system.join("managed-settings.d")) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|_| unknown())?;
+                let name = entry.file_name();
+                if !name.as_encoded_bytes().starts_with(b".") && entry.path().extension().is_some_and(|ext| ext == "json") {
+                    paths.push(entry.path());
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(unknown()),
+    }
+    for path in paths {
+        let Some(policy) = read_settings(&path).map_err(|_| unknown())? else { continue };
+        let policy: Map<String, Value> = policy;
+        let restricts = |key: &str| policy.get(key).is_some_and(|value| managed_value_restricts_guard(key, value));
+        if MANAGED_GUARD_KEYS.into_iter().any(restricts) {
+            return Err("Managed Claude Code policy may suppress Vajra's worker guard. Ask your administrator to allow Vajra's hooks.".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn managed_preferences_restrict_guard() -> bool {
+    use std::ffi::{CString, c_char, c_void};
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithCString(allocator: *const c_void, bytes: *const c_char, encoding: u32) -> *const c_void;
+        fn CFPreferencesAppValueIsForced(key: *const c_void, domain: *const c_void) -> u8;
+        fn CFPreferencesCopyAppValue(key: *const c_void, domain: *const c_void) -> *const c_void;
+        fn CFGetTypeID(value: *const c_void) -> usize;
+        fn CFBooleanGetTypeID() -> usize;
+        fn CFBooleanGetValue(value: *const c_void) -> u8;
+        fn CFArrayGetTypeID() -> usize;
+        fn CFArrayGetCount(value: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(value: *const c_void, index: isize) -> *const c_void;
+        fn CFEqual(first: *const c_void, second: *const c_void) -> u8;
+        fn CFRelease(value: *const c_void);
+    }
+
+    MANAGED_GUARD_KEYS.into_iter().any(|key| {
+        let name = CString::new(key).expect("managed key is a literal");
+        // Core Foundation copies the UTF-8 strings. Release the strings and the copied
+        // preference after inspecting it, and type-check before calling a typed accessor.
+        unsafe {
+            let domain = CFStringCreateWithCString(std::ptr::null(), c"com.anthropic.claudecode".as_ptr(), 0x0800_0100);
+            let name = CFStringCreateWithCString(std::ptr::null(), name.as_ptr(), 0x0800_0100);
+            let restricted = if domain.is_null() || name.is_null() {
+                true
+            } else if CFPreferencesAppValueIsForced(name, domain) == 0 {
+                false
+            } else {
+                let value = CFPreferencesCopyAppValue(name, domain);
+                let restricted = if value.is_null() {
+                    true
+                } else if CFGetTypeID(value) == CFBooleanGetTypeID() {
+                    managed_value_restricts_guard(key, &Value::Bool(CFBooleanGetValue(value) != 0))
+                } else if key == "strictPluginOnlyCustomization" && CFGetTypeID(value) == CFArrayGetTypeID() {
+                    let hooks = CFStringCreateWithCString(std::ptr::null(), c"hooks".as_ptr(), 0x0800_0100);
+                    let contains_hooks = hooks.is_null() || (0..CFArrayGetCount(value)).any(|i| CFEqual(CFArrayGetValueAtIndex(value, i), hooks) != 0);
+                    if !hooks.is_null() { CFRelease(hooks); }
+                    contains_hooks
+                } else {
+                    true
+                };
+                if !value.is_null() { CFRelease(value); }
+                restricted
+            };
+            if !name.is_null() { CFRelease(name); }
+            if !domain.is_null() { CFRelease(domain); }
+            restricted
+        }
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn managed_preferences_restrict_guard() -> bool {
+    false
+}
+
+fn read_effective_hooks(path: &Path) -> Result<EffectiveHooks, ()> {
+    read_settings(path).map(Option::unwrap_or_default)
+}
+
+fn read_settings<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, ()> {
+    use std::io::BufReader;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    if !file.metadata().map_err(|_| ())?.is_file() {
+        return Err(());
+    }
+    // The editor cap limits what Vajra will copy or replace. This read ignores unrelated settings while parsing.
+    serde_json::from_reader(BufReader::new(file)).map(Some).map_err(|_| ())
 }
 
 /// The doctor's verdict, then the settings file's own: with every hook turned off, the hooks verdict is false and a
@@ -762,7 +982,8 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
     let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
     if prep.plan.changes.is_empty() {
         let d = verdict(home, doctor);
-        let ok = d.confirms(&[SANDBOX, HOOKS_BLOCK]) && engine_unchanged(home, &prep.engine);
+        let required: &[&str] = if prep.include_sandbox { &[SANDBOX, HOOKS_BLOCK] } else { &[HOOKS_BLOCK] };
+        let ok = d.confirms(required) && engine_unchanged(home, &prep.engine);
         return done(if ok { "applied" } else { "not_active" }, Some("nothing_to_change"), &None, Some(d));
     }
     // A backup first; no write without one.

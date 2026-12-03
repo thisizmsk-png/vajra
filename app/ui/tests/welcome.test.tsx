@@ -7,6 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
 import { forgetRead } from "../src/reads";
+import { toHash } from "../src/router";
 import { parseSetupList } from "../src/setupContract";
 import type { EngineRow } from "../src/setupContract";
 import { Shell } from "../src/Shell";
@@ -80,6 +81,12 @@ const focusWindow = () => act(() => { window.dispatchEvent(new Event("focus")); 
 const goto = (hash: string) => act(() => { window.location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")); });
 const pickFirstRepo = async () => { fireEvent.click((await screen.findAllByRole("radio"))[0]); await screen.findByRole("link", { name: new RegExp(project.name) }); };
 const count = (cmd: string) => f.calls.filter((c) => c.cmd === cmd).length;
+/** M1: the sandbox is advisory, so with it off the Safety step is a warning that doesn't open by itself. Open it. */
+const openSafety = async () => {
+  await waitFor(() => expect(within(rowHead(W.safety.title)).queryByText(W.word.todo)).toBeNull());
+  if (!isOpen(W.safety.title)) fireEvent.click(rowHead(W.safety.title));
+  await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+};
 
 /** An in-memory Storage, fresh per test: a project remembered by one test must not reach the next (the first launch has none). */
 function memoryStorage(): Storage {
@@ -99,6 +106,37 @@ beforeEach(() => {
 afterEach(() => { cleanup(); setTransport(); window.location.hash = ""; });
 
 describe("setup: five steps, the one that needs you is open", () => {
+  it("keeps Safety On and identifies the retained hook when nothing needs applying", async () => {
+    const command = "bash my-wrapper.sh && bash pre-tool-use.sh";
+    const sandbox = { ...SBX_ON, plan: { ...SBX_ON.plan, warnings: [{ path: "hooks.PreToolUse", code: "hook_runs_vajra", value: command }] } };
+    boot({ ...ALL_READY, sandbox });
+    await pickFirstRepo();
+    await openSafety();
+    expect(within(rowHead(W.safety.title)).getByText(W.safety.onSummary)).toBeTruthy();
+    expect(await screen.findByText(command)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: S.sandbox.apply })).toBeNull();
+  });
+
+  it("requires a planned hook repair even when the doctor sees registered hooks", async () => {
+    const sandbox = { ...SBX_ON, plan: { ...SBX_ON.plan, changes: [{ block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] }] } };
+    boot({ ...ALL_READY, sandbox });
+    await pickFirstRepo();
+    expect(await within(rowHead(W.safety.title)).findByText(W.word.warn)).toBeTruthy();
+    expect(await screen.findByText(S.sandbox.guardTitle)).toBeTruthy();
+    expect(f.calls.some((call) => call.cmd === "sandbox_plan" && call.args?.guardOnly === true)).toBe(true);
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+  });
+
+  it("shows the failed doctor detail while Safety remains advisory", async () => {
+    const detail = "FAIL: signing key is missing";
+    boot({ ...ALL_READY, sandbox: SBX_OFF, pre: { start_enabled: false, rows: [...GIT_OK, { name: "vajra doctor", ok: false, detail, fix: "" }] } });
+    await pickFirstRepo();
+    expect(await screen.findByText(detail)).toBeTruthy();
+    expect(within(rowHead(W.safety.title)).getByText(W.safety.offWord)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    expect(screen.getByRole("button", { name: W.retry })).toBeTruthy();
+  });
+
   it("first launch: five steps in order, the folder step open with the repositories found, nothing written", async () => {
     boot();
     await screen.findByRole("heading", { name: W.title });
@@ -270,9 +308,11 @@ describe("setup: the engine, safety and agents steps", () => {
     await waitFor(() => expect(count("setup_run")).toBe(1));
     // The consent is for exactly the plan that was shown.
     expect(f.calls.find((c) => c.cmd === "setup_consent")?.args).toEqual({ id: "engine", hash: "cd".repeat(32) });
-    // The step turns Ready by itself and the next one opens.
+    // The step turns Ready by itself. The sandbox is off, which is advisory (M1): Safety reads Off as a warning, and
+    // with nothing else left setup is done.
     await waitFor(() => expect(within(rowHead(W.engine.title)).getByText(W.word.pass)).toBeTruthy());
-    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.offSummary)).toBeTruthy());
+    expect(await screen.findByText(W.readyLine)).toBeTruthy();
   });
 
   it("engine, a build that cannot install it: says so, and the Terminal way is behind Details, never a step to follow", async () => {
@@ -308,12 +348,28 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(r.ok && r.value.engine).toMatchObject({ command: "", line: null });
   });
 
+  it("safety (M1): with the sandbox off setup is done, and the step is a warning that says it is recommended, not required", async () => {
+    boot({ engine: engineRow(true), sandbox: SBX_OFF });
+    await pickFirstRepo();
+    const head = rowHead(W.safety.title);
+    await waitFor(() => expect(within(head).getByText(W.safety.offSummary)).toBeTruthy());
+    expect(within(head).getByText(W.safety.offWord)).toBeTruthy();
+    expect(within(head).queryByText(W.word.warn)).toBeNull();
+    expect(screen.getByText(W.progress(5))).toBeTruthy();
+    expect(await screen.findByText(W.readyLine)).toBeTruthy();
+    expect(screen.getByRole("button", { name: W.goChat })).toBeTruthy();
+    // Open, it says what it adds and the honest proof wording until it is on.
+    await openSafety();
+    expect(screen.getByText(W.safety.offWhy)).toBeTruthy();
+    expect(W.safety.offWhy).toContain("guarded, not yet sandboxed");
+  });
+
   it("safety: the exact change is shown at once with its Apply button, and nothing is written before the click", async () => {
     boot({ engine: engineRow(true), sandbox: SBX_OFF });
     await pickFirstRepo();
-    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    await openSafety();
     expect(within(rowHead(W.safety.title)).getByText(W.safety.offSummary)).toBeTruthy();
-    expect(screen.getByText(W.safety.why)).toBeTruthy();
+    expect(screen.getByText(W.safety.offWhy)).toBeTruthy();
     expect((await screen.findByLabelText(S.sandbox.diffLabel)).textContent).toContain("VajraDesktop");
     expect(screen.getByRole("button", { name: S.sandbox.apply })).toBeTruthy();
     expect(f.calls.some((c) => c.cmd === "sandbox_consent" || c.cmd === "sandbox_apply")).toBe(false);
@@ -331,6 +387,7 @@ describe("setup: the engine, safety and agents steps", () => {
     } });
     fireEvent.click((await screen.findAllByRole("radio"))[0]);
     await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.recoveredUndone)).toBeTruthy());
+    await openSafety();
     expect(await screen.findByText(S.sandbox.recovered)).toBeTruthy();
     expect(screen.getByText(S.sandbox.outcome.rolled_back)).toBeTruthy();
   });
@@ -371,6 +428,7 @@ describe("setup: the engine, safety and agents steps", () => {
     fireEvent.click((await screen.findAllByRole("radio"))[0]);
     const head = rowHead(W.safety.title);
     await waitFor(() => expect(within(head).getByText(W.safety.recoveredUndone)).toBeTruthy());
+    await openSafety();
     fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
     await waitFor(() => expect(within(head).getByText(W.safety.onSummary)).toBeTruthy());
     expect(within(head).queryByText(W.safety.recoveredUndone)).toBeNull();
@@ -387,13 +445,20 @@ describe("setup: the engine, safety and agents steps", () => {
       sandbox_apply: () => { applied = true; return { outcome: "applied", reason: null, backup: null, doctor: { active: true, lines: ["PASS  x (denyWrite active)"] } }; },
     } });
     await pickFirstRepo();
-    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    await openSafety();
     fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
     await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.onSummary)).toBeTruthy());
     expect(isOpen(W.safety.title)).toBe(true);
     expect(screen.getByText(S.sandbox.outcome.applied)).toBeTruthy();
-    expect(screen.getByLabelText(S.sandbox.doctorLines).textContent).toContain("denyWrite active");
     expect(screen.getByText(S.sandbox.restart)).toBeTruthy();
+    // G1 (vajra-87): applied, it no longer reads like a change to approve. No Apply button and no sheet title; the change
+    // and the check's lines are under a closed "What changed".
+    expect(screen.queryByRole("button", { name: S.sandbox.apply })).toBeNull();
+    expect(screen.queryByText(S.sandbox.sheetTitle)).toBeNull();
+    const what = screen.getByText(W.safety.appliedDetails).closest("details")!;
+    expect(what.open).toBe(false);
+    expect(within(what).getByLabelText(S.sandbox.doctorLines).textContent).toContain("denyWrite active");
+    expect(within(what).getByLabelText(S.sandbox.diffLabel).textContent).toContain("VajraDesktop");
     expect(await screen.findByText(W.readyLine)).toBeTruthy();
   });
 
@@ -406,10 +471,11 @@ describe("setup: the engine, safety and agents steps", () => {
       sandbox_apply: () => { applied = true; return { outcome: "broken", reason: "settings_changed", backup: "/b.json", doctor: null }; },
     } });
     await pickFirstRepo();
-    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    await openSafety();
     fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
     await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.applyBroken)).toBeTruthy());
     expect(within(rowHead(W.safety.title)).queryByText(W.safety.onSummary)).toBeNull();
+    // A change that could be neither confirmed nor undone leaves the settings file unknown: that one still needs you.
     expect(screen.queryByText(W.readyLine)).toBeNull();
   });
 
@@ -426,7 +492,7 @@ describe("setup: the engine, safety and agents steps", () => {
       },
     } });
     await pickFirstRepo();
-    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    await openSafety();
     fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
     await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.applyBroken)).toBeTruthy());
     // Read the plan again: nothing left to write, so the only way forward is to run the check again.
@@ -437,25 +503,105 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(await screen.findByText(W.readyLine)).toBeTruthy();
   });
 
+  it.each(["disabled", "unread"] as const)("waits for the required hooks row when linked settings are %s", async (outcome) => {
+    let reply!: (value: unknown) => void;
+    let fail!: (error: Error) => void;
+    boot({ engine: engineRow(true), sandbox: { schema: "vajra.sandbox_plan/1", manual: "settings_link" }, extra: {
+      preflight: () => new Promise((resolve, reject) => { reply = resolve; fail = reject; }),
+    } });
+    await pickFirstRepo();
+    await waitFor(() => expect(reply).toBeTypeOf("function"));
+    const safety = () => within(rowHead(W.safety.title));
+    expect(safety().getByText(W.checking)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    await act(async () => {
+      if (outcome === "disabled") reply({ rows: [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: false });
+      else fail(new Error("preflight unavailable"));
+    });
+    expect(await safety().findByText(outcome === "disabled" ? W.safety.guardOffSummary : W.unread)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+  });
+
+  it("offers the current guard-only repair after an older full sandbox rollback", async () => {
+    const hooks = { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] };
+    const guard = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [hooks] } };
+    let rolledBack = false;
+    boot({ engine: engineRow(true), extra: {
+      preflight: () => ({ rows: rolledBack ? [...GIT_OK.slice(0, 2), HOOKS_OFF] : GIT_OK, start_enabled: !rolledBack }),
+      sandbox_plan: (args?: Record<string, unknown>) => args?.guardOnly ? guard : SBX_OFF,
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => {
+        rolledBack = true;
+        return { outcome: "rolled_back", reason: "not_active", backup: "/b.json", doctor: null };
+      },
+    } });
+    await pickFirstRepo();
+    await openSafety();
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
+    expect(await screen.findByText(S.sandbox.guardTitle)).toBeTruthy();
+    expect(await screen.findByText(W.safety.guardOffWhy)).toBeTruthy();
+    expect(f.calls.filter(({ cmd }) => cmd === "sandbox_apply").map(({ args }) => args?.guardOnly)).toEqual([undefined]);
+    expect(f.calls.filter(({ cmd }) => cmd === "sandbox_plan").at(-1)?.args?.guardOnly).toBe(true);
+  });
+
+  it("reopens Safety with guard-only Verify after a concurrent repair", async () => {
+    const hooks = { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] };
+    const initial = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [...SBX_OFF.plan.changes, hooks] } };
+    const guard = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [hooks] } };
+    let attempts = 0;
+    boot({ engine: engineRow(true), extra: {
+      sandbox_plan: (args?: Record<string, unknown>) => args?.guardOnly
+        ? (attempts ? SBX_ON : guard)
+        : (attempts ? SBX_OFF : initial),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => ++attempts === 1
+        ? { outcome: "broken", reason: "settings_changed", backup: "/b.json", doctor: null }
+        : { outcome: "applied", reason: "nothing_to_change", backup: null, doctor: { active: false, hooks: true, lines: [] } },
+    } });
+    await pickFirstRepo();
+    await openSafety();
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
+    expect(await within(rowHead(W.safety.title)).findByText(W.safety.applyBroken)).toBeTruthy();
+    fireEvent.click(rowHead(W.safety.title));
+    expect(isOpen(W.safety.title)).toBe(false);
+    await openSafety();
+    const verify = await screen.findByRole("button", { name: S.sandbox.verify });
+    expect(screen.queryByRole("button", { name: S.sandbox.apply })).toBeNull();
+    fireEvent.click(verify);
+    expect(await screen.findByText(W.readyLine)).toBeTruthy();
+    const applies = f.calls.filter(({ cmd }) => cmd === "sandbox_apply");
+    expect(applies.map(({ args }) => args?.guardOnly)).toEqual([true, true]);
+    expect(within(rowHead(W.safety.title)).queryByText(W.safety.onSummary)).toBeNull();
+  });
+
   it("safety (codex-335): a remounted step with a retained failure keeps the sheet and its check, though the plan reads On", async () => {
     const { SafetyBody } = await import("../src/welcome/Bodies");
     setTransport(fakeIpc({ sandbox_plan: SBX_ON }).transport);
-    const broken = { outcome: "broken" as const, reason: "settings_changed", backup: "/b.json", doctor: null };
-    render(<SafetyBody sandbox="on" guardOff={false} line="" recovered={null} last={broken} reload={async () => undefined} />);
+    render(<SafetyBody sandbox="on" guardOff={false} recovered={null} last={{ guardOnly: false }} reload={async () => undefined} />);
     expect(await screen.findByRole("button", { name: S.sandbox.verify })).toBeTruthy();
     cleanup();
     // With nothing retained, an On plan shows no sheet and so no check.
     setTransport(fakeIpc({ sandbox_plan: SBX_ON }).transport);
-    render(<SafetyBody sandbox="on" guardOff={false} line="" recovered={null} last={null} reload={async () => undefined} />);
+    render(<SafetyBody sandbox="on" guardOff={false} recovered={null} last={null} reload={async () => undefined} />);
     expect(screen.queryByRole("button", { name: S.sandbox.verify })).toBeNull();
     expect(screen.queryByRole("button", { name: S.sandbox.review })).toBeNull();
   });
 
-  it("safety (L9): the doctor's sandbox row is required, so a plan that reads On never makes setup Ready when it says off", async () => {
+  it("safety (L9, M1): a plan that reads On never shows On when the doctor's sandbox row says off, but it doesn't hold setup back", async () => {
     const SBX_ROW_OFF = { name: "sandbox", ok: false, checked: true, advisory: true, detail: "Off.", fix: "/sandbox" };
     boot({ engine: engineRow(true), sandbox: SBX_ON, pre: { rows: [...GIT_OK, SBX_ROW_OFF], start_enabled: true } });
     await pickFirstRepo();
     await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.doctorOff)).toBeTruthy());
+    expect(within(rowHead(W.safety.title)).queryByText(W.safety.onSummary)).toBeNull();
+    expect(await screen.findByText(W.readyLine)).toBeTruthy();
+  });
+
+  it("safety (M1): with the sandbox off, a guard that isn't registered is still the one blocker", async () => {
+    boot({ engine: engineRow(true), sandbox: SBX_OFF, pre: { rows: [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: false } });
+    await pickFirstRepo();
+    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.guardOffSummary)).toBeTruthy());
+    expect(isOpen(W.safety.title)).toBe(true);
+    expect(screen.getByText(W.safety.guardOffWhy)).toBeTruthy();
     expect(screen.queryByText(W.readyLine)).toBeNull();
   });
 
@@ -479,7 +625,8 @@ describe("setup: the engine, safety and agents steps", () => {
     await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
     expect(within(rowHead(W.safety.title)).getByText(W.safety.guardSummary)).toBeTruthy();
     expect(screen.getByText(W.safety.guardWhy)).toBeTruthy();
-    expect(screen.getByText(HOOKS_OFF.fix).closest("details")).not.toBeNull();
+    expect(await screen.findByText(S.sandbox.guardAlready)).toBeTruthy();
+    expect(f.calls.some((call) => call.cmd === "sandbox_plan" && call.args?.guardOnly === true)).toBe(true);
     expect(screen.queryByText(W.readyLine)).toBeNull();
   });
 
@@ -694,7 +841,7 @@ describe("setup: every string earns its place", () => {
     const all = [...flat(S.welcome), ...flat(S.dg.setup), S.dg.empty, S.dg.emptyHint, S.dg.askPlaceholder, S.dg.proposalLede, S.dg.startNeedsSetup, ...flat(S.home.blocker), S.home.ready, S.home.shortAskHint, S.sandbox.lede];
     for (const s of all) expect(s).not.toMatch(/cloud/i);
     // The only strings that describe a command are the Terminal way's own, which sits behind Details.
-    const terminal = new Set([...flat(S.welcome.engine.steps), ...flat(S.welcome.engine.changes), S.welcome.engine.lines, S.welcome.engine.yourself, S.welcome.engine.copyFailed, S.welcome.engine.leftover, S.welcome.engine.noBundle, S.welcome.safety.guardDetails]);
+    const terminal = new Set([...flat(S.welcome.engine.steps), ...flat(S.welcome.engine.changes), S.welcome.engine.lines, S.welcome.engine.yourself, S.welcome.engine.copyFailed, S.welcome.engine.leftover, S.welcome.engine.noBundle]);
     for (const s of all.filter((x) => !terminal.has(x))) expect(s).not.toMatch(/\binstall\.sh\b|\bbash\b|~\/\.claude|\/sandbox\b|run .* in (a |your )?terminal/i);
   });
 
@@ -778,7 +925,10 @@ describe("setup: what each step means (pure)", () => {
     expect(derive({ ...done, tools: "missing" }).first).toBe("claude");
     expect(derive({ ...done, engine: eng({ installed: false, state: "missing" }) }).first).toBe("engine");
     expect(derive({ ...done, engine: eng({ installed: false, state: "broken" }) }).steps.engine.summary).toBe(W.engine.brokenSummary);
-    expect(derive({ ...done, sandbox: "off" }).first).toBe("safety");
+    // M1 (owner, 2 Dec): the sandbox is advisory, so off is never the blocker; a broken change still is.
+    expect(derive({ ...done, sandbox: "off" }).first).toBeNull();
+    expect(derive({ ...done, sandbox: "off" }).steps.safety.kind).toBe("warn");
+    expect(derive({ ...done, sandbox: "on", lastApply: "broken" }).first).toBe("safety");
     expect(derive({ ...done, engine: eng({ agents_missing: 4 }) }).first).toBe("agents");
     expect(derive({ ...done, engine: eng({ agents_missing: 4 }) }).steps.agents.summary).toBe(W.agents.missingSummary(4));
   });

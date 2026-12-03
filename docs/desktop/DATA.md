@@ -104,7 +104,8 @@ doctor that fails outright answers `reason: "doctor_failed"` (setup not finished
 `doctor_ok`; `SANDBOX_NEEDED` in `app/core/src/control/lead.rs`).
 
 **Turning the sandbox and the guard hooks on (AC-3.4.10).** Welcome, Settings > Providers and the Director-General's
-refusal offer the same sheet: one change, one approval, for two blocks. The core reads two engine files, the `settings`
+refusal offer the same sheet. Setup can also preview and approve a guard-only repair that keeps the sandbox setting.
+The core reads two engine files, the `settings`
 block of `~/.claude/skills/vajra/config/sandbox.json` (the file `scripts/enable-sandbox.sh` prints) and the `hooks` block
 of `~/.claude/skills/vajra/hooks/hooks.json` (the file `scripts/install.sh` merges). Both are pinned: the installed copy
 must hold exactly the bytes compiled into the app, which its build packs into the bundled engine from the same tree, or
@@ -145,8 +146,9 @@ verdict (keep, or restore from the backup checked against the journal's hash) an
 that recovery runs only while nothing is live and with the engine exclusion held; a busy moment leaves the journal for
 later. When the file holds the crashed apply's bytes but can't be shown to be its write (a hard link, say), recovery
 reports `broken` with reason `not_ours` and writes nothing. Setup's Safety step and the Settings chip keep an apply that
-did not land (rolled back or broken) over a later plan that reads On, and the Safety step needs the doctor's sandbox
-row too: a clear "off" there keeps the step from Ready. One audit line records the outcome, the blocks and the number of changes. The three
+did not land (rolled back or broken) over a later plan that reads On. Setup waits for the required hooks check. An off
+sandbox is advisory in Setup, while the Director-General retains its sandbox-required ask gate. One audit line records
+the outcome, the blocks and the number of changes. The three
 commands (`sandbox_plan`, `sandbox_consent`, `sandbox_apply`) are main-window only; no MCP tool or control message
 reaches them (`app/core/src/providers/install/sandbox.rs`, `app/core/src/desktop/sandbox.rs`).
 

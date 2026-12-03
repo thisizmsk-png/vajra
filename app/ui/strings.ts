@@ -266,7 +266,7 @@ export const S = {
     afterEngine: "After the engine",
     details: "Details",
     retry: "Check again",
-    readyLine: "Ready. Tell the Director-General what to build.",
+    readyLine: "Setup is complete.",
     goChat: "Open the Director-General",
     /** A Start check outside the five steps that still fails: named once, with its fix behind Details. */
     blocked: (what: string) => `One thing left: ${what}`,
@@ -342,13 +342,19 @@ export const S = {
     safety: {
       title: "Safety",
       onSummary: "On",
-      offSummary: "Off",
+      // Sandbox protection is advisory for Setup and classic runs.
+      offWord: "Off",
+      offSummary: "Recommended, not required",
+      offWhy: "Setup and classic runs can continue with the sandbox off. Director-General asks still require sandbox protection. Until it is on, run records say the signing key is guarded, not yet sandboxed.",
       guardSummary: "Sandbox on, guard off",
+      guardOffSummary: "Guard off",
+      guardOffWhy: "Vajra's guard checks agent actions before they run. Repair it to finish Setup. This repair keeps your sandbox setting.",
+      // G1 (vajra-87): after an apply the step reads On; the change and its check fold behind Details.
+      appliedDetails: "What changed",
       why: "Keeps agents inside your project folder, so they can't read or change your other files.",
       onWhy: "Agents are kept inside your project folder.",
       // The sandbox is the boundary; the guard is the second line. Said plainly, with its Terminal way behind Details.
-      guardWhy: "The sandbox is on. Vajra's guard, which also stops risky commands, is not on yet, so a run can't start.",
-      guardDetails: "Turn the guard on with Terminal",
+      guardWhy: "The sandbox is on. Repair Vajra's guard to finish Setup.",
       recoveredBroken: "An interrupted change couldn't be confirmed or undone. Open to see what to do",
       recoveredUndone: "An interrupted change was undone. Open to turn it on again",
       weakenedWord: "Weakened",
@@ -472,6 +478,8 @@ export const S = {
     proposal: "Run proposal",
     proposals: "Proposed runs",
     proposalLede: "Drafted by the Director-General. Nothing runs until you press Start run.",
+    /** Before a proposal's title (bhishma-332 L2): the title is the Director-General's wording; the exact ask is below. */
+    draftTitle: "Director-General's title: ",
     /** Start is held while setup is unfinished: the reason, beside the button. */
     startNeedsSetup: "Finish setup to start this run.",
     setup: {
@@ -604,6 +612,8 @@ export const S = {
     approveTitle: "Approve this plan?",
     approveRuns: "Approving lets the run go on to these commands:",
     approveNoCommands: "This plan lists no commands.",
+    approveRollback: "If it goes wrong, the plan undoes it with:",
+    approveHealth: "It checks the result with:",
     approveStillAsks: "Claude Code will still ask you to allow each command in the run's terminal. Approving here does not allow them.",
     approveConfirm: "Approve plan",
     rejectOpen: "Reject",
@@ -1611,12 +1621,18 @@ export const S = {
     review: "Review the change",
     reviewing: "Reading your agent settings and Vajra's safety rules",
     sheetTitle: "Turn on the safety sandbox and guard",
+    guardTitle: "Repair the Vajra guard",
+    guardAlready: "The guard settings already match Vajra's rules.",
+    guardApplied: "Vajra's guard is repaired. Your sandbox setting was kept.",
+    guardRestart: "Restart any open agent sessions to pick up the repaired guard.",
     field: { file: "Settings file", policy: "Rules from", hooks: "Guard from", change: "Change" },
     blocks: "This one approval turns on the sandbox and Vajra's guard, which checks every agent action before it runs.",
     warning: {
       sockets_all_open: "Your settings let sandboxed commands open any local socket, including this app's. Vajra keeps your setting; remove it to close that gap.",
       socket_app_open: "Your settings let sandboxed commands open a socket in this app's data folder. Vajra keeps your setting; remove that entry to close the gap.",
       weakens: "This setting of yours weakens the sandbox. Vajra keeps it; remove it to close the gap.",
+      own_proxy: "Your own proxy decides which sites sandboxed commands can reach, in place of the sandbox's list. Vajra keeps it.",
+      hook_runs_vajra: "This retained command mentions a Vajra hook script.",
     } as Record<string, string>,
     warningOther: "One of your sandbox settings stays as it is and weakens the sandbox.",
     recovered: "The last change was interrupted before Vajra could check it. It has now been finished:",

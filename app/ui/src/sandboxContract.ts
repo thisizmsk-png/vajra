@@ -5,14 +5,15 @@
 import { CONTROL, INVISIBLE, schemaMajor } from "./projectContract";
 import type { ParseResult } from "./projectContract";
 
-export type ChangeOp = "add" | "set" | "append" | "remove";
-const OPS: readonly ChangeOp[] = ["add", "set", "append", "remove"];
+export type ChangeOp = "add" | "set" | "append" | "prepend" | "remove";
+const OPS: readonly ChangeOp[] = ["add", "set", "append", "prepend", "remove"];
 export type Block = "sandbox" | "hooks";
 const BLOCKS: readonly Block[] = ["sandbox", "hooks"];
 /** One change: a dotted key path in the settings file, what it was (for `set` and `remove`) and what it becomes. */
 export interface SandboxChange { block: Block; path: string; op: ChangeOp; before: unknown; after: unknown }
-/** A setting of the user's own the change keeps that leaves the app's socket open to a sandboxed command. */
+/** A retained setting that weakens the sandbox or duplicates a Vajra hook. */
 export interface SandboxWarning { path: string; code: string; value: unknown }
+export const isHookNote = (warning: SandboxWarning): boolean => warning.code === "hook_runs_vajra";
 export interface SandboxPlan { settings: string; policy: string; hooks: string | null; exists: boolean; changes: SandboxChange[]; blocks: Block[]; warnings: SandboxWarning[]; hash: string }
 export type SandboxAnswer = ({ kind: "plan"; plan: SandboxPlan; busy: boolean } | { kind: "manual"; code: string }) & { recovered?: SandboxResult };
 
@@ -78,6 +79,7 @@ export function diffLines(changes: SandboxChange[]): DiffLine[] {
     if (c.op === "set") out.push({ sign: "-", text: `${c.path}: ${json(c.before)}` });
     if (c.op === "remove") block("-", `${c.path}[]: `, c.before);
     else if (c.op === "append") block("+", `${c.path}[]: `, c.after);
+    else if (c.op === "prepend") block("+", `${c.path}[0]: `, c.after);
     else block("+", `${c.path}: `, c.after);
   }
   return out;
