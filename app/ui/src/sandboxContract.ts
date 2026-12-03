@@ -5,8 +5,8 @@
 import { CONTROL, INVISIBLE, schemaMajor } from "./projectContract";
 import type { ParseResult } from "./projectContract";
 
-export type ChangeOp = "add" | "set" | "append" | "remove";
-const OPS: readonly ChangeOp[] = ["add", "set", "append", "remove"];
+export type ChangeOp = "add" | "set" | "append" | "prepend" | "remove";
+const OPS: readonly ChangeOp[] = ["add", "set", "append", "prepend", "remove"];
 export type Block = "sandbox" | "hooks";
 const BLOCKS: readonly Block[] = ["sandbox", "hooks"];
 /** One change: a dotted key path in the settings file, what it was (for `set` and `remove`) and what it becomes. */
@@ -79,6 +79,7 @@ export function diffLines(changes: SandboxChange[]): DiffLine[] {
     if (c.op === "set") out.push({ sign: "-", text: `${c.path}: ${json(c.before)}` });
     if (c.op === "remove") block("-", `${c.path}[]: `, c.before);
     else if (c.op === "append") block("+", `${c.path}[]: `, c.after);
+    else if (c.op === "prepend") block("+", `${c.path}[0]: `, c.after);
     else block("+", `${c.path}: `, c.after);
   }
   return out;

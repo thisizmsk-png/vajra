@@ -127,6 +127,7 @@ pub(crate) fn run_with_codex(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf
     rows.push(if !hooks.is_empty() && missing == 0 {
         match bridge.home.as_deref().map(crate::providers::install::sandbox::effective_hooks).transpose() {
             Ok(Some(hooks)) if hooks.disabled() => row("hooks registered", false, "Claude Code has disabled all hooks, including Vajra's guard. Review the Safety change in Setup.", ""),
+            Ok(Some(hooks)) if !hooks.worker_guard_matches() => row("hooks registered", false, "The worker guard's PreToolUse matcher no longer matches Vajra's policy. Repair the guard in Setup.", ""),
             Err(()) => row("hooks registered", false, "Could not read the Claude Code settings to verify that Vajra's hooks are enabled.", ""),
             Ok(_) => row("hooks registered", true, format!("yes ({} events)", hooks.len()), ""),
         }
@@ -157,6 +158,7 @@ pub(crate) fn run_with_codex(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
     use std::os::unix::fs::PermissionsExt;
 
     fn exe(p: &Path, body: &str) {
@@ -246,7 +248,17 @@ mod tests {
         let hooks = rows.iter().find(|r| r.name == "hooks registered").unwrap();
         assert!(!hooks.ok && !hooks.advisory && hooks.detail.contains("disabled all hooks"), "{hooks:?}");
 
-        std::fs::write(&settings, format!(r#"{{"extra":"{}","disableAllHooks":false}}"#, "x".repeat(1024 * 1024))).unwrap();
+        let mut contents: Value = serde_json::from_slice(crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
+        let matcher = contents["hooks"]["PreToolUse"][0]["matcher"].clone();
+        contents["hooks"]["PreToolUse"][0]["matcher"] = json!("Bash");
+        std::fs::write(&settings, contents.to_string()).unwrap();
+        let rows = run_with_codex(&allow, &bridge, std::slice::from_ref(&home), INSTALL_CMD, false);
+        let hooks = rows.iter().find(|r| r.name == "hooks registered").unwrap();
+        assert!(!hooks.ok && !hooks.advisory && hooks.detail.contains("matcher"), "{hooks:?}");
+
+        contents["hooks"]["PreToolUse"][0]["matcher"] = matcher;
+        contents["extra"] = json!("x".repeat(1024 * 1024));
+        std::fs::write(&settings, contents.to_string()).unwrap();
         let rows = run(&allow, &bridge, std::slice::from_ref(&home));
         assert!(probed.exists());
         assert!(rows.iter().any(|r| r.name == "codex" && r.ok && r.advisory));

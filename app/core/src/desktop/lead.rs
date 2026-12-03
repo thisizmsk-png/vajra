@@ -97,10 +97,8 @@ pub(super) struct Active {
 
 /// Everything the Lead needs that is not the run itself.
 pub(super) struct LeadState {
-    /// The absolute claude binary, resolved once, at first use (`bin()`): the app does not wait for the user PATH to
-    /// open its window. Never a PATH lookup at ask time after that.
-    bin: Mutex<Option<PathBuf>>,
-    bin_once: std::sync::Once,
+    /// Resolve lazily and keep a successful absolute path. A miss can recover after installation.
+    bin: Mutex<LeadBin>,
     /// The environment the Lead (and the self-test) runs with: `HOME`, `PATH`, `LANG`, `TERM`, `USER`, `SHELL`. Built
     /// once, at first use (`env()`), for the same reason.
     env: Mutex<Vec<(&'static str, OsString)>>,
@@ -123,11 +121,17 @@ pub(super) struct LeadState {
     pub(super) before_ask_lock: Mutex<Option<BeforeAskLock>>,
 }
 
+enum LeadBin {
+    Unresolved,
+    Resolved(PathBuf),
+    #[cfg(test)]
+    Missing,
+}
+
 impl LeadState {
     pub(super) fn new(home: &Path) -> Self {
         Self {
-            bin: Mutex::new(None),
-            bin_once: std::sync::Once::new(),
+            bin: Mutex::new(LeadBin::Unresolved),
             env: Mutex::new(Vec::new()),
             env_once: std::sync::Once::new(),
             home: home.to_path_buf(),
@@ -154,11 +158,21 @@ impl LeadState {
         self.bin().is_some()
     }
 
-    /// The claude binary. The first call reads the user PATH (and so waits for its first resolution); later calls
-    /// return the same answer.
     fn bin(&self) -> Option<PathBuf> {
-        self.bin_once.call_once(|| *lock(&self.bin) = resolve_claude(&self.home, &crate::vajra::preflight::path_dirs()));
-        lock(&self.bin).clone()
+        self.bin_with(|| resolve_claude(&self.home, &crate::vajra::preflight::path_dirs()))
+    }
+
+    fn bin_with(&self, resolve: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+        let mut bin = lock(&self.bin);
+        match &*bin {
+            LeadBin::Resolved(path) => return Some(path.clone()),
+            #[cfg(test)]
+            LeadBin::Missing => return None,
+            LeadBin::Unresolved => {}
+        }
+        let path = resolve()?;
+        *bin = LeadBin::Resolved(path.clone());
+        Some(path)
     }
 
     /// The Lead's environment. Built at the first call, like `bin`.
@@ -169,8 +183,7 @@ impl LeadState {
 
     #[cfg(test)]
     pub(super) fn set_bin(&self, p: Option<PathBuf>) {
-        self.bin_once.call_once(|| {});
-        *lock(&self.bin) = p;
+        *lock(&self.bin) = p.map_or(LeadBin::Missing, LeadBin::Resolved);
     }
 
     #[cfg(test)]
@@ -185,8 +198,7 @@ impl LeadState {
     }
 }
 
-/// The claude binary as an absolute path: `$PATH` first, then the places the installers put it. Resolved once at
-/// startup; the AO shell's PATH had no `claude`, so the answer must not depend on the PATH at ask time.
+/// The claude binary as an absolute path: the resolved user PATH first, then the places installers put it.
 pub fn resolve_claude(home: &Path, path_dirs: &[PathBuf]) -> Option<PathBuf> {
     if let Some(p) = find_on_path("claude", path_dirs) {
         return p.is_absolute().then_some(p);
@@ -273,7 +285,7 @@ fn status_fix(why: String, fix: &str, action: Option<&str>) -> Res {
 }
 
 const NO_AGENT_CLI: &str = "The Director-General's agent CLI isn't installed.";
-const AGENT_CLI_FIX: &str = "Install it in Setup, then quit and reopen Vajra.";
+const AGENT_CLI_FIX: &str = "Install it in Setup, then return here and check again.";
 const SETUP_FIX: &str = "Finish the steps in Setup, then come back here.";
 
 /// `status_off` for a lookup that failed. A store refusal says which, so the window can offer "Add this folder as a

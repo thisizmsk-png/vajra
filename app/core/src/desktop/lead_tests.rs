@@ -694,13 +694,24 @@ fn claude_is_resolved_to_an_absolute_path_once() {
 fn opening_the_app_does_not_look_up_the_binary_or_build_the_environment() {
     let t = Tmp::new();
     let app = App::open(&t.data(), &t.home()).unwrap();
-    assert!(!app.lead.bin_once.is_completed(), "the claude lookup ran while the app opened");
+    assert!(matches!(*lock(&app.lead.bin), super::LeadBin::Unresolved), "the claude lookup ran while the app opened");
     assert!(!app.lead.env_once.is_completed(), "the Lead environment was built while the app opened");
-    // The first use resolves once; a later call gives the same answer without another lookup.
-    let first = app.lead.bin();
-    assert!(app.lead.bin_once.is_completed());
-    assert_eq!(app.lead.bin(), first);
     assert!(app.lead.env().iter().any(|(k, _)| *k == "PATH"));
+}
+
+#[test]
+fn a_missing_cli_can_be_resolved_after_installation_in_the_same_process() {
+    let t = Tmp::new();
+    let app = App::open(&t.data(), &t.home()).unwrap();
+    let install_dir = t.home().join("new-bin");
+    let installed = install_dir.join("claude");
+    let resolve = || find_on_path("claude", std::slice::from_ref(&install_dir));
+    assert_eq!(app.lead.bin_with(resolve), None);
+    std::fs::create_dir(&install_dir).unwrap();
+    std::fs::copy(t.bin("claude"), &installed).unwrap();
+    assert_eq!(app.lead.bin_with(resolve), Some(installed.clone()));
+    assert_eq!(app.lead.bin_with(|| panic!("successful paths are pinned")), Some(installed));
+    assert_eq!(app.lead_status_for_project(&pid(&t)).unwrap()["available"], true);
 }
 
 #[test]
@@ -1057,7 +1068,7 @@ fn the_status_says_unavailable_when_the_guard_script_is_missing_or_the_agent_cli
     let st = app.lead_status(RUN_ID).unwrap();
     assert_eq!((st["available"].as_bool(), st["action"].as_str()), (Some(false), Some("open_setup")), "{st}");
     assert_eq!(st["stream"], before["stream"]);
-    assert!(st["fix"].as_str().unwrap().contains("quit and reopen Vajra"), "{st}");
+    assert!(st["fix"].as_str().unwrap().contains("check again"), "{st}");
     // Not tied to one agent CLI by name: the reason and the fix are harness-neutral.
     let words = format!("{} {}", st["read_only_reason"], st["fix"]);
     assert!(!words.to_lowercase().contains("claude"), "{words}");
@@ -2402,7 +2413,9 @@ fn guard_only_repair_keeps_the_sandbox_off_and_retains_custom_hooks() {
     assert_eq!(result["doctor"]["active"], false, "{result}");
     let now: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
     assert_eq!(now["sandbox"], contents["sandbox"]);
-    assert_eq!(now["hooks"]["PreToolUse"][0]["hooks"][0], custom);
+    let pre = now["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(pre[0]["hooks"][0]["onFailure"], "block");
+    assert_eq!(pre.last().unwrap()["hooks"][0], custom);
     assert_eq!(app.lead_status(RUN_ID).unwrap()["available"], true);
 }
 
