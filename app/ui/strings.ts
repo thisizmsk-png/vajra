@@ -1435,6 +1435,7 @@ export const S = {
       check_not_understood: "The login check answered something Vajra could not read, so it cannot tell.",
     } as Record<string, string>,
     runsOn: (name: string) => `Runs on ${name}`,
+    codexGuard: "Codex runs under a permission profile that Vajra verifies after launch. The Vajra guard hook applies only to Claude Code.",
     startBlocked: (name: string) => `${name} is not installed, so this run cannot start. Install it, or choose another agent in Settings, Providers.`,
     startUnknown: (id: string) => `The saved agent "${id}" is not one this build can run. Choose another in Settings, Providers.`,
     resumeOff: (name: string) => `${name} is not installed, so this run cannot be resumed here.`,

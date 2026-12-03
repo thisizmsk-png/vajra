@@ -6937,7 +6937,32 @@ fn a_plain_codex_start_is_checked_by_its_own_harness_not_the_classic_engine() {
     let r = app.start_run(input(Some("codex")), &cwd).unwrap_or_else(|e| panic!("a Codex start passes without the classic rows: {e}"));
     app.sup.kill(r["stream"].as_str().unwrap()).unwrap();
     // A Claude start keeps the classic gate: `start_run_is_refused_by_each_failing_start_check` pins it, and `plain` below.
-    assert!(matches!(super::GateKind::plain(crate::adapter::Engine::Claude), super::GateKind::Classic));
+    assert!(matches!(super::GateKind::plain(crate::adapter::Engine::Claude, true), super::GateKind::Classic));
+}
+
+#[test]
+fn disabling_the_plain_codex_gate_restores_classic_checks() {
+    let t = Tmp::new();
+    let mut app = t.app();
+    app.plain_codex_own_gate = false;
+    let mut rows = super::passing_check_rows();
+    rows.iter_mut().find(|r| r.name == "hooks registered").unwrap().ok = false;
+    *lock(&app.test_check_rows) = Some(rows);
+
+    let pf = app.preflight().unwrap();
+    assert_eq!(pf["start_enabled"], false, "{pf}");
+    assert_eq!(pf["start_for"], json!({"claude": false, "codex": false}), "{pf}");
+    let input = RunInput {
+        ask: "a test ask long enough".into(),
+        max_rounds: 1,
+        base: "ea73cb05d639b945e21c667e17103e56404861a8".into(),
+        max_in_flight: 1,
+        campaign: None,
+        provider: Some("codex".into()),
+    };
+    let e = app.start_run(input, &t.0.join("repo").to_string_lossy()).unwrap_err();
+    assert_eq!((code(&e), e["check"].as_str()), ("start_checks_failed", Some("hooks registered")), "{e}");
+    assert!(lock(&app.runs).is_empty(), "nothing was started");
 }
 
 /// P3: `preflight` says, per engine, whether a start with no worker picks would pass the gate, so the window holds

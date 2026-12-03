@@ -151,7 +151,7 @@ export function Home() {
   const shownLive = live.state === "ok" ? live.data.filter((r) => !project || r.project === project.id) : [];
   // The core's own answer for a start on this agent: a Codex start is checked by Codex's rows, not the classic engine's (P3).
   const startsOpen = pre.state === "ok" && startOpen(pre.data, agent);
-  const ready = startsOpen &&(!prefs.connected || !!prefs.view) && !unsupported && !blocked && !notGit;
+  const ready = startsOpen && (!prefs.connected || !!prefs.view) && !unsupported && !blocked && !notGit;
 
   // A ref, not the busy state: a second Cmd+Return in the same tick still sees busy as null.
   const inFlight = useRef(false);
@@ -292,6 +292,7 @@ export function Home() {
             <section className="v-prov__run" aria-label={S.providers.runsOn(chosen.name)}>
               <Text variant="label">{S.providers.runsOn(chosen.name)}</Text>
               <ProviderControls provider={chosen} only="off" />
+              {chosen.id === "codex" && <Text variant="body" muted>{S.providers.codexGuard}</Text>}
             </section>
           )}
           <form className="v-launch" aria-label={S.home.start} noValidate

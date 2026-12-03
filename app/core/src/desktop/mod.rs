@@ -315,6 +315,8 @@ pub struct App {
     /// Tests only: the write-ledger answer for the proof label, until 6h's ledger is wired (`proof_app::ledger_of`).
     #[cfg(test)]
     proof_ledger: Option<proof::Ledger>,
+    #[cfg(test)]
+    plain_codex_own_gate: bool,
     /// Tests: the engine and tool rows the Start checks read, in place of running `claude`, the doctor and PATH lookups.
     /// Passing by default in unit tests so a test start reaches its launch; `None` runs the real checks (a bench build's
     /// default). The projects and git-settings rows are never replaced. Absent from a release build: only `cfg(test)` and
@@ -538,6 +540,8 @@ impl App {
             #[cfg(test)]
             proof_ledger: None,
             #[cfg(test)]
+            plain_codex_own_gate: PLAIN_CODEX_OWN_GATE,
+            #[cfg(test)]
             test_check_rows: Mutex::new(Some(passing_check_rows())),
             #[cfg(all(feature = "bench", not(test)))]
             test_check_rows: Mutex::new(None),
@@ -725,7 +729,9 @@ impl App {
             }
             _ => false,
         };
-        out["start_for"] = start_for(&out, agents_off);
+        if !setup {
+            out["start_for"] = start_for(&out, agents_off, self.plain_codex_own_gate());
+        }
         Ok(out)
     }
 
@@ -766,6 +772,13 @@ impl App {
     fn check_setup_project_hooks(&self, id: &str) -> Result<(), crate::providers::install::sandbox::SetupHookError> {
         let project = self.projects.get(id).map_err(|_| crate::providers::install::sandbox::SetupHookError { code: "project_hook_settings_unread", detail: "Could not read the selected project.".into() })?;
         crate::providers::install::sandbox::check_setup_project_hooks(&self.home, Path::new(&project.root))
+    }
+
+    fn plain_codex_own_gate(&self) -> bool {
+        #[cfg(test)]
+        return self.plain_codex_own_gate;
+        #[cfg(not(test))]
+        PLAIN_CODEX_OWN_GATE
     }
 
     /// The worker runtime (6d dispatches through it), built the first time it is asked for. Refused while agents are off.
@@ -1229,7 +1242,7 @@ impl App {
         // bhishma-332 L1 and bhishma on #337 (L1, L2): the Start checks, under the launching lock so the check and the
         // spawn are one step. Every launch of this engine passes here: a start, a resume and the approval-only resume.
         // A Claude launch is the classic engine's; a plain Codex one is checked by its own harness (D2, `GateKind::plain`).
-        self.start_gate(GateKind::plain(engine))?;
+        self.start_gate(GateKind::plain(engine, self.plain_codex_own_gate()))?;
         // A session whose process is already running is never launched again: `start_session` would replace its live control
         // session and `resume_session` would rotate its nonce before the spawn is refused, leaving the original run without
         // its control session. Checked under the launching lock, before anything is read or changed (#80 review).
@@ -3466,9 +3479,9 @@ pub(crate) const PLAIN_CODEX_OWN_GATE: bool = true;
 
 impl GateKind<'static> {
     /// The checks for a start with no worker picks on `engine` (`launch_kind`: a start, a resume, an approval's resume).
-    pub(crate) fn plain(engine: Engine) -> Self {
+    pub(crate) fn plain(engine: Engine, codex_own_gate: bool) -> Self {
         match engine {
-            Engine::Codex if PLAIN_CODEX_OWN_GATE => GateKind::Seated(&[Engine::Codex]),
+            Engine::Codex if codex_own_gate => GateKind::Seated(&[Engine::Codex]),
             _ => GateKind::Classic,
         }
     }
@@ -3516,8 +3529,8 @@ fn gate_verdict(pf: &Value, kind: GateKind<'_>) -> Result<(), Value> {
 /// `start_for`: whether a start with no worker picks on each engine would pass the gate now, by engine id, worked out
 /// by the same `gate_verdict` the launch runs, so the window can never enable a Start the core refuses or hold one it
 /// allows. `start_enabled` stays the classic answer. Agents off (the startup git baseline) holds every engine.
-fn start_for(pf: &Value, agents_off: bool) -> Value {
-    let m: serde_json::Map<String, Value> = PLAIN_ENGINES.iter().map(|e| (e.id().to_string(), json!(!agents_off && gate_verdict(pf, GateKind::plain(*e)).is_ok()))).collect();
+fn start_for(pf: &Value, agents_off: bool, codex_own_gate: bool) -> Value {
+    let m: serde_json::Map<String, Value> = PLAIN_ENGINES.iter().map(|e| (e.id().to_string(), json!(!agents_off && gate_verdict(pf, GateKind::plain(*e, codex_own_gate)).is_ok()))).collect();
     Value::Object(m)
 }
 
