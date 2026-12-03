@@ -355,7 +355,7 @@ export const S = {
       onWhy: "Agents are kept inside your project folder.",
       // The sandbox is the boundary; the guard is the second line. Said plainly, with its Terminal way behind Details.
       guardWhy: "The sandbox is on. Vajra's guard, which also stops risky commands, is not on yet, so a run can't start.",
-      guardDetails: "Turn the guard on with Terminal",
+      guardDetails: "Repair the guard in Terminal and keep your sandbox setting",
       recoveredBroken: "An interrupted change couldn't be confirmed or undone. Open to see what to do",
       recoveredUndone: "An interrupted change was undone. Open to turn it on again",
       weakenedWord: "Weakened",

@@ -615,13 +615,13 @@ function RelayCard({ item, onSettled }: { item: Relay; onSettled: () => void }) 
   );
 }
 
-/** `setupHref`: setup is unfinished, so Start is held and the card links to the step that needs you. */
+/** Classic proposals need Setup. Seated proposals defer to the checks for their effective seat harnesses. */
 function Proposals({ items, target, setupHref }: { items: InboxItem[]; target: Target; setupHref?: string }) {
   if (items.length === 0) return null;
   return (
     <section className="v-props" aria-label={S.dg.proposals}>
       <p className="v-props__lede">{S.dg.proposalLede}</p>
-      {items.map((p) => <ProposalCard key={p.id} item={p} target={target} setupHref={setupHref} />)}
+      {items.map((p) => <ProposalCard key={p.id} item={p} target={target} setupHref={p.seats_card ? undefined : setupHref} />)}
     </section>
   );
 }

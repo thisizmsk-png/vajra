@@ -1005,6 +1005,22 @@ fn a_passing_status_does_not_authorize_an_ask_after_hook_registration_fails() {
 }
 
 #[test]
+fn globally_disabled_hooks_refuse_status_and_ask_even_with_a_passing_doctor() {
+    let t = Tmp::new();
+    let app = t.app();
+    assert_eq!(app.lead_status(RUN_ID).unwrap()["available"], true);
+    let settings = t.home().join(".claude/settings.json");
+    std::fs::write(&settings, r#"{"disableAllHooks":true}"#).unwrap();
+    let status = app.lead_status(RUN_ID).unwrap();
+    assert_eq!(status["available"], false, "{status}");
+    assert_eq!(status["action"], "open_setup", "{status}");
+    assert!(status["read_only_reason"].as_str().unwrap().contains("disabled all hooks"), "{status}");
+    let error = app.ask_lead(RUN_ID, "hi").unwrap_err();
+    assert_eq!(code(&error), "lead_guard_missing");
+    assert!(t.files("stdin.").is_empty());
+}
+
+#[test]
 fn the_status_says_unavailable_when_the_guard_script_is_missing_or_the_agent_cli_is_not_found() {
     let t = Tmp::new();
     let app = t.app();

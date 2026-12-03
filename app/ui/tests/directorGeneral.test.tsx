@@ -788,6 +788,15 @@ describe("a run drafted by the Director-General", () => {
     expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).not.toBe("true");
     expect(screen.queryByRole("link", { name: S.dg.setup.open })).toBeNull();
   });
+
+  it("lets a seated proposal reach its launch gate while Setup reports a classic check", async () => {
+    const item = proposal({ seats_card: { max_in_flight: 1, seats: [], evidence: { seat: null, trust: "guarded" } } });
+    const { f } = mount({ start_proposal: { action_id: "x", state: "done" } }, cur({ proposals: [item], setup: true, setupNext: "other" }));
+    const card = await screen.findByRole("article", { name: S.dg.proposal });
+    expect(screen.getByText(S.dg.setup.next.other)).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: S.dg.start }));
+    await waitFor(() => expect(f.calls.some((call) => call.cmd === "start_proposal")).toBe(true));
+  });
 });
 
 // V07: a long conversation can be read from its first turn, a page at a time, without losing the reader's place.

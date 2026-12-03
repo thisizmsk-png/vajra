@@ -122,6 +122,8 @@ describe("setup: five steps, the one that needs you is open", () => {
     boot({ ...ALL_READY, sandbox });
     await pickFirstRepo();
     expect(await within(rowHead(W.safety.title)).findByText(W.word.warn)).toBeTruthy();
+    expect(screen.getByText(W.safety.guardDetails)).toBeTruthy();
+    expect(screen.getByText(HOOKS_OFF.fix)).toBeTruthy();
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
   });
 

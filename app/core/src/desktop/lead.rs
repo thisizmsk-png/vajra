@@ -1548,6 +1548,11 @@ impl App {
         if !std::fs::metadata(&script).is_ok_and(|m| m.is_file()) {
             return Err(miss("pre-tool-use.sh is missing"));
         }
+        match crate::providers::install::sandbox::effective_hooks_disabled(&self.home) {
+            Ok(false) => {}
+            Ok(true) => return Err(miss("Claude Code has disabled all hooks, including Vajra's guard.")),
+            Err(()) => return Err(miss("Could not read the Claude Code settings to verify that Vajra's hooks are enabled.")),
+        }
         self.doctor_ok(allow_cached_doctor)?;
         let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
         if get("HOME").is_none_or(|h| h.is_empty()) {
