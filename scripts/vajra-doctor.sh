@@ -72,12 +72,14 @@ import sys
 
 dirs = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
-def read_at(directory, name, cap):
+def read_at(directory, name, cap, *, allowed_modes=None):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     with os.fdopen(fd, "rb") as file:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError("unsafe file")
+        if allowed_modes is not None and stat.S_IMODE(info.st_mode) not in allowed_modes:
+            raise ValueError("unsafe file permissions")
         data = file.read(cap + 1)
         if len(data) > cap:
             raise ValueError("oversized file")
@@ -92,7 +94,7 @@ try:
     else:
         skills = os.open("skills", dirs, dir_fd=claude)
         skill = os.open("vajra", dirs, dir_fd=skills)
-    key = b"".join(read_at(state, ".hmac-key", 256).split())
+    key = b"".join(read_at(state, ".hmac-key", 256, allowed_modes=(0o600, 0o400)).split())
     signature = b"".join(read_at(state, "manifest.sig", 256).split())
     manifest = read_at(skill, "manifest.json", 8 << 20)
     if not re.fullmatch(rb"[0-9a-f]{64}", key):
@@ -214,10 +216,16 @@ else
 fi
 
 # --- HMAC key and signature ---------------------------------------------------------
+key_mode_ok=0
 if [ -f "$KEY" ]; then
   mode="$(stat -c %a "$KEY" 2>/dev/null || stat -f %Lp "$KEY" 2>/dev/null)"
   if tr -d '[:space:]' < "$KEY" | grep -Eq '^[0-9a-f]{64}$'; then pass "HMAC key: present, 256-bit"; else fail "HMAC key: empty or malformed (run scripts/install.sh)"; fi
-  if [ "$mode" = "600" ] || [ "$mode" = "400" ]; then pass "HMAC key: mode $mode"; else fail "HMAC key: mode $mode, want 600"; fi
+  if [ "$mode" = "600" ] || [ "$mode" = "400" ]; then
+    key_mode_ok=1
+    pass "HMAC key: mode $mode"
+  else
+    fail "HMAC key: mode $mode, want 600"
+  fi
 else
   fail "HMAC key: missing (run scripts/install.sh)"
 fi
@@ -229,7 +237,7 @@ MISS="$(missing_agents "$REQ" "$AGENTS_DIR")"
 linked_checkout=""
 agent_digests=""
 restore_python=0
-if [ -n "$MISS" ] && system_python_configured && "$PYTHON3" -I -c 'pass' >/dev/null 2>&1; then
+if [ -n "$MISS" ] && [ "$key_mode_ok" = 1 ] && system_python_configured && "$PYTHON3" -I -c 'pass' >/dev/null 2>&1; then
   restore_python=1
   if [ -L "$SKILL" ]; then
     linked_checkout="$(cd -P -- "$SKILL" 2>/dev/null && pwd -P)" || linked_checkout=""
@@ -306,7 +314,7 @@ else
   if [ -z "$MISS" ]; then pass "agents: all $(printf '%s\n' $REQ | wc -l | tr -d ' ') agents the workflows use are in ~/.claude/agents"
   else
     fail "agents missing from ~/.claude/agents (the workflows need them): $MISS; $AGENTS_FIX"
-    if [ "$integrity_ok" = 1 ] && [ "$restore_python" = 0 ]; then
+    if [ "$integrity_ok" = 1 ] && [ "$key_mode_ok" = 1 ] && [ "$restore_python" = 0 ]; then
       printf '      To enable verified restores for the named agents, %s. Then rerun this doctor for the targeted restore instructions.\n' "$(python_install_hint)"
     fi
     restore_note=0

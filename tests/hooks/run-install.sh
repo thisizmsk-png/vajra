@@ -173,6 +173,14 @@ out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
 [[ "$out" == *"FAIL  integrity:"* && "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor suppresses terminal repair when integrity verification fails" $?
 mv "$TEST_HOME/saved.sig" "$VS/manifest.sig"
 
+chmod 644 "$VS/.hmac-key"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"FAIL  HMAC key: mode 644"* && "$out" == *"PASS  integrity:"* &&
+  "$out" != *"Restore arjuna in Terminal:"* && "$out" != *"Restore arjuna manually"* &&
+  "$out" != *"To enable verified restores"* ]]
+check "doctor withholds verified restore guidance when the signing key is readable by others" $?
+chmod 600 "$VS/.hmac-key"
+
 # In this isolated fixture, replace the manifest at the instant the full
 # integrity check succeeds. The doctor must still use the authenticated digest.
 cp "$SKILL/manifest.json" "$TEST_HOME/original-manifest.json"
