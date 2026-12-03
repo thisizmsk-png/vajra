@@ -10,7 +10,7 @@ import { api, onTransportReset } from "../ipc";
 import type { Preflight } from "../ipc";
 import { parseProviderList } from "../providerContract";
 import type { ProviderInfo } from "../providerContract";
-import { parseSandboxPlan } from "../sandboxContract";
+import { parseSandboxPlan, sandboxRecovery } from "../sandboxContract";
 import type { SandboxAnswer, SandboxResult } from "../sandboxContract";
 import { parseSetupList } from "../setupContract";
 import type { SetupList } from "../setupContract";
@@ -100,7 +100,7 @@ export function refreshFacts(): Promise<void> {
         set({
           sandbox: r.ok ? r.value : null,
           hookRepairPending: r.ok && r.value.kind === "plan" ? r.value.plan.blocks.includes("hooks") : facts.hookRepairPending,
-          sandboxRecovered: r.ok ? r.value.recovered ?? facts.sandboxRecovered : facts.sandboxRecovered,
+          sandboxRecovered: r.ok ? sandboxRecovery(facts.sandboxRecovered, r.value) : facts.sandboxRecovered,
         });
         return r.ok ? r.value : undefined;
       }, () => { if (live()) set({ sandbox: null }); }),
@@ -116,7 +116,7 @@ export function refreshFacts(): Promise<void> {
         if (!live()) return;
         if (answer?.ok) {
           guardPlan = answer.value;
-          if (answer.value.recovered) set({ sandboxRecovered: answer.value.recovered });
+          set({ sandboxRecovered: sandboxRecovery(facts.sandboxRecovered, answer.value) });
         }
       }
       let hookRepairPending = facts.hookRepairPending;

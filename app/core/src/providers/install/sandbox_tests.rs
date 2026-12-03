@@ -857,6 +857,7 @@ fn incomplete_doctor_pass_lines_cannot_confirm_apply_verify_or_recovery() {
         }));
         assert!(crashed.is_err());
         let journal = std::fs::read(h.journal()).unwrap();
+        assert_eq!(recovery_pending(&h.data()), Some(true));
         for output in &partial {
             let doctor = || Doctor::from_output(output);
             let r = recover(&h.home(), &h.data(), &doctor).unwrap();
@@ -870,7 +871,7 @@ fn incomplete_doctor_pass_lines_cannot_confirm_apply_verify_or_recovery() {
         }
         let completed = if include_sandbox { both } else { hooks_only };
         assert_eq!(recover(&h.home(), &h.data(), &completed).unwrap().outcome, "applied");
-        assert!(!h.journal().exists());
+        assert_eq!(recovery_pending(&h.data()), Some(false));
     }
 }
 

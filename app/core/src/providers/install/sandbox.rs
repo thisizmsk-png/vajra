@@ -1075,6 +1075,15 @@ fn clear_journal(data: &Path) {
     let _ = std::fs::remove_file(data.join(BACKUPS).join(JOURNAL));
 }
 
+/// The caller holds the recovery slot. An unreadable journal path leaves its state unknown.
+pub(crate) fn recovery_pending(data: &Path) -> Option<bool> {
+    match std::fs::symlink_metadata(data.join(BACKUPS).join(JOURNAL)) {
+        Ok(_) => Some(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
 /// Put the old state back: the old bytes, or no file when there was none. With no earlier file, only a file holding
 /// exactly what this apply wrote is removed (bhishma L3): one the owner's own tools wrote since is left alone, as is
 /// a link. True when the old state is confirmed or what is there isn't this apply's.

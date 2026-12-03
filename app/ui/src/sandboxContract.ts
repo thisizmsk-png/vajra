@@ -15,7 +15,7 @@ export interface SandboxChange { block: Block; path: string; op: ChangeOp; befor
 export interface SandboxWarning { path: string; code: string; value: unknown }
 export const isHookNote = (warning: SandboxWarning): boolean => warning.code === "hook_runs_vajra";
 export interface SandboxPlan { settings: string; policy: string; hooks: string | null; exists: boolean; changes: SandboxChange[]; blocks: Block[]; warnings: SandboxWarning[]; hash: string }
-export type SandboxAnswer = ({ kind: "plan"; plan: SandboxPlan; busy: boolean } | { kind: "manual"; code: string }) & { recovered?: SandboxResult };
+export type SandboxAnswer = ({ kind: "plan"; plan: SandboxPlan; busy: boolean } | { kind: "manual"; code: string }) & { recovered?: SandboxResult; recoveryPending?: boolean };
 
 export type SandboxOutcome = "applied" | "not_active" | "rolled_back" | "broken";
 const OUTCOMES: readonly SandboxOutcome[] = ["applied", "not_active", "rolled_back", "broken"];
@@ -31,7 +31,10 @@ export function parseSandboxPlan(v: unknown): ParseResult<SandboxAnswer> {
   if (!obj(v) || typeof v.schema !== "string") return { ok: false, reason: "malformed", detail: "not a sandbox plan" };
   if (schemaMajor(v.schema, "sandbox_plan") !== 1) return { ok: false, reason: "unsupported_version", detail: v.schema };
   const recovered = obj(v.recovered) ? parseSandboxResult(v.recovered) ?? undefined : undefined;
-  const extra = recovered ? { recovered } : {};
+  const extra = {
+    ...(recovered ? { recovered } : {}),
+    ...(typeof v.recovery_pending === "boolean" ? { recoveryPending: v.recovery_pending } : {}),
+  };
   if (text(v.manual, 64)) return { ok: true, value: { kind: "manual", code: v.manual, ...extra } };
   const p = v.plan;
   if (!obj(p) || !text(p.settings, 4096) || !text(p.policy, 4096) || typeof p.exists !== "boolean" || !Array.isArray(p.changes)) return { ok: false, reason: "invalid", detail: "plan" };
@@ -51,6 +54,11 @@ export function parseSandboxPlan(v: unknown): ParseResult<SandboxAnswer> {
   }
   const hooks = text(p.hooks, 4096) ? p.hooks : null;
   return { ok: true, value: { kind: "plan", plan: { settings: p.settings, policy: p.policy, hooks, exists: p.exists, changes, blocks, warnings, hash: p.hash }, busy: v.busy === true, ...extra } };
+}
+
+/** Keep the last outcome unless a new result arrives or the core confirms an interrupted recovery no longer exists. */
+export function sandboxRecovery(previous: SandboxResult | null, answer: SandboxAnswer): SandboxResult | null {
+  return answer.recovered ?? (answer.recoveryPending === false && previous?.reason === "doctor_interrupted" ? null : previous);
 }
 
 export function parseSandboxResult(v: unknown): SandboxResult | null {

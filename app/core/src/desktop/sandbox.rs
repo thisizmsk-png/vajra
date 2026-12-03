@@ -53,20 +53,24 @@ impl App {
     pub fn sandbox_plan_mode(&self, include_sandbox: bool, project_id: Option<&str>) -> Res {
         // Recovery only with the in-flight slot AND the engine exclusion, so no run launches and no terminal opens
         // while it may write the settings file (bhishma-327 L4). Either held elsewhere: try again next plan.
-        let recovered = self.consents.begin(sandbox::ID).ok().and_then(|_slot| {
+        let (recovered, recovery_pending) = self.consents.begin(sandbox::ID).ok().and_then(|_slot| {
             let _excl = match self.engine_excl.try_write() {
                 Ok(g) => g,
                 Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
                 Err(std::sync::TryLockError::WouldBlock) => return None,
             };
-            self.sandbox_recover()
-        });
+            let recovered = self.sandbox_recover();
+            Some((recovered, sandbox::recovery_pending(&self.data)))
+        }).unwrap_or_default();
         let mut out = match self.sandbox_offer(include_sandbox, project_id) {
             Offer::Plan(p) => json!({ "schema": sandbox::SCHEMA, "plan": p.plan, "busy": self.sandbox_busy() }),
             Offer::Manual(code) => json!({ "schema": sandbox::SCHEMA, "manual": code }),
         };
         if let Some(r) = recovered {
             out["recovered"] = serde_json::to_value(r).map_err(|e| fail("internal", e))?;
+        }
+        if let Some(pending) = recovery_pending {
+            out["recovery_pending"] = json!(pending);
         }
         Ok(out)
     }

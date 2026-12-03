@@ -7,7 +7,7 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { Button, Text } from "../../../components/ui/base";
 import { S } from "../../../strings";
 import { api, isIpcError } from "../../ipc";
-import { diffLines, isHookNote, parseSandboxPlan, parseSandboxResult } from "../../sandboxContract";
+import { diffLines, isHookNote, parseSandboxPlan, parseSandboxResult, sandboxRecovery } from "../../sandboxContract";
 import type { SandboxAnswer, SandboxPlan, SandboxResult, SandboxWarning } from "../../sandboxContract";
 import { noteSandboxApply, useFacts } from "../../welcome/facts";
 import { LoadingRows, Problem, problemDetail } from "../states";
@@ -32,7 +32,7 @@ export function useSandboxPlan(on = true) {
   const reload = useCallback((): Promise<void> => api.sandboxPlan().then((v) => {
     const r = parseSandboxPlan(v);
     setS((prev) => r.ok
-      ? { answer: r.value, error: "", recovered: r.value.recovered ?? prev.recovered }
+      ? { answer: r.value, error: "", recovered: sandboxRecovery(prev.recovered, r.value) }
       : { answer: null, error: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable, recovered: prev.recovered });
   }, (e) => setS((prev) => ({ answer: null, error: problemDetail(e), recovered: prev.recovered }))), []);
   useEffect(() => { if (on) void reload(); }, [on, reload]);
