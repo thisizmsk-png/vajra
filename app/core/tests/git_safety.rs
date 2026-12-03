@@ -399,6 +399,23 @@ fn a_global_conditional_include_is_judged_against_the_repository() {
 }
 
 #[test]
+fn a_global_conditional_include_matches_a_local_remote_url() {
+    let t = T::new();
+    let (repo, _) = hostile_repo(&t);
+    t.git(&repo, &["config", "--add", "remote.team.origin.url", "https://example.invalid/other"]);
+    t.git(&repo, &["config", "--add", "remote.team.origin.url", "https://example.invalid/team/project"]);
+    fs::write(t.home().join("ignores"), "new.txt\n").unwrap();
+    fs::write(t.home().join("work.inc"), "[core]\n\texcludesFile = ~/ignores\n").unwrap();
+    fs::write(
+        t.home().join(".gitconfig"),
+        "[includeIf \"hasconfig:remote.*.url:https://example.invalid/team/**\"]\n\tpath = ~/work.inc\n",
+    ).unwrap();
+    let listed = ok(&t.bridge(), &repo, &["ls-files", "--others", "--exclude-standard"]);
+    assert!(!listed.contains("new.txt"), "the remote URL conditional include did not apply: {listed}");
+    assert!(t.marks().is_empty(), "{:?}", t.marks());
+}
+
+#[test]
 fn a_linked_checkout_is_not_held_to_the_main_checkouts_worktree_setting() {
     // Codex P2 on #347: git applies the common config's `core.worktree` to the main checkout only, so a repo that sets
     // it to the main checkout still has working linked checkouts.

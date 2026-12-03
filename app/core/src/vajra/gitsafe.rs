@@ -121,12 +121,14 @@ fn passed(key: &str) -> bool {
     }
 }
 
-/// The repository format a private common dir's config must name, from the effective config.
+/// Repository metadata used to prepare the private common dir.
 #[derive(Debug, Default, PartialEq)]
 struct Format {
     extensions: Vec<(&'static str, String)>,
     /// `core.worktree`, never passed on: only checked against the top level (`isolate`).
     worktree: Option<String>,
+    /// Used only to evaluate the user's global conditional includes.
+    remote_urls: Vec<String>,
 }
 
 /// Parse `config --list -z` (`key LF value NUL`, or `key NUL` for a bare boolean) into the passed pairs and the
@@ -139,7 +141,8 @@ fn parse(out: &[u8]) -> Option<(Vec<(String, String)>, Format)> {
     }
     let (mut pairs, mut fmt) = (Vec::new(), Format::default());
     for item in pieces {
-        let (key, value) = item.split_once('\n').unwrap_or((item, "true"));
+        let entry = item.split_once('\n');
+        let (key, value) = entry.unwrap_or((item, "true"));
         if key.is_empty() {
             return None;
         }
@@ -159,6 +162,8 @@ fn parse(out: &[u8]) -> Option<(Vec<(String, String)>, Format)> {
             fmt.extensions.push((name, v));
         } else if lower == "core.worktree" {
             fmt.worktree = Some(value.to_string());
+        } else if entry.is_some() && lower.strip_prefix("remote.").is_some_and(|rest| rest.ends_with(".url")) {
+            fmt.remote_urls.push(value.to_string());
         } else if passed(key) {
             pairs.push((key.to_string(), value.to_string()));
         }
@@ -370,10 +375,9 @@ fn read_local(git: &Path, common: &Path, home: Option<&Path>, dir: &Path, deadli
     Ok((pairs, fmt))
 }
 
-/// The user's global config, includes followed, with `gitdir:` and `onbranch:` conditions judged against this
-/// repository (Codex P2 on #347): `GIT_DIR` is the real git dir, while `GIT_COMMON_DIR` is the private dir, whose
-/// `config` holds only the format, so the repo's own config and its includes are never read. Must run after the
-/// private dir's `config` and links are in place.
+/// The user's global config, includes followed. The real `GIT_DIR` supplies the gitdir and branch context.
+/// The private `GIT_COMMON_DIR` supplies the repository format and captured remote URLs for `hasconfig:`
+/// conditions. Git never opens the repository's own config or follows its includes.
 fn read_global(git: &Path, gitdir: &Path, home: Option<&Path>, dir: &Path, deadline: Instant) -> Result<Vec<(String, String)>, Output> {
     let out = config_list(git, home, dir, &[("GIT_DIR", gitdir), ("GIT_COMMON_DIR", dir)], &[], deadline)?;
     Ok(parse(&out).ok_or_else(unreadable)?.0)
@@ -429,7 +433,31 @@ pub fn isolate(git: &Path, cwd: &Path, home: Option<&Path>, scratch: Option<&Pat
             return Err(not_run("the repository's work tree is not the folder asked about", false));
         }
     }
-    write_new(&dir.join("config"), format_config(&fmt).as_bytes()).map_err(fail)?;
+    let config = dir.join("config");
+    let format = format_config(&fmt);
+    if fmt.remote_urls.is_empty() {
+        write_new(&config, format.as_bytes()).map_err(fail)?;
+    } else {
+        // Git matches URL values independently of the remote name, so use one fixed subsection.
+        // Quote the values so they cannot add any config keys or includes.
+        let mut context = format.clone();
+        context.push_str("[remote \"isolation\"]\n");
+        for url in &fmt.remote_urls {
+            context.push_str("\turl = \"");
+            for ch in url.chars() {
+                match ch {
+                    '\\' => context.push_str("\\\\"),
+                    '"' => context.push_str("\\\""),
+                    '\n' => context.push_str("\\n"),
+                    '\t' => context.push_str("\\t"),
+                    '\u{0008}' => context.push_str("\\b"),
+                    _ => context.push(ch),
+                }
+            }
+            context.push_str("\"\n");
+        }
+        write_new(&config, context.as_bytes()).map_err(fail)?;
+    }
     for name in LINKED {
         let real = common.join(name);
         if std::fs::symlink_metadata(&real).is_ok() {
@@ -438,6 +466,12 @@ pub fn isolate(git: &Path, cwd: &Path, home: Option<&Path>, scratch: Option<&Pat
     }
     // Global first, then local, as git's own order (a later entry wins).
     let mut pairs = read_global(git, &gitdir, home, &dir, deadline)?;
+    if !fmt.remote_urls.is_empty() {
+        // The isolated read itself needs only the format. Replace the context before launching it.
+        let format_only = dir.join("format-config");
+        write_new(&format_only, format.as_bytes()).map_err(fail)?;
+        std::fs::rename(format_only, config).map_err(fail)?;
+    }
     pairs.extend(local);
     pin_excludes(&mut pairs, home, &dir);
     let mut env: Vec<(String, OsString)> = vec![
