@@ -99,20 +99,23 @@ PY
 # through links, or onto any existing destination entry.
 safe_agent_restore() {
   [ -x "$PYTHON3" ] || return 1
-  "$PYTHON3" -I - "$HOME" "$1" "$2" "$3" <<'PY'
+  "$PYTHON3" -I - "$HOME" "$1" "$2" "$3" "$4" <<'PY'
 import hashlib
 import os
 import stat
 import sys
 
-home, name, expected, checkout = sys.argv[1:]
+home, name, expected, checkout, destination = sys.argv[1:]
 dirs = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 try:
     claude = os.open(".claude", dirs, dir_fd=os.open(home, dirs))
-    try:
-        agents = os.open("agents", dirs, dir_fd=claude)
-    except FileNotFoundError:
-        agents = None
+    if destination:
+        agents = os.open(destination, dirs)
+    else:
+        try:
+            agents = os.open("agents", dirs, dir_fd=claude)
+        except FileNotFoundError:
+            agents = None
     if agents is not None:
         try:
             os.stat(name, dir_fd=agents, follow_symlinks=False)
@@ -285,10 +288,18 @@ else
       printf '%s\n' '      To enable verified restores for the named agents, install Apple Command Line Tools with xcode-select --install. Then rerun this doctor for the targeted restore instructions.'
     fi
     restore_note=0
+    linked_agents=""
+    if [ -L "$AGENTS_DIR" ]; then
+      linked_agents="$(cd -P -- "$AGENTS_DIR" 2>/dev/null && pwd -P)" || linked_agents=""
+    fi
     for agent in $MISS; do
       [ "$integrity_ok" = 1 ] && [ -n "$agent_digests" ] || break
       expected="$(printf '%s\n' "$agent_digests" | jq -er --arg p "bundled-agents/$agent.md" '.[$p] | strings')" || continue
-      safe_agent_restore "$agent.md" "$expected" "$linked_checkout" || continue
+      safe_agent_restore "$agent.md" "$expected" "$linked_checkout" "$linked_agents" || continue
+      if [ -n "$linked_agents" ]; then
+        printf '      Restore %s manually from the verified source. Check that the agents link still points to the real folder %q and that the destination is clear, then copy only %q to %q.\n' "$agent" "$linked_agents" "${linked_checkout:-$SKILL}/bundled-agents/$agent.md" "$linked_agents/$agent.md"
+        continue
+      fi
       if [ -n "$linked_checkout" ]; then
         printf '      Restore %s manually from the verified checkout. Check that the source and destination have not changed, then copy only %q to %q. Create the agents folder if needed.\n' "$agent" "$linked_checkout/bundled-agents/$agent.md" "$AGENTS_DIR/$agent.md"
         continue

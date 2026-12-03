@@ -163,6 +163,13 @@ impl Dir {
         Ok(Stat::of(&s))
     }
 
+    /// Can the owner add an entry through this directory descriptor?
+    pub fn can_create_entries(&self) -> bool {
+        self.stat().is_ok_and(|s| s.mode & 0o300 == 0o300)
+            // SAFETY: the descriptor is open and "." is a terminated C string.
+            && unsafe { libc::faccessat(self.raw(), c".".as_ptr(), libc::W_OK | libc::X_OK, 0) == 0 }
+    }
+
     /// The entry `name` here, without following a link; None when it doesn't exist.
     pub fn stat_at(&self, name: &str) -> io::Result<Option<Stat>> {
         let n = c(name)?;

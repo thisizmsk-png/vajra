@@ -191,6 +191,14 @@ mkdir "$TEST_HOME/redirected-agents"
 ln -s "$TEST_HOME/redirected-agents" "$HOME/.claude/agents"
 out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
 [[ "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor refuses a linked destination directory" $?
+[[ "$out" == *"PASS  integrity:"* && "$out" == *"Restore arjuna manually from the verified source."*"agents link still points to the real folder"* &&
+  "$out" == *"bundled-agents/arjuna.md"*"redirected-agents/arjuna.md"* && ! -e "$TEST_HOME/redirected-agents/arjuna.md" ]];
+check "doctor names the verified source and real linked destination for manual restore" $?
+ln -s "$TEST_HOME/nonexistent-agent" "$TEST_HOME/redirected-agents/arjuna.md"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" != *"Restore arjuna in Terminal:"* && "$out" != *"Restore arjuna manually"* ]];
+check "doctor refuses an occupied name inside a linked destination directory" $?
+rm "$TEST_HOME/redirected-agents/arjuna.md"
 rm "$HOME/.claude/agents"
 mkdir "$HOME/.claude/agents"
 ln -s "$TEST_HOME/redirected-agents/arjuna.md" "$HOME/.claude/agents/arjuna.md"

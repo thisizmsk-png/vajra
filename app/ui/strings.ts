@@ -1599,7 +1599,7 @@ export const S = {
     placedKeepLabel: (name: string) => `Keep ${name} as yours and stop listing it`,
     placedOffer: "Add back on next install",
     restoreAgents: "Removed bundled agents",
-    agentDestinationOccupied: (path: string) => `Repair can't add the agent at ${path}. Clear the entry or fix its containing folder, then check again.`,
+    agentDestinationOccupied: (path: string) => `Repair can't add the agent at ${path}. Make sure the path is clear and its folder is writable, then check again.`,
     placedOfferLabel: (name: string) => `Add ${name} back on the next engine install`,
     placedFailed: "Couldn't save that choice.",
     engineNote: {

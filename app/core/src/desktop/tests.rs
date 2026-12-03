@@ -6232,7 +6232,7 @@ fn setup_names_changed_placed_entries_and_the_owner_keeps_or_offers_them() {
 #[test]
 fn setup_preserves_restore_for_a_missing_required_agent_with_an_occupied_destination() {
     use crate::providers::install::engine::placed;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
     let app = t.app();
@@ -6255,6 +6255,15 @@ fn setup_preserves_restore_for_a_missing_required_agent_with_an_occupied_destina
     assert_eq!(code(&error), "agent_destination_occupied");
     assert!(placed::load(&data).agents["arjuna.md"].mine);
     fs::remove_file(&destination).unwrap();
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o500)).unwrap();
+    let read_only = app.setup_list().unwrap()["engine"].clone();
+    let error = app.setup_placed("agent", "arjuna.md", "offer").unwrap_err();
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(read_only["agents_missing"], 1);
+    assert_eq!(read_only["agents_occupied"], json!(["arjuna.md"]));
+    assert_eq!(read_only["agents_to_restore"], json!([]));
+    assert_eq!(code(&error), "agent_destination_occupied");
+    assert!(placed::load(&data).agents["arjuna.md"].mine);
     assert_eq!(app.setup_list().unwrap()["engine"]["required_agents_to_restore"], json!(["arjuna.md"]));
     app.setup_placed("agent", "arjuna.md", "offer").unwrap();
     assert!(!placed::load(&data).agents.contains_key("arjuna.md"));

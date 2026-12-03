@@ -178,6 +178,18 @@ fn an_agent_or_skill_the_user_already_has_is_never_replaced() {
     assert!(w.skills().join("testing/SKILL.md").is_file());
 }
 
+#[test]
+fn a_read_only_agents_folder_is_excluded_from_the_install_plan() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new("read-only-agents", GOOD);
+    std::fs::create_dir_all(w.agents()).unwrap();
+    std::fs::set_permissions(w.agents(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let blocked = w.plan();
+    std::fs::set_permissions(w.agents(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(adds(&blocked).0.is_empty());
+    assert_eq!(adds(&w.plan()).0, ["arjuna.md", "bhima.md"]);
+}
+
 /// A failed install is rolled back exactly: what it added is gone, what the user had stays.
 #[test]
 fn a_failed_install_takes_away_exactly_what_it_added() {

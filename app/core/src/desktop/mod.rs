@@ -1529,7 +1529,7 @@ impl App {
             return Err(fail("bad_request", "not an entry name"));
         }
         if !keep && which == placed::Which::Agent && !extras::agent_destination_vacant(&self.home, name) {
-            return Err(fail("agent_destination_occupied", "Clear the agent destination before choosing Add back."));
+            return Err(fail("agent_destination_occupied", "Make sure the agent path is clear and its folder is writable before choosing Add back."));
         }
         let found = placed::decide(&self.data, which, name, keep).map_err(|e| fail("io", e))?;
         if !found {

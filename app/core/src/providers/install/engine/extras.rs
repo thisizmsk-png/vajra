@@ -108,12 +108,20 @@ fn agents_dir(claude: &Dir, uid: u32) -> Result<AgentsDir, Refused> {
     }
 }
 
+fn agent_placement_dir(claude: &Dir, uid: u32) -> Result<AgentsDir, Refused> {
+    Ok(match agents_dir(claude, uid)? {
+        AgentsDir::Absent if !claude.can_create_entries() => AgentsDir::Unmanaged,
+        AgentsDir::Ours(dir) if !dir.can_create_entries() => AgentsDir::Unmanaged,
+        dir => dir,
+    })
+}
+
 fn restore_dir(home: &std::path::Path) -> AgentsDir {
     let uid = super::place::uid();
     match Dir::open_path(home, uid) {
         Ok(home) => match home.open_dir(".claude") {
-            Ok(claude) => agents_dir(&claude, uid).unwrap_or(AgentsDir::Unmanaged),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => AgentsDir::Absent,
+            Ok(claude) => agent_placement_dir(&claude, uid).unwrap_or(AgentsDir::Unmanaged),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && home.can_create_entries() => AgentsDir::Absent,
             Err(_) => AgentsDir::Unmanaged,
         },
         Err(_) => AgentsDir::Unmanaged,
@@ -137,7 +145,7 @@ pub(crate) fn agent_destination_vacant(home: &std::path::Path, name: &str) -> bo
 /// What an install would add now. Read only. `claude` and `skills` are None when those folders don't exist yet (then
 /// everything is missing).
 pub fn missing(claude: Option<&Dir>, skills: Option<&Dir>, uid: u32, s: &Shipped) -> Result<Missing, Refused> {
-    let agents = match claude.map(|c| agents_dir(c, uid)).transpose()? {
+    let agents = match claude.map(|c| agent_placement_dir(c, uid)).transpose()? {
         None | Some(AgentsDir::Absent) => s.agents.keys().cloned().collect(),
         Some(AgentsDir::Unmanaged) => Vec::new(),
         Some(AgentsDir::Ours(d)) => {
@@ -281,7 +289,7 @@ fn skill_unchanged(parent: &Dir, name: &str, k: &StagedSkill) -> bool {
 pub fn missing_after_recovery(claude: Option<&Dir>, skills: Option<&Dir>, uid: u32, s: &Shipped, recovering: Option<&Added>) -> Result<Missing, Refused> {
     let mut out = missing(claude, skills, uid, s)?;
     if let Some(added) = recovering {
-        if let Some(AgentsDir::Ours(dir)) = claude.map(|c| agents_dir(c, uid)).transpose()? {
+        if let Some(AgentsDir::Ours(dir)) = claude.map(|c| agent_placement_dir(c, uid)).transpose()? {
             for (name, agent) in &added.agents {
                 if s.agents.contains_key(name) && agent.unchanged(&dir, name) {
                     out.agents.push(name.clone());
