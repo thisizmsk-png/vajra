@@ -1136,33 +1136,43 @@ fn empty_managed_files_are_empty_policy_but_malformed_files_fail() {
 }
 
 #[test]
-fn only_the_selected_profile_or_file_can_supply_a_policy_helper() {
-    let settings = |v: Value| v.as_object().unwrap().clone();
-    let helper = json!({"path": "/usr/local/bin/claude-policy"});
-    let file = || Ok(settings(json!({"policyHelper": helper})));
-    let remote = settings(json!({"managedSourcesBehavior": "merge", "model": "sonnet"}));
-    let profile = ManagedProfile { guard: settings(json!({"policyHelper": helper})), ..Default::default() };
-    assert_eq!(managed_sources_restrict_guard(&remote, &profile, file), Ok(false));
-    assert_eq!(managed_sources_restrict_guard(&Map::new(), &profile, file), Ok(true));
-    assert_eq!(managed_sources_restrict_guard(&Map::new(), &ManagedProfile::default(), file), Ok(true));
-    let model_only = ManagedProfile { guard: settings(json!({"managedSourcesBehavior": "merge"})), has_other_policy: true };
-    assert_eq!(managed_sources_restrict_guard(&Map::new(), &model_only, file), Ok(false));
-    assert_eq!(managed_sources_restrict_guard(&remote, &profile, || Ok(settings(json!({"disableAllHooks": true})))), Ok(true));
-}
-
-#[test]
-fn selected_managed_source_takes_priority_over_lower_guard_policy() {
-    let absent = Map::new();
-    let settings = |v: Value| v.as_object().unwrap().clone();
-    let profile = ManagedProfile { guard: settings(json!({"disableAllHooks": false})), ..Default::default() };
-    let file = || Ok(settings(json!({"disableAllHooks": true, "allowManagedHooksOnly": true})));
-    assert_eq!(managed_sources_restrict_guard(&absent, &profile, || panic!("file source is skipped")), Ok(false));
-    assert_eq!(managed_sources_restrict_guard(&absent, &ManagedProfile::default(), file), Ok(true));
-    let remote = settings(json!({"allowManagedHooksOnly": true}));
-    assert_eq!(managed_sources_restrict_guard(&remote, &profile, file), Ok(true));
-    let merged = ManagedProfile { guard: settings(json!({"disableAllHooks": false, "managedSourcesBehavior": "merge"})), ..Default::default() };
-    assert_eq!(managed_sources_restrict_guard(&absent, &merged, file), Ok(true));
-    assert_eq!(managed_sources_restrict_guard(&absent, &merged, || Ok(settings(json!({"disableAllHooks": true})))), Ok(false));
+fn managed_guard_policy_matrix() {
+    let h = Home::new();
+    let base = h.root.join("managed-settings.json");
+    let empty = "{}";
+    let hooks_off = r#"{"disableAllHooks":true}"#;
+    let hooks_on = r#"{"disableAllHooks":false}"#;
+    let managed_only = r#"{"allowManagedHooksOnly":true}"#;
+    let helper = r#"{"policyHelper":{"path":"/usr/local/bin/claude-policy"}}"#;
+    let remote_merge = r#"{"managedSourcesBehavior":"merge","model":"sonnet"}"#;
+    let profile_merge = r#"{"managedSourcesBehavior":"merge","disableAllHooks":false}"#;
+    let profile_mode_only = r#"{"managedSourcesBehavior":"merge"}"#;
+    let cases = [
+        // Each case pairs remote policy and profile values with the presence of any other forced profile key.
+        ("zero-byte file", empty, empty, false, Some(""), Ok(false)),
+        ("malformed nonempty file", empty, empty, false, Some("{"), Err(())),
+        ("profile wins over file", empty, hooks_on, false, None, Ok(false)),
+        ("remote wins over profile", managed_only, hooks_on, false, None, Ok(true)),
+        ("file supplies the policy", empty, empty, false, Some(hooks_off), Ok(true)),
+        ("remote merge shadows helpers", remote_merge, helper, false, Some(helper), Ok(false)),
+        ("selected profile supplies helper", empty, helper, false, None, Ok(true)),
+        ("selected file supplies helper", empty, empty, false, Some(helper), Ok(true)),
+        ("model-only profile shadows file helper", empty, profile_mode_only, true, Some(helper), Ok(false)),
+        ("merge includes file guard keys", remote_merge, helper, false, Some(hooks_off), Ok(true)),
+        ("merge keeps higher Boolean", empty, profile_merge, false, Some(hooks_off), Ok(false)),
+        ("merge keeps stricter lock", empty, profile_merge, false, Some(managed_only), Ok(true)),
+        ("quoted hook disable is ignored", empty, empty, false, Some(r#"{"disableAllHooks":"false"}"#), Ok(false)),
+        ("malformed customization locks hooks", empty, empty, false, Some(r#"{"strictPluginOnlyCustomization":"true"}"#), Ok(true)),
+    ];
+    for (name, remote, profile, has_other_policy, file, expected) in cases {
+        let remote = serde_json::from_str(remote).unwrap();
+        let profile = ManagedProfile { guard: serde_json::from_str(profile).unwrap(), has_other_policy };
+        let result = managed_sources_restrict_guard(&remote, &profile, || {
+            std::fs::write(&base, file.expect("the lower file source must be skipped")).unwrap();
+            file_guard_policy(&h.root)
+        });
+        assert_eq!(result, expected, "{name}");
+    }
 }
 
 #[test]
