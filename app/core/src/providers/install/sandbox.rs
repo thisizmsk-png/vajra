@@ -650,40 +650,23 @@ pub fn hooks_disabled(home: &Path) -> bool {
     }
 }
 
-#[derive(Default, Deserialize)]
-pub(crate) struct EffectiveHooks {
-    #[serde(rename = "disableAllHooks", default)]
-    disabled: Value,
-    #[serde(default)]
-    hooks: EffectiveHookGroups,
-}
-
-#[derive(Default, Deserialize)]
-struct EffectiveHookGroups {
-    #[serde(rename = "PreToolUse", default)]
-    pre_tool_use: Vec<Value>,
-}
-
-impl EffectiveHooks {
-    pub(crate) fn disabled(&self) -> bool {
-        self.disabled != Value::Bool(false) && !self.disabled.is_null()
+/// Compare every required matcher and handler using the same in-memory merge as the editable preview.
+/// Claude Code can use a linked settings file even though the editor refuses to replace it.
+pub(crate) fn check_effective_hooks(home: &Path, hooks_enabled_override: bool) -> Result<(), &'static str> {
+    let unread = "Could not read the Claude Code settings to verify that Vajra's hooks are enabled.";
+    let mut settings: Map<String, Value> = read_settings(&home.join(SETTINGS), None).map_err(|_| unread)?.unwrap_or_default();
+    if !hooks_enabled_override && settings.get(HOOKS_OFF).is_some_and(|v| v != &Value::Bool(false) && !v.is_null()) {
+        return Err("Claude Code has disabled all hooks, including Vajra's guard.");
     }
-
-    /// Use the same matcher-and-handler comparison as the Setup merge for the worker guard.
-    pub(crate) fn worker_guard_matches(&self) -> bool {
-        let expected: Value = serde_json::from_slice(Pinned::BUILT.hooks).expect("bundled Vajra hooks are JSON");
-        let Some(expected) = expected["hooks"]["PreToolUse"].as_array() else { return false };
-        let guards = |groups: &[Value]| vajra_pairs(groups).into_iter().filter(|(_, h)| {
-            h.get("command").and_then(Value::as_str).and_then(hook_script).as_deref() == Some("hooks/pre-tool-use.sh")
-        }).collect::<Vec<_>>();
-        let expected = guards(expected);
-        !expected.is_empty() && guards(&self.hooks.pre_tool_use) == expected
+    let expected: Value = serde_json::from_slice(Pinned::BUILT.hooks).expect("bundled Vajra hooks are JSON");
+    let want = expected["hooks"].as_object().expect("bundled Vajra hooks contain event groups");
+    let mut changes = Vec::new();
+    merge_hooks_with_override(&mut settings, want, &mut changes, hooks_enabled_override).map_err(|_| unread)?;
+    if changes.is_empty() {
+        Ok(())
+    } else {
+        Err("The Vajra hook matchers or handlers no longer match the engine's guard settings.")
     }
-}
-
-/// Read the effective settings for guard checks. Claude Code can use a linked file; the editor refuses to replace it.
-pub(crate) fn effective_hooks(home: &Path) -> Result<EffectiveHooks, ()> {
-    read_effective_hooks(&home.join(SETTINGS))
 }
 
 /// Project-local overrides live at the main Git checkout, including launches from a subdirectory or linked worktree.
@@ -957,10 +940,6 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
 #[cfg(not(target_os = "macos"))]
 fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
     Ok(ManagedProfile::default())
-}
-
-fn read_effective_hooks(path: &Path) -> Result<EffectiveHooks, ()> {
-    read_settings(path, None).map(Option::unwrap_or_default)
 }
 
 fn read_settings<T: serde::de::DeserializeOwned>(path: &Path, empty_file: Option<T>) -> Result<Option<T>, ()> {
@@ -1301,7 +1280,7 @@ pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_m
 }
 
 /// Finish an apply a crash cut short (bhishma L3). No journal: `None`. When the settings file no longer holds what
-/// that apply wrote, it never landed or someone changed it since: the journal is dropped and nothing else is done.
+/// that apply wrote, keep the current settings, drop the journal and report that it was superseded.
 /// Otherwise the doctor decides, as it would have: confirmed keeps the change, anything else puts the old state back
 /// from the backup (checked against the journal's hash). The caller holds the apply's in-flight slot.
 pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<Applied> {
@@ -1321,7 +1300,7 @@ pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() ->
     let now = fsx::read_nofollow_capped(&path, SETTINGS_CAP).ok();
     let Some(now) = now.filter(|b| sha(b) == j.after) else {
         clear_journal(data);
-        return None;
+        return Some(Applied { guard_only: j.guard_only, outcome: "rolled_back", reason: Some("settings_changed"), backup: None, doctor: None });
     };
     let name_ok = |n: &str| n.starts_with("settings-") && n.ends_with(".json") && !n.contains('/') && !n.contains("..");
     let backup = j.backup.as_deref().filter(|n| name_ok(n)).map(|n| dir.join(n));

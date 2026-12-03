@@ -6687,6 +6687,31 @@ fn setup_requires_effective_hooks_without_changing_the_classic_launch_gate() {
 }
 
 #[test]
+fn setup_does_not_clear_a_stale_post_tool_matcher_on_linked_settings() {
+    let t = Tmp::new();
+    let app = t.app();
+    let stock = crate::providers::install::sandbox::Pinned::BUILT.hooks;
+    let mut stale: Value = serde_json::from_slice(stock).unwrap();
+    stale["hooks"]["PostToolUse"][0]["matcher"] = json!("StaleMatcher");
+    let path = t.home().join(".claude/settings.json");
+    let target = t.0.join("dotfiles-settings.json");
+    let check = || {
+        let report = app.setup_preflight(None).unwrap();
+        report["rows"].as_array().unwrap().iter().find(|row| row["name"] == "hooks registered").unwrap().clone()
+    };
+    fs::write(&path, stale.to_string()).unwrap();
+    assert_eq!(check()["ok"], false);
+    fs::rename(&path, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let row = check();
+    assert_eq!(row["ok"], false, "{row}");
+    assert!(row["detail"].as_str().unwrap().contains("matchers or handlers"));
+    fs::write(&target, stock).unwrap();
+    assert_eq!(check()["ok"], true);
+    assert_eq!(crate::providers::install::sandbox::current(&t.home()).unwrap_err(), "settings_link");
+}
+
+#[test]
 fn setup_checks_the_selected_projects_local_guard_override() {
     let t = Tmp::new();
     let app = t.app();

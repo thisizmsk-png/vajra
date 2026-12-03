@@ -748,13 +748,7 @@ impl App {
         if hooks_enabled_override {
             row["hooks_enabled_override"] = json!(true);
         }
-        let settings = || match sandbox::effective_hooks(&self.home) {
-            Ok(hooks) if hooks.disabled() && !hooks_enabled_override => Err("Claude Code has disabled all hooks, including Vajra's guard.".to_string()),
-            Ok(hooks) if hooks.worker_guard_matches() => Ok(()),
-            Ok(_) => Err("The worker guard's PreToolUse matcher no longer matches Vajra's policy.".to_string()),
-            Err(()) => Err("Could not read the Claude Code settings to verify that Vajra's hooks are enabled.".to_string()),
-        };
-        if let Err(detail) = settings() {
+        if let Err(detail) = sandbox::check_effective_hooks(&self.home, hooks_enabled_override) {
             row["ok"] = json!(false);
             row["detail"] = json!(detail);
             report["start_enabled"] = json!(false);

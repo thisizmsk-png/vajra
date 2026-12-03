@@ -325,6 +325,23 @@ describe("one approval for the sandbox and the guard hooks", () => {
 });
 
 describe("Settings > Providers > OS sandbox", () => {
+  it("restores review controls after a newer save supersedes an interrupted recovery", async () => {
+    let superseded = false;
+    setTransport(fakeIpc({ sandbox_plan: () => ({
+      ...PLAN,
+      recovered: superseded ? { outcome: "rolled_back", reason: "settings_changed" }
+        : { outcome: "broken", reason: "doctor_interrupted" },
+    }) }).transport);
+    render(<SandboxPanel />);
+    const panel = within(screen.getByRole("region", { name: C.title }));
+    expect(await panel.findByText(C.doctorInterrupted)).toBeTruthy();
+    superseded = true;
+    fireEvent.click(panel.getByRole("button", { name: C.checkAgain }));
+    expect(await panel.findByText(C.settingsChanged)).toBeTruthy();
+    expect(panel.getByRole("button", { name: C.review })).toBeTruthy();
+    expect(panel.queryByText(C.doctorInterrupted)).toBeNull();
+  });
+
   it("offers a read-only retry when crash recovery is waiting for a complete doctor result", async () => {
     let complete = false;
     const f = fakeIpc({ sandbox_plan: () => ({

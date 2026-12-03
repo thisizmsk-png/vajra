@@ -910,8 +910,12 @@ fn a_crashed_apply_the_doctor_still_rejects_is_rolled_back_from_the_backup() {
 fn a_crashed_apply_whose_file_changed_since_or_whose_backup_is_wrong_is_never_written_over() {
     let h = Home::new();
     crashed(&h, Some(&json!({"model": "a"})));
+    let interrupted = recover(&h.home(), &h.data(), &|| Doctor::read("", None)).unwrap();
+    assert_eq!(interrupted.reason, Some("doctor_interrupted"));
+    assert!(h.journal().exists());
     std::fs::write(h.settings(), "{\"edited\": 1}").unwrap();
-    assert!(recover(&h.home(), &h.data(), &neither).is_none());
+    let superseded = recover(&h.home(), &h.data(), &|| panic!("newer settings superseded the journal")).unwrap();
+    assert_eq!((superseded.outcome, superseded.reason), ("rolled_back", Some("settings_changed")));
     assert_eq!(std::fs::read_to_string(h.settings()).unwrap(), "{\"edited\": 1}");
     assert!(!h.journal().exists(), "a stale journal is dropped");
     // The backup no longer matches the journal: broken, and the new file (the safe direction) stays.

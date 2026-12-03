@@ -586,6 +586,24 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
   });
 
+  it("clears an interrupted recovery blocker after a newer settings save", async () => {
+    let superseded = false;
+    boot({ ...ALL_READY, extra: {
+      sandbox_plan: () => ({
+        ...SBX_ON,
+        recovered: superseded ? { outcome: "rolled_back", reason: "settings_changed" }
+          : { outcome: "broken", reason: "doctor_interrupted" },
+      }),
+    } });
+    await pickFirstRepo();
+    expect(await screen.findByText(S.sandbox.doctorInterrupted)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    superseded = true;
+    fireEvent.click(screen.getByRole("button", { name: W.retry }));
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(screen.queryByText(S.sandbox.doctorInterrupted)).toBeNull();
+  });
+
   it("clears a pending repair when fresh guard checks verify linked settings", async () => {
     let linked = false;
     const repair = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [
