@@ -42,6 +42,14 @@ missing_agents() { # workflows-dir agents-dir -> space-separated missing names
 }
 AGENTS_FIX="in Vajra Desktop, open Settings > Providers > Set up. For a removed bundled agent, choose Add back on next install, then Repair. Install any other named agents individually."
 
+python_install_hint() {
+  case "$(uname -s)" in
+    Darwin) printf '%s' 'install Apple Command Line Tools with xcode-select --install' ;;
+    Linux) printf '%s' 'install your distribution package that provides /usr/bin/python3 (often named python3)' ;;
+    *) printf '%s' 'install the system Python 3 package that provides /usr/bin/python3' ;;
+  esac
+}
+
 # Authenticate the exact bytes we parse, independently of the full-tree
 # check. Keep only bundled-agent entries for later restore guidance.
 authenticated_agent_digests() {
@@ -151,7 +159,7 @@ warn() { printf 'WARN  %s\n' "$1"; WARNS=$((WARNS + 1)); }
 for dep in bash git jq openssl; do
   if command -v "$dep" >/dev/null 2>&1; then pass "dependency: $dep"; else fail "dependency: $dep not found. Vajra's hooks use only the root-owned /usr/bin, /bin, /usr/sbin and /sbin: a $dep in /opt/homebrew/bin, /usr/local/bin, ~/.local/bin, ~/.nix-profile/bin or an asdf/mise shim is never run, because a same-uid worker can replace it (macOS 15+ ships /usr/bin/jq)"; fi
 done
-if [ -x "$PYTHON3" ]; then pass "dependency: python3"; else warn "dependency: python3 not found at $PYTHON3: the router, atman and the knowledge prime are off. Vajra uses only /usr/bin/python3 (xcode-select --install provides it); a python3 elsewhere is not used"; fi
+if [ -x "$PYTHON3" ]; then pass "dependency: python3"; else warn "dependency: python3 not found at $PYTHON3: the router, atman and the knowledge prime are off. Vajra uses only /usr/bin/python3. To enable it, $(python_install_hint)."; fi
 HAVE_JQ=0; command -v jq >/dev/null 2>&1 && HAVE_JQ=1
 
 # --- Skill files --------------------------------------------------------------
@@ -285,7 +293,7 @@ else
   else
     fail "agents missing from ~/.claude/agents (the workflows need them): $MISS; $AGENTS_FIX"
     if [ "$integrity_ok" = 1 ] && [ -z "$agent_digests" ] && ! "$PYTHON3" -I -c 'pass' >/dev/null 2>&1; then
-      printf '%s\n' '      To enable verified restores for the named agents, install Apple Command Line Tools with xcode-select --install. Then rerun this doctor for the targeted restore instructions.'
+      printf '      To enable verified restores for the named agents, %s. Then rerun this doctor for the targeted restore instructions.\n' "$(python_install_hint)"
     fi
     restore_note=0
     linked_agents=""

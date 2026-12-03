@@ -135,14 +135,23 @@ restore="$(printf '%s\n' "$out" | sed -n 's/^      Restore arjuna in Terminal: /
 cp "$SKILL/manifest.json" "$TEST_HOME/with-python-manifest.json"
 cp "$VS/manifest.sig" "$TEST_HOME/with-python.sig"
 cp "$SKILL/scripts/vajra-doctor.sh" "$TEST_HOME/with-python-doctor.sh"
-awk '/^PYTHON3=/ { print "PYTHON3=\"$HOME/unavailable-python3\""; next } { print }' \
-  "$TEST_HOME/with-python-doctor.sh" > "$SKILL/scripts/vajra-doctor.sh"
-VAJRA_OPERATOR_SIGN=1 bash "$SKILL/scripts/generate-manifest.sh" >/dev/null 2>&1
-out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
-[[ "$out" == *"PASS  integrity:"* && "$out" == *"arjuna"* &&
-  "$out" == *"verified restores for the named agents"*"xcode-select --install"*"rerun this doctor"* &&
-  "$out" != *"Restore arjuna in Terminal:"* && "$out" != *"Restore arjuna manually"* ]];
-check "doctor explains how to enable verified targeted restores without system Python" $?
+for platform in Darwin Linux; do
+  case "$platform" in
+    Darwin) hint="xcode-select --install"; wrong_hint="distribution package" ;;
+    Linux) hint="distribution package that provides /usr/bin/python3"; wrong_hint="xcode-select --install" ;;
+  esac
+  awk -v os="$platform" '
+    /^PYTHON3=/ { print "PYTHON3=\"$HOME/unavailable-python3\""; next }
+    index($0, "case \"$(uname -s)\" in") { print "  case " os " in"; next }
+    { print }
+  ' "$TEST_HOME/with-python-doctor.sh" > "$SKILL/scripts/vajra-doctor.sh"
+  VAJRA_OPERATOR_SIGN=1 bash "$SKILL/scripts/generate-manifest.sh" >/dev/null 2>&1
+  out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+  [[ "$out" == *"PASS  integrity:"* && "$out" == *"arjuna"* &&
+    "$out" == *"verified restores for the named agents"*"$hint"*"rerun this doctor"* &&
+    "$out" != *"$wrong_hint"* && "$out" != *"Restore arjuna in Terminal:"* && "$out" != *"Restore arjuna manually"* ]];
+  check "doctor explains verified targeted restores without system Python on $platform" $?
+done
 mv "$TEST_HOME/with-python-doctor.sh" "$SKILL/scripts/vajra-doctor.sh"
 mv "$TEST_HOME/with-python-manifest.json" "$SKILL/manifest.json"
 mv "$TEST_HOME/with-python.sig" "$VS/manifest.sig"
