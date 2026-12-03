@@ -7,8 +7,8 @@ import { Button, Input, Text } from "../../components/ui/base";
 import { S } from "../../strings";
 import { api } from "../ipc";
 import { OneClick, Steps } from "../screens/settings/SetupPanel";
-import { Recovered, SandboxSheet } from "../screens/settings/SandboxSheet";
-import type { SandboxResult } from "../sandboxContract";
+import { Recovered, SandboxSheet, SandboxWarnings } from "../screens/settings/SandboxSheet";
+import type { SandboxResult, SandboxWarning } from "../sandboxContract";
 import { Problem } from "../screens/states";
 import { openSignIn } from "../terminal/TerminalDock";
 import type { EngineRow } from "../setupContract";
@@ -227,7 +227,7 @@ export function EngineBody({ engine, reload, why = C.engine.why, label }: { engi
 /** `guardOff`: the Start checks say Vajra's own guard is not registered (a run can't start), whatever the sandbox says.
  *  `line` is the Terminal way to turn it on, kept under Details. The sandbox itself is advisory (owner, 2 Dec): off reads
  *  as a recommendation with the honest proof wording, never as a blocker. */
-export function SafetyBody({ sandbox, guardOff, line, recovered, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; guardOff: boolean; line: string; recovered: SandboxResult | null; last?: SandboxResult | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult) => void }) {
+export function SafetyBody({ sandbox, warnings = [], guardOff, line, recovered, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; warnings?: SandboxWarning[]; guardOff: boolean; line: string; recovered: SandboxResult | null; last?: SandboxResult | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult) => void }) {
   // After an apply the sheet stays, so what the check said (and the restart note) is still readable once the step reads
   // On. An applied change folds itself under "What changed" (G1, vajra-87), so it no longer reads like one to approve.
   const [applied, setApplied] = useState(false);
@@ -238,6 +238,7 @@ export function SafetyBody({ sandbox, guardOff, line, recovered, last = null, re
     return (
       <>
         <Text variant="body-sm" muted>{C.safety.onWhy}</Text>
+        <SandboxWarnings warnings={warnings} />
         {recovered && <Recovered r={recovered} />}
       </>
     );

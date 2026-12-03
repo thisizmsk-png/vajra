@@ -242,7 +242,10 @@ impl App {
     pub(super) fn prepare_seats(&self, p: &Proposal, opts: &StartOptions) -> Result<(String, u64, Value, String), Value> {
         let Some(seats) = &p.seats else { return Err(fail("not_found", "this proposal has no seats")) };
         let (seats, user) = apply_overrides(seats, &opts.overrides)?;
-        let refusals = self.seat_env.refusals(&p.project, &seats.checks());
+        let checks = seats.checks();
+        let harnesses: Vec<_> = checks.iter().filter_map(|c| launch::harness_of(&c.choice.account)).collect();
+        self.start_gate(super::GateKind::Seated(&harnesses))?;
+        let refusals = self.seat_env.refusals(&p.project, &checks);
         if !refusals.is_empty() {
             return Err(Self::worker_unavailable(refusals));
         }

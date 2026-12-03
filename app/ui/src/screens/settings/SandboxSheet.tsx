@@ -7,8 +7,8 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { Button, Text } from "../../../components/ui/base";
 import { S } from "../../../strings";
 import { api, isIpcError } from "../../ipc";
-import { diffLines, parseSandboxPlan, parseSandboxResult } from "../../sandboxContract";
-import type { SandboxAnswer, SandboxPlan, SandboxResult } from "../../sandboxContract";
+import { diffLines, isHookNote, parseSandboxPlan, parseSandboxResult } from "../../sandboxContract";
+import type { SandboxAnswer, SandboxPlan, SandboxResult, SandboxWarning } from "../../sandboxContract";
 import { noteSandboxApply, useFacts } from "../../welcome/facts";
 import { LoadingRows, Problem, problemDetail } from "../states";
 import "./sandbox.css";
@@ -55,11 +55,8 @@ export function sandboxState(a: SandboxAnswer | null, last?: SandboxResult["outc
   if (a.kind === "manual") return a.code === "engine_missing" ? "needsEngine" : "off";
   if (a.plan.changes.length > 0) return "off";
   // bhishma-327 L4: Vajra's rules are all in, but the owner's own settings weaken them: never plainly On.
-  return a.plan.warnings.some((w) => !NOTES.has(w.code)) ? "weakened" : "on";
+  return a.plan.warnings.some((w) => !isHookNote(w)) ? "weakened" : "on";
 }
-
-/** Plan warnings that are notes, not holes: a kept hook of yours that also runs a Vajra hook (bhishma-335 N3). */
-const NOTES = new Set(["hook_runs_vajra"]);
 
 /** The sheet. `start` opens it on its plan at once (the Director-General's action); `done` fires after an apply with
  *  its result; `reload` (the setup step's refresh, same shape as the engine's one-click sheet) runs after any apply. */
@@ -105,7 +102,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
       <>
         {recovered}
         <Text variant="body-sm" muted>{C.already}</Text>
-        <Warnings p={p} />
+        <SandboxWarnings warnings={p.warnings} />
         {s.at === "plan" && verify && (
           <div className="v-setup__actions">
             <Button size="sm" onClick={() => void apply(p)} disabled={s.busy}>{C.verify}</Button>
@@ -159,7 +156,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
         ))}
       </pre>
       <Text variant="body-sm" muted>{C.merge}</Text>
-      <Warnings p={p} />
+      <SandboxWarnings warnings={p.warnings} />
       {s.at === "plan" && s.busy && <Text variant="body-sm">{C.busy}</Text>}
       {s.at === "plan" && (
         <div className="v-setup__actions">
@@ -176,12 +173,17 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
   );
 }
 
-/** The user's own settings the change keeps that leave this app's socket open to a sandboxed command. */
-function Warnings({ p }: { p: SandboxPlan }) {
-  if (p.warnings.length === 0) return null;
+export function SandboxWarnings({ warnings }: { warnings: SandboxWarning[] }) {
+  if (warnings.length === 0) return null;
   return (
     <ul className="v-sbx__warnings" role="list">
-      {p.warnings.map((w, i) => <li key={i}><Text as="span" variant="body-sm">{C.warning[w.code] ?? C.warningOther}</Text> <code className="v-prov__path">{w.path}</code></li>)}
+      {warnings.map((w, i) => (
+        <li key={i}>
+          <Text as="span" variant="body-sm">{C.warning[w.code] ?? C.warningOther}</Text>{" "}
+          <code className="v-prov__path">{w.path}</code>
+          {isHookNote(w) && typeof w.value === "string" && <code className="v-prov__path v-sbx__command">{w.value}</code>}
+        </li>
+      ))}
     </ul>
   );
 }
@@ -232,6 +234,7 @@ export function SandboxPanel() {
         {/* No second retry box on the page: "Review the change" below reads the plan again. */}
         {sb.error && <Text variant="body-sm" muted>{`${C.failed} ${sb.error}`}</Text>}
         {sb.recovered && <Recovered r={sb.recovered} />}
+        {state === "on" && !applied && sb.answer?.kind === "plan" && <SandboxWarnings warnings={sb.answer.plan.warnings} />}
         {(state !== "on" || applied) && <SandboxSheet verify={last !== null} done={(r) => { setApplied(true); noteSandboxApply(r); void sb.afterApply(r); }} />}
       </div>
     </section>

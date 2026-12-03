@@ -683,7 +683,7 @@ fn claude_is_resolved_to_an_absolute_path_once() {
     let app = t.app();
     app.lead.set_bin(None);
     assert_eq!(code(&app.ask_lead(RUN_ID, "hi").unwrap_err()), "claude_not_found");
-    assert_eq!(app.lead_status(RUN_ID).unwrap()["read_only_reason"], "claude not found");
+    assert_eq!(app.lead_status(RUN_ID).unwrap()["read_only_reason"], super::NO_AGENT_CLI);
 }
 
 /// Opening the app must not read the user PATH: that read waits for the login shell (up to `userpath::FIRST_WAIT`),
@@ -988,16 +988,26 @@ fn the_status_says_unavailable_with_a_fix_before_an_ask_the_doctor_would_refuse(
 }
 
 #[test]
-fn the_status_says_unavailable_when_the_guard_script_is_missing_or_claude_is_not_found() {
+fn the_status_says_unavailable_when_the_guard_script_is_missing_or_the_agent_cli_is_not_found() {
     let t = Tmp::new();
     let app = t.app();
+    let pid = app.projects.find_by_path(&t.repo()).unwrap().unwrap().id;
+    let before = app.new_conversation_for_project(&pid).unwrap();
     std::fs::remove_file(t.home().join(super::GUARD_SCRIPT)).unwrap();
     let st = app.lead_status(RUN_ID).unwrap();
     assert_eq!((st["available"].as_bool(), st["action"].as_str()), (Some(false), Some("open_setup")), "{st}");
     assert!(st["read_only_reason"].as_str().unwrap().contains("pre-tool-use.sh"), "{st}");
+    for status in [st, app.lead_status_for_project(&pid).unwrap()] {
+        assert_eq!(status["stream"], before["stream"]);
+        assert_eq!(status["generation"], before["generation"]);
+    }
     app.lead.set_bin(None);
     let st = app.lead_status(RUN_ID).unwrap();
-    assert_eq!((st["available"].as_bool(), st["action"].as_str()), (Some(false), Some("install_claude")), "{st}");
+    assert_eq!((st["available"].as_bool(), st["action"].as_str()), (Some(false), Some("open_setup")), "{st}");
+    assert_eq!(st["stream"], before["stream"]);
+    // Not tied to one agent CLI by name: the reason and the fix are harness-neutral.
+    let words = format!("{} {}", st["read_only_reason"], st["fix"]);
+    assert!(!words.to_lowercase().contains("claude"), "{words}");
 }
 
 #[test]

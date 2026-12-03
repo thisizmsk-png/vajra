@@ -74,6 +74,16 @@ describe("diffLines", () => {
 });
 
 describe("state of the sandbox", () => {
+  it("identifies the retained hook in Settings with the sandbox On", async () => {
+    const command = "bash my-wrapper.sh && bash pre-tool-use.sh";
+    const f = fakeIpc({ sandbox_plan: { ...PLAN, plan: { ...PLAN.plan, changes: [], warnings: [{ path: "hooks.PreToolUse", code: "hook_runs_vajra", value: command }] } } });
+    setTransport(f.transport);
+    render(<SandboxPanel />);
+    expect(await screen.findByText(command)).toBeTruthy();
+    expect(screen.getByText(C.state.on)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.apply })).toBeNull();
+  });
+
   it("is on only when nothing is left to change, and a missing engine is its own state", () => {
     const r = parseSandboxPlan({ ...PLAN, plan: { ...PLAN.plan, changes: [] } });
     expect(sandboxState(r.ok ? r.value : null)).toBe("on");

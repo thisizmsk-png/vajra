@@ -102,9 +102,9 @@ doctor passes; a doctor that fails outright answers `reason: "doctor_failed"` (s
 sandbox is advisory here as everywhere (owner, 2 Dec): with it off the Director-General answers, the guard is the layer
 that keeps workers out of its files, and run records say the key is guarded, not yet sandboxed. `lead_status` runs the
 same preconditions before anyone types (the doctor at most once a minute while it passes) and answers `available: false`
-with `read_only_reason`, a `fix` in words and an `action` (`open_setup` or `install_claude`) whenever an ask would be
-refused, so the header never reads "waiting for a question" for an ask that would fail (`app/core/src/desktop/lead.rs`,
-`orchestrator_status`, `ask_preconditions`, `doctor_ok`).
+with `read_only_reason`, a `fix` in words and `action: "open_setup"` whenever an ask would be refused. The status
+keeps the conversation's stream and generation so the transcript remains readable while sending is disabled
+(`app/core/src/desktop/lead.rs`, `orchestrator_status`, `ask_preconditions`, `doctor_ok`).
 
 **Turning the sandbox and the guard hooks on (AC-3.4.10).** Welcome and Settings > Providers offer the same sheet: one
 change, one approval, for two blocks. Setup is done without it: the Safety step reads Off as a warning, never a blocker;

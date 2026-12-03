@@ -105,6 +105,27 @@ beforeEach(() => {
 afterEach(() => { cleanup(); setTransport(); window.location.hash = ""; });
 
 describe("setup: five steps, the one that needs you is open", () => {
+  it("keeps Safety On and identifies the retained hook when nothing needs applying", async () => {
+    const command = "bash my-wrapper.sh && bash pre-tool-use.sh";
+    const sandbox = { ...SBX_ON, plan: { ...SBX_ON.plan, warnings: [{ path: "hooks.PreToolUse", code: "hook_runs_vajra", value: command }] } };
+    boot({ ...ALL_READY, sandbox });
+    await pickFirstRepo();
+    await openSafety();
+    expect(within(rowHead(W.safety.title)).getByText(W.safety.onSummary)).toBeTruthy();
+    expect(await screen.findByText(command)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: S.sandbox.apply })).toBeNull();
+  });
+
+  it("shows the failed doctor detail while Safety remains advisory", async () => {
+    const detail = "FAIL: signing key is missing";
+    boot({ ...ALL_READY, sandbox: SBX_OFF, pre: { start_enabled: false, rows: [...GIT_OK, { name: "vajra doctor", ok: false, detail, fix: "" }] } });
+    await pickFirstRepo();
+    expect(await screen.findByText(detail)).toBeTruthy();
+    expect(within(rowHead(W.safety.title)).getByText(W.safety.offWord)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    expect(screen.getByRole("button", { name: W.retry })).toBeTruthy();
+  });
+
   it("first launch: five steps in order, the folder step open with the repositories found, nothing written", async () => {
     boot();
     await screen.findByRole("heading", { name: W.title });

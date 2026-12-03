@@ -201,6 +201,33 @@ fn a_seated_proposal_is_refused_on_the_rows_its_harnesses_use() {
 }
 
 #[test]
+fn the_codex_check_uses_the_overridden_worker_account_before_approval() {
+    for (draft, selected) in [("codex", "claude"), ("claude", "codex")] {
+        let t = Tmp::new();
+        let (app, pid) = app_for(&t, true);
+        propose(&app, &pid, json!({"workers": [w("w1", "backend", draft)]})).unwrap();
+        let (id, sha) = open_one(&app);
+        let mut rows = crate::desktop::passing_check_rows();
+        rows.iter_mut().find(|r| r.name == "codex").unwrap().ok = false;
+        *crate::lock(&app.test_check_rows) = Some(rows);
+        let opts = StartOptions { overrides: vec![json!({"seat": "w1", "account": selected})], ..StartOptions::default() };
+        let seen = RefCell::new(Vec::new());
+        let result = app.start_proposal_inner(&id, &sha, opts, starter(&seen));
+        if selected == "codex" {
+            assert_eq!(result.unwrap_err()["check"], "codex");
+            assert!(seen.borrow().is_empty());
+            assert!(states(&t).is_empty());
+            assert_eq!(open_one(&app), (id, sha));
+        } else {
+            let receipt = result.unwrap();
+            let worker = receipt["seats"].as_array().unwrap().iter().find(|s| s["seat"] == "w1").unwrap();
+            assert_eq!(worker["requested"]["account"], selected);
+            assert_eq!(seen.borrow().len(), 1);
+        }
+    }
+}
+
+#[test]
 fn every_start_refusal_is_worker_unavailable_before_the_requested_line_and_the_proposal_stays_open() {
     let t = Tmp::new();
     let (app, pid) = app_for(&t, true);

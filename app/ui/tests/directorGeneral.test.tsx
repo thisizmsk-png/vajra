@@ -114,8 +114,9 @@ describe("Director-General conversation", () => {
 
   it("Given an ask would be refused, Then before I type the header says why, the fix is shown with Continue setup, and Send is off", async () => {
     const why = "Vajra's setup isn't finished, so the Director-General can't answer yet.";
-    const { f } = mount({ lead_status: { available: false, busy: false, name: "Director-General", read_only_reason: why, fix: "Finish the steps in Setup, then come back here.", action: "open_setup" } });
+    const { f } = mount({ lead_status: status({ available: false, read_only_reason: why, fix: "Finish the steps in Setup, then come back here.", action: "open_setup" }) });
     expect(await screen.findByText(why)).toBeTruthy();
+    expect(await screen.findByText("Two tasks: the limiter and the docs.")).toBeTruthy();
     expect(screen.getByText("Finish the steps in Setup, then come back here.")).toBeTruthy();
     expect(screen.getAllByRole("link", { name: S.dg.setup.open }).length).toBeGreaterThan(0);
     fireEvent.change(composer(), { target: { value: "Hi" } });

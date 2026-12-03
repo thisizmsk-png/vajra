@@ -262,7 +262,7 @@ fn status_off(why: String) -> Res {
 }
 
 /// `status_off` with what to do (`fix`, in words) and the action the window offers for it (`open_setup` links to the
-/// setup step, `install_claude` to the Claude Code row).
+/// setup step that fixes it). Worded without naming one agent CLI: the Director-General's harness is a setup choice.
 fn status_fix(why: String, fix: &str, action: &str) -> Res {
     let mut v = status_off(why)?;
     v["fix"] = json!(fix);
@@ -270,7 +270,8 @@ fn status_fix(why: String, fix: &str, action: &str) -> Res {
     Ok(v)
 }
 
-const CLAUDE_FIX: &str = "Install Claude Code in Setup, then come back here.";
+const NO_AGENT_CLI: &str = "The Director-General's agent CLI isn't installed.";
+const AGENT_CLI_FIX: &str = "Install it in Setup, then come back here.";
 const SETUP_FIX: &str = "Finish the steps in Setup, then come back here.";
 
 /// `status_off` for a lookup that failed. A store refusal says which, so the window can offer "Add this folder as a
@@ -342,10 +343,17 @@ impl App {
 
     /// The ADR-15 2.1 state of one Director-General.
     fn orchestrator_status(&self, orch: &Orchestrator) -> Res {
-        let off = status_off;
+        let with_conversation = |status: Res| {
+            let mut out = status?;
+            out["project_id"] = json!(orch.id);
+            out["project_name"] = json!(self.projects.get(&orch.id).ok().map(|p| p.name));
+            out["generation"] = json!(orch.generation);
+            out["stream"] = json!(orch.stream());
+            Ok(out)
+        };
         let busy = lock(&self.lead.active).get(&orch.id).map(|a| a.ask_id.clone());
         if self.lead.bin().is_none() {
-            return status_fix("claude not found".into(), CLAUDE_FIX, "install_claude");
+            return with_conversation(status_fix(NO_AGENT_CLI.into(), AGENT_CLI_FIX, "open_setup"));
         }
         // M1 (vajra-174): the cheap preconditions an ask checks before it spawns, read now, so the header says "can't
         // answer" with the fix before the person types rather than after. An ask in flight already passed them.
@@ -354,10 +362,10 @@ impl App {
                 let why = e.detail().unwrap_or_else(|| e.code().to_string());
                 // Agents off (git baseline) has its own fix; the setup step shows the same row.
                 let fix = self.workers.off_fix().filter(|f| !f.is_empty()).unwrap_or(SETUP_FIX);
-                return match e {
+                return with_conversation(match e {
                     LeadError::GuardMissing(_) | LeadError::DoctorFailed => status_fix(why, fix, "open_setup"),
-                    _ => off(why),
-                };
+                    _ => status_off(why),
+                });
             }
         }
         // ADR-15 2.1 states, each with its reason in words.
@@ -369,12 +377,11 @@ impl App {
         };
         let mut out = json!({
             "available": true, "busy": busy.is_some(), "name": orchestrator::NAME, "state": state, "reason": reason,
-            "project_id": orch.id, "project_name": self.projects.get(&orch.id).ok().map(|p| p.name), "generation": orch.generation, "stream": orch.stream(),
         });
         if let Some(id) = busy {
             out["ask_id"] = json!(id);
         }
-        Ok(out)
+        with_conversation(Ok(out))
     }
 
     /// The project whose Director-General is running ask `ask_id`, if one is.

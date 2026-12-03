@@ -118,13 +118,14 @@ impl App {
                 return Err(fail("harness_missing", "this project's default is not Claude Code, so a run without worker picks cannot start; ask for one with worker picks"));
             }
         }
-        // bhishma-332 L1: the Start checks for this proposal's kind, before anything is written, so a refusal leaves the
-        // proposal open; the launch checks again under its lock. A seated one runs on its seats' own harnesses and never
-        // needs the classic engine's rows (#337 review).
-        let harnesses: Vec<crate::adapter::Engine> = p.seats.iter().flat_map(|s| s.checks()).filter_map(|c| crate::providers::launch::harness_of(&c.choice.account)).collect();
-        self.start_gate(if p.seats.is_some() { super::GateKind::Seated(&harnesses) } else { super::GateKind::Classic })?;
-        // Seats: overrides applied, every seat checked again, and `seats.json` written, all before the `requested` line.
-        let prepared = if p.seats.is_some() { Some(self.prepare_seats(&p, &opts)?) } else { None };
+        // Run the checks before recording approval so a refusal leaves the proposal open. For seated runs, check the
+        // effective harnesses inside prepare_seats before writing the seat record.
+        let prepared = if p.seats.is_some() {
+            Some(self.prepare_seats(&p, &opts)?)
+        } else {
+            self.start_gate(super::GateKind::Classic)?;
+            None
+        };
         // Written before anything starts: a crash after this line leaves the proposal decided, never started twice.
         let action = self.proposal_line_with(Decision::Approve, None, &p, DecisionState::Requested, None, None, prepared.as_ref().map(|(_, _, doc, sha)| (doc, sha.as_str())))?;
         let max_in_flight = p.seats.as_ref().map_or(caps::DEFAULT_RUN_WORKERS, |s| s.max_in_flight);

@@ -2,7 +2,7 @@
 // chat's setup line and the Start screen, so they can never disagree about what is left. Pure and small: the shell
 // imports it without loading the setup view.
 import type { Preflight } from "../ipc";
-import type { SandboxAnswer } from "../sandboxContract";
+import { isHookNote } from "../sandboxContract";
 import type { EngineRow } from "../setupContract";
 import { S } from "../../strings";
 import type { Facts } from "./facts";
@@ -31,11 +31,11 @@ export const engineOf = (f: Facts): Read<EngineRow> => (f.setupError ? "failed" 
 
 /** On when the sandbox's plan has nothing left to change; a plan that cannot be made for want of the engine waits for it. */
 export function sandboxOf(f: Facts): Read<Sandbox> {
-  const a: SandboxAnswer | null = f.sandbox;
+  const a = f.sandbox;
   if (!a) return f.settled ? "unknown" : "loading";
   if (a.kind === "manual") return a.code === "engine_missing" ? "needsEngine" : "off";
   if (a.plan.changes.length > 0) return "off";
-  return a.plan.warnings.length > 0 ? "weakened" : "on";
+  return a.plan.warnings.some((w) => !isHookNote(w)) ? "weakened" : "on";
 }
 
 /** The Start checks the five steps already cover: each of these is some step's business, never a second message. */
@@ -62,7 +62,8 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   // that was not made never does. Before the engine, the step already waits for it.
   const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
   const guardOff = m.steps.engine.ready && m.steps.safety.ready && !!hooks && !hooks.ok && hooks.checked !== false;
-  const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory && !COVERED.has(r.name));
+  const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory &&
+    (!COVERED.has(r.name) || (r.name === "vajra doctor" && m.steps.engine.ready && r.checked !== false)));
   if (!guardOff) return { ...m, guardOff, other };
   const summary = m.steps.safety.kind === "pass" ? C.safety.guardSummary : C.safety.guardOffSummary;
   return { ...reStep(m, { ...m.steps.safety, kind: "warn", word: C.word.warn, summary, ready: false }), guardOff, other };

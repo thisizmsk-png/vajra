@@ -400,7 +400,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
           {embedded?.intro}
           {!embedded && ctx.setup && <SetupStep href={setupHref} next={ctx.setupNext ?? "other"} />}
 
-          {st && !available && st.fix && <OffFix fix={st.fix} href={st.action === "open_setup" || st.action === "install_claude" ? setupHref : undefined} />}
+          {st && !available && st.fix && <OffFix fix={st.fix} href={st.action === "open_setup" ? setupHref : undefined} />}
           {agents && <SubAgentList agents={agents} />}
           <div role="log" aria-label={S.dg.transcript} aria-live="polite" className="v-dgv__log">
             {shown.length === 0 && !showEcho && st && (
