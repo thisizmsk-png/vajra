@@ -521,3 +521,16 @@ fn outside_a_repo_the_call_fails_and_runs_nothing() {
     assert_eq!(o.exit(), Some(128), "{o:?}");
     assert!(o.stdout.is_empty());
 }
+
+#[test]
+fn a_separate_git_directory_can_end_in_a_space() {
+    let t = T::new();
+    let repo = t.root.join("repo");
+    let gitdir = t.root.join("metadata ");
+    fs::create_dir(&repo).unwrap();
+    t.git(&repo, &["init", "-q", "--separate-git-dir", gitdir.to_str().unwrap()]);
+    t.git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let expected = t.git(&repo, &["rev-parse", "HEAD"]);
+    let actual = ok(&t.bridge(), &repo, &["rev-parse", "HEAD"]);
+    assert_eq!(actual, expected);
+}

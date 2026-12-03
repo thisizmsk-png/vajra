@@ -300,12 +300,12 @@ fn discover(cwd: &Path) -> Result<Discovered, Output> {
     let top = real.ancestors().find(|a| std::fs::symlink_metadata(a.join(".git")).is_ok()).ok_or_else(none)?.to_path_buf();
     let named = |file: &Path, prefix: &str| -> Option<PathBuf> {
         let text = String::from_utf8(read_capped(file).ok()?).ok()?;
-        let line = text.lines().next()?;
-        let value = line.strip_prefix(prefix)?.trim();
+        // Git removes trailing CR and LF from both pointer files. Spaces are part of the path.
+        let value = text.strip_prefix(prefix)?.trim_end_matches(['\r', '\n']);
         (!value.is_empty()).then(|| PathBuf::from(value))
     };
     let dot = top.join(".git");
-    let gitdir = if dot.is_dir() { dot.clone() } else { top.join(named(&dot, "gitdir:").ok_or_else(none)?) };
+    let gitdir = if dot.is_dir() { dot.clone() } else { top.join(named(&dot, "gitdir: ").ok_or_else(none)?) };
     let gitdir = gitdir.canonicalize().ok().filter(|g| g.is_dir()).ok_or_else(none)?;
     let common = match std::fs::symlink_metadata(gitdir.join("commondir")) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => gitdir.clone(),
