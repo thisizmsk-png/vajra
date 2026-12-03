@@ -1131,8 +1131,7 @@ impl App {
         // bounded by the runs still going. The run itself stays in `runs` for its crew view.
         let runs = lock(&self.runs);
         lock(&self.run_workers).retain(|s, _| runs.contains_key(s) && self.sup.is_running(s).unwrap_or(false));
-        // bhishma on #300, L6: a Run lead's tailer (an open file) lives only as long as its run. An ended run's is
-        // pumped once more, so its stream holds the whole thread, then dropped; `pump_run_lead` never re-opens it.
+        // Give ended Run leads one bounded read per reap until their transcripts are drained and their tailers drop.
         let done: Vec<Run> = runs
             .iter()
             .filter(|(s, r)| !self.sup.is_running(s).unwrap_or(false) && lock(&self.lead_transcripts).contains_key(&r.session_id))
@@ -1143,10 +1142,6 @@ impl App {
         drop(runs);
         for r in done {
             let _ = self.pump_run_lead(&r);
-            let dropped = lock(&self.lead_transcripts).remove(&r.session_id);
-            if let Some(tr) = dropped {
-                lock(&self.lead_positions).insert(r.session_id.clone(), tr.position());
-            }
         }
     }
 
@@ -1990,8 +1985,16 @@ impl App {
             Transcript::new(t, Redactor::default()).scrubbing_secrets()
         });
         tr.absorb(&red);
-        if let Err(e) = tr.pump(&self.bus, &stream) {
-            self.note("transcript_read_failed", &[("kind", e.kind() as u64)]);
+        let may_have_more = match tr.pump_with_backlog(&self.bus, &stream) {
+            Ok((_, may_have_more)) => may_have_more,
+            Err(e) => {
+                self.note("transcript_read_failed", &[("kind", e.kind() as u64)]);
+                false
+            }
+        };
+        if !live && !may_have_more {
+            lock(&self.lead_positions).insert(run.session_id.clone(), tr.position());
+            map.remove(&run.session_id);
         }
         Ok(())
     }

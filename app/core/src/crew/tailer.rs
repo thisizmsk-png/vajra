@@ -26,6 +26,8 @@ pub struct Chunk {
     pub lines: Vec<String>,
     /// The file shrank or was replaced since the last poll.
     pub truncated: bool,
+    /// A full read may have stopped at the cap instead of EOF.
+    pub may_have_more: bool,
 }
 
 pub struct Tailer {
@@ -88,6 +90,7 @@ impl Tailer {
         file.seek(SeekFrom::Start(self.offset))?;
         let mut buf = Vec::new();
         let n = file.take(READ_CAP).read_to_end(&mut buf)?;
+        chunk.may_have_more = n as u64 == READ_CAP;
         self.offset += n as u64;
         let mut rest = buf.as_slice();
         while let Some(i) = rest.iter().position(|&b| b == b'\n') {
@@ -163,6 +166,10 @@ impl Transcript {
     }
 
     pub fn poll(&mut self) -> io::Result<Vec<StreamLine>> {
+        self.poll_with_backlog().map(|(lines, _)| lines)
+    }
+
+    fn poll_with_backlog(&mut self) -> io::Result<(Vec<StreamLine>, bool)> {
         let chunk = self.tailer.poll()?;
         if chunk.truncated {
             self.unrecognized = false;
@@ -188,16 +195,21 @@ impl Transcript {
             }
             out.extend(self.clean(StreamLine { kind: LineKind::Raw, text: line.clone() }));
         }
-        Ok(out)
+        Ok((out, chunk.may_have_more))
     }
 
     /// Poll and push each line to `bus` under `stream`; returns lines pushed.
     pub fn pump(&mut self, bus: &Bus, stream: &str) -> io::Result<usize> {
-        let lines = self.poll()?;
+        self.pump_with_backlog(bus, stream).map(|(count, _)| count)
+    }
+
+    /// Push one capped read and report whether another poll may still have bytes to read.
+    pub(crate) fn pump_with_backlog(&mut self, bus: &Bus, stream: &str) -> io::Result<(usize, bool)> {
+        let (lines, may_have_more) = self.poll_with_backlog()?;
         for l in &lines {
             bus.push(stream, &l.display()).map_err(io::Error::other)?;
         }
-        Ok(lines.len())
+        Ok((lines.len(), may_have_more))
     }
 
     pub fn format_unrecognized(&self) -> bool {

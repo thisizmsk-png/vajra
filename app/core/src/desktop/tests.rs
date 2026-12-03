@@ -1194,10 +1194,17 @@ fn an_ended_runs_run_lead_tailer_is_dropped_after_a_last_read() {
     lock(&app.control).start_session(sid, "20261105-1230").unwrap();
     app.refresh_workers();
     assert!(lock(&app.lead_transcripts).contains_key(sid));
-    // The lead writes one more line, then the run ends before any refresh reads it.
+    // Two capped reads consume padding without finding a newline or emitting a line.
+    let padding = " ".repeat(2 * crate::crew::tailer::READ_CAP as usize);
+    let mut file = fs::OpenOptions::new().append(true).open(&lead).unwrap();
+    std::io::Write::write_all(&mut file, format!("{padding}\n").as_bytes()).unwrap();
     append_echo(&lead, &first, "LAST-WORDS");
     app.sup.kill(&stream).unwrap();
     app.sup.wait(&stream, Duration::from_secs(5)).unwrap();
+    app.reap_runs();
+    assert!(lock(&app.lead_transcripts).contains_key(sid), "the first read still has a backlog");
+    app.reap_runs();
+    assert!(lock(&app.lead_transcripts).contains_key(sid), "the second read still has a backlog");
     app.reap_runs();
     assert!(!lock(&app.lead_transcripts).contains_key(sid), "the ended run's tailer is dropped");
     let rl = format!("rl-{sid}");
