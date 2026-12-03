@@ -1243,22 +1243,34 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(f.calls.find((c) => c.cmd === "setup_plan")?.args).toMatchObject({ id: "engine" });
   });
 
-  it("waits for a targeted restore choice when the only missing agent was deliberately removed", async () => {
+  it("schedules an acknowledged required agent without restoring optional agents before Repair", async () => {
     let scheduled = false;
+    const restoreHash = "cd".repeat(32);
     boot({
-      engine: engineRow(true, { agents_missing: 1, agents_to_restore: ["arjuna.md"], placed: [] }), sandbox: SBX_ON,
+      engine: engineRow(true, {
+        agents_missing: 1, agents_to_restore: ["arjuna.md", "bhima.md"], required_agents_to_restore: ["arjuna.md"], placed: [],
+      }), sandbox: SBX_ON,
       extra: {
-        setup_plan: () => ({ ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents: scheduled ? ["arjuna.md"] : [], skills: [] } } }),
-        setup_placed: () => { scheduled = true; world.engine = engineRow(true, { agents_missing: 1 }); return { ok: true }; },
+        setup_plan: () => ({ ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash: scheduled ? restoreHash : ENGINE_PLAN.plan.hash, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents: scheduled ? ["arjuna.md"] : [], skills: [] } } }),
+        setup_placed: () => {
+          scheduled = true;
+          world.engine = engineRow(true, { agents_missing: 1, agents_to_restore: ["bhima.md"], required_agents_to_restore: [] });
+          return { ok: true };
+        },
+        setup_consent: { token: "token" },
+        setup_run: { report: { outcome: "installed", exit: 0 } },
       },
     });
     await pickFirstRepo();
     const restore = await screen.findByRole("button", { name: S.setup.placedOfferLabel("arjuna.md") });
     expect(within(rowHead(W.agents.title)).getByText(W.agents.missingSummary(1))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: S.setup.placedOfferLabel("bhima.md") })).toBeNull();
     expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+    expect(count("setup_consent")).toBe(0);
     fireEvent.click(restore);
-    expect(await screen.findByRole("button", { name: W.agents.add })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: W.agents.add }));
     expect(f.calls.find((call) => call.cmd === "setup_placed")?.args).toEqual({ kind: "agent", name: "arjuna.md", action: "offer" });
+    await waitFor(() => expect(f.calls.find((call) => call.cmd === "setup_consent")?.args).toEqual({ id: "engine", hash: restoreHash }));
   });
 
   it("lets Welcome continue when an acknowledged optional agent is absent", async () => {
