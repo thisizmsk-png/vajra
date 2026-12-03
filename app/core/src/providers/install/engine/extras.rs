@@ -618,14 +618,17 @@ fn active_required_restores(home: &std::path::Path, candidates: &[String]) -> Op
     let Some(stat) = claude.stat_at(super::workflows::DIR).ok()? else {
         return Some(Vec::new());
     };
-    if !stat.private_dir(uid) {
-        return None;
-    }
-    let dir = claude.open_dir(super::workflows::DIR).ok()?;
+    let (dir, workflows) = if stat.private_dir(uid) {
+        (claude.open_dir(super::workflows::DIR).ok()?, root.join(super::workflows::DIR))
+    } else {
+        // Resolve only a configured link, then reopen its private physical directory.
+        let target = claude.read_link_at(super::workflows::DIR).ok()?;
+        let physical = root.join(target).canonicalize().ok()?;
+        (Dir::open_path(&physical, uid).ok()?, physical)
+    };
     if !dir.stat().ok()?.private_dir(uid) {
         return None;
     }
-    let workflows = root.join(super::workflows::DIR);
     required_restores(&dir, candidates, "vajra-", |name| {
         // A saved workflow can be linked into Claude Code. Resolve it for
         // classification only and reopen the physical file without links.

@@ -695,6 +695,31 @@ fn linked_saved_workflows_count_dependencies_without_allowing_repair_writes() {
 }
 
 #[test]
+fn linked_saved_workflow_directory_keeps_optional_removals_unblocked() {
+    let w = World::new("linked-saved-workflows-dir", GOOD);
+    let install = w.plan();
+    assert_eq!(w.run(&install).report.outcome, Outcome::Installed);
+    let workflows = w.home.join(".claude/workflows");
+    let physical = w.home.join("dotfiles/workflows");
+    std::fs::create_dir(physical.parent().unwrap()).unwrap();
+    std::fs::rename(&workflows, &physical).unwrap();
+    std::os::unix::fs::symlink("../dotfiles/workflows", &workflows).unwrap();
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
+    let optional = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(optional.count, 0);
+    assert_eq!(optional.restore, ["arjuna.md"]);
+    assert!(optional.required_restore.is_empty());
+
+    std::fs::write(physical.join("vajra-deliver.js"), "agentType: 'arjuna'").unwrap();
+    let required = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(required.count, 1);
+    assert_eq!(required.required_restore, ["arjuna.md"]);
+    let destination = Place::open_existing(&w.home, &w.data, place::uid()).unwrap();
+    assert_eq!(destination.workflows_snapshot(place::uid(), &install.want), Err("not_writable"));
+}
+
+#[test]
 fn linked_claude_configuration_counts_only_required_agent_removals() {
     let w = World::new("linked-claude-agents", GOOD);
     assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
