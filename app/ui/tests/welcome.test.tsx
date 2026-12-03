@@ -565,6 +565,27 @@ describe("setup: the engine, safety and agents steps", () => {
     if (!guardReady) expect(f.calls.find((call) => call.cmd === "sandbox_apply")?.args?.projectId).toBe(P);
   });
 
+  it("waits for the selected project's guard-only preview before marking Setup complete", async () => {
+    let reply!: (answer: unknown) => void;
+    const guardPreview = new Promise((resolve) => { reply = resolve; });
+    boot({ ...ALL_READY, extra: {
+      sandbox_plan: (args?: Record<string, unknown>) => args?.guardOnly
+        ? (args.projectId === P ? guardPreview : SBX_ON)
+        : SBX_NO_ENGINE,
+    } });
+    await pickFirstRepo();
+    await waitFor(() => expect(f.calls.some((call) => call.cmd === "sandbox_plan" && call.args?.guardOnly && call.args?.projectId === P)).toBe(true));
+    expect(within(rowHead(W.safety.title)).getByText(W.checking)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
+    await act(async () => reply({ ...SBX_ON, plan: { ...SBX_ON.plan, changes: [
+      { block: "hooks", path: "hooks.PostToolUse", op: "set", after: [] },
+    ] } }));
+    expect(await within(rowHead(W.safety.title)).findByText(W.safety.guardOffSummary)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
+  });
+
   it("clears a pending repair when fresh guard checks verify linked settings", async () => {
     let linked = false;
     const repair = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [

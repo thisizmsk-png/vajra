@@ -33,6 +33,8 @@ export interface Facts {
   provs: { list: ProviderInfo[] | null; failed: boolean };
   /** The safety sandbox's plan (on, off, or why it cannot be planned); null when it could not be read. */
   sandbox: SandboxAnswer | null;
+  /** The full preview or its guard-only fallback still needs to be reconciled with the required check. */
+  hookPreviewPending: boolean;
   /** A confirmed guard repair survives a failed preview refresh until a fresh plan or successful apply. */
   hookRepairPending: boolean;
   /** The first plan can finish a crashed apply; retain that outcome until a successful apply supersedes it. */
@@ -43,7 +45,7 @@ export interface Facts {
   settled: boolean;
 }
 
-const EMPTY: Facts = { repos: { at: "loading" }, pre: null, preProjectId: null, preFailed: false, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, hookRepairPending: false, sandboxRecovered: null, sandboxLastApply: null, settled: false };
+const EMPTY: Facts = { repos: { at: "loading" }, pre: null, preProjectId: null, preFailed: false, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, hookPreviewPending: false, hookRepairPending: false, sandboxRecovered: null, sandboxLastApply: null, settled: false };
 let facts: Facts = EMPTY;
 let asked = false;
 let scanned = false;
@@ -124,11 +126,12 @@ export function refreshFacts(): Promise<void> {
       } else if (guardPlan?.kind === "manual" && guardPlan.code === "settings_link" && hooks?.ok && hooks.checked !== false) {
         hookRepairPending = false;
       }
-      set({ settled: true, hookRepairPending });
+      set({ settled: true, hookRepairPending, hookPreviewPending: false });
     })
     .finally(() => { if (flight === run) flight = null; });
   flight = run;
   runningProject = selected;
+  set({ hookPreviewPending: true });
   return run;
 }
 

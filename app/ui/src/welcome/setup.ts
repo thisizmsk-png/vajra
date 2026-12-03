@@ -77,6 +77,12 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
     const summary = guardCheck === "unread" ? C.unread : C.checking;
     return { ...reStep(m, { ...m.steps.safety, kind: "todo", word: C.word.todo, summary, ready: false }), guardOff, guardCheck, other };
   }
+  if (m.steps.safety.ready && !guardOff && f.hookPreviewPending) {
+    return {
+      ...reStep(m, { ...m.steps.safety, kind: "todo", word: C.word.todo, summary: C.checking, ready: false }),
+      guardOff, other,
+    };
+  }
   if (!guardOff || !m.steps.safety.ready) return { ...m, guardOff, other };
   const summary = m.steps.safety.kind === "pass" ? C.safety.guardSummary : C.safety.guardOffSummary;
   return { ...reStep(m, { ...m.steps.safety, kind: "warn", word: C.word.warn, summary, ready: false }), guardOff, other };
