@@ -26,7 +26,7 @@ check() { if [ "$2" -eq 0 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); e
 
 # A minimal copy of the skill (code-bearing dirs only), with a fresh manifest.
 mkdir -p "$SKILL"
-for d in hooks scripts config workflows atman; do [ -d "$REPO/$d" ] && cp -R "$REPO/$d" "$SKILL/"; done
+for d in hooks scripts config workflows atman bundled-agents; do [ -d "$REPO/$d" ] && cp -R "$REPO/$d" "$SKILL/"; done
 cp "$REPO/SKILL.md" "$SKILL/"
 find "$SKILL" -name '__pycache__' -type d -prune -exec rm -r {} + 2>/dev/null
 VAJRA_OPERATOR_SIGN=1 bash "$SKILL/scripts/generate-manifest.sh" >/dev/null 2>&1
@@ -129,6 +129,9 @@ out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ]; check "doctor fails when the mahabharat agents are missing" $?
 printf '%s' "$out" | grep -q "^FAIL  agents missing from ~/.claude/agents.*arjuna.*Add back on next install"; check "doctor names the missing agents and the targeted fix" $?
 [[ "$out" != *install-skills.sh* ]]; check "doctor does not suggest restoring every bundled entry" $?
+restore="$(printf '%s\n' "$out" | sed -n 's/^      Restore arjuna in Terminal: //p')"
+[ -n "$restore" ] && bash -c "$restore" && cmp -s "$SKILL/bundled-agents/arjuna.md" "$HOME/.claude/agents/arjuna.md" &&
+  [ ! -e "$HOME/.claude/agents/bhishma.md" ]; check "doctor terminal repair restores only the named bundled agent" $?
 mkdir -p "$HOME/.claude/agents"
 cp "$REPO/bundled-agents/"*.md "$HOME/.claude/agents/"
 mv "$HOME/.claude/agents/bhishma.md" "$TEST_HOME/bhishma.md"

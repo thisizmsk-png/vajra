@@ -350,12 +350,14 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
     fireEvent.click(section.getByRole("button", { name: C.placedKeepLabel("spec") }));
     expect(await section.findByText(C.placedFailed)).toBeTruthy();
   });
-  it("offers a targeted restore for a missing agent after its change notice is acknowledged", async () => {
+  it.each([true, false])("refreshes open Repair after Add back with placement notice visible: %s", async (noticeVisible) => {
     let scheduled = false;
+    const refreshedHash = "b".repeat(64);
     const ipc = fakeIpc({
-      setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine, agents_missing: 1, agents_to_restore: scheduled ? [] : ["arjuna.md"], placed: [] } }),
-      setup_plan: () => ({ ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents: scheduled ? ["arjuna.md"] : [] } } }),
+      setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine, agents_missing: 1, agents_to_restore: scheduled ? [] : ["arjuna.md"], placed: !scheduled && noticeVisible ? [{ kind: "agent", name: "arjuna.md", state: "removed" }] : [] } }),
+      setup_plan: () => ({ ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash: scheduled ? refreshedHash : ENGINE_PLAN.plan.hash, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents: scheduled ? ["arjuna.md"] : [] } } }),
       setup_placed: () => { scheduled = true; return { ok: true }; },
+      setup_consent: { token: "token" },
     });
     setTransport(ipc.transport);
     render(<SetupPanel />);
@@ -365,6 +367,8 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
     await waitFor(() => expect(ipc.calls.filter((call) => call.cmd === "setup_plan")).toHaveLength(2));
     expect(ipc.calls.find((call) => call.cmd === "setup_placed")?.args).toEqual({ kind: "agent", name: "arjuna.md", action: "offer" });
     expect(await screen.findByText("arjuna.md")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: C.engineVerb.repair }));
+    await waitFor(() => expect(ipc.calls.find((call) => call.cmd === "setup_consent")?.args).toMatchObject({ hash: refreshedHash }));
   });
 });
 

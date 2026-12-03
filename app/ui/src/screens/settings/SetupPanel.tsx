@@ -117,7 +117,7 @@ function EngineFacts({ p }: { p: SetupPlan }) {
 /** `guided` (the setup flow): the plan is read as soon as the sheet shows (reading it changes nothing), so installing is
  * one click; the sheet says in a sentence what will be added, and the exact command, hash and file lists are under
  * Details, there before the click. `label` names the button. Settings leaves both out and shows everything. */
-export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], chooseAgentFirst = false }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; chooseAgentFirst?: boolean }) {
+export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], chooseAgentFirst = false, placementRevision = 0 }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; chooseAgentFirst?: boolean; placementRevision?: number }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const [restoring, setRestoring] = useState(false);
   const [restoreError, setRestoreError] = useState("");
@@ -125,6 +125,8 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
   const out = useOutput(`setup-${row.id}`, s.at === "running");
   const eng = row.engine === true;
   const auto = useRef(false);
+  const seenPlacement = useRef(placementRevision);
+  const planRequest = useRef(0);
   useEffect(() => {
     if (!guided || auto.current) return;
     auto.current = true;
@@ -133,14 +135,25 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [guided]);
   const plan = () => {
+    const request = ++planRequest.current;
     opened();
     setS({ at: "planning" });
     api.setupPlan(row.id).then((v) => {
+      if (request !== planRequest.current) return;
       const r = parseSetupPlan(v);
       if (!r.ok) setS({ at: "error", detail: r.reason === "unsupported_version" ? C.updateNeeded : C.unreadable });
       else setS(r.value.kind === "plan" ? { at: "plan", plan: r.value.plan } : { at: "manual", code: r.value.code });
-    }, (e) => setS({ at: "error", detail: problemDetail(e) }));
+    }, (e) => {
+      if (request === planRequest.current) setS({ at: "error", detail: problemDetail(e) });
+    });
   };
+  useEffect(() => {
+    if (seenPlacement.current === placementRevision || s.at === "running") return;
+    seenPlacement.current = placementRevision;
+    if (s.at !== "idle") plan();
+    // Refresh once per saved Add back choice.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [placementRevision, s.at]);
   const install = async (p: SetupPlan) => {
     setS({ at: "running", plan: p });
     try {
@@ -272,7 +285,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
       {p.needs_admin && <Text variant="body-sm">{C.admin[p.needs_admin.reason] ?? C.admin.not_writable}</Text>}
       {s.at === "plan" && !p.needs_admin && (
         <div className="v-setup__actions">
-          <Button size="sm" disabled={restoring} onClick={() => install(p)}>{verb}</Button>
+          <Button size="sm" disabled={restoring || seenPlacement.current !== placementRevision} onClick={() => install(p)}>{verb}</Button>
           <Text as="span" variant="body-sm" muted>{C.consentHint}</Text>
         </div>
       )}
@@ -323,6 +336,7 @@ function Row({ row, reload }: { row: SetupRow; reload: () => Promise<void> }) {
 function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () => Promise<void> }) {
   const id = useId();
   const [opened, setOpened] = useState(false);
+  const [placementRevision, setPlacementRevision] = useState(0);
   const open = useCallback(() => setOpened(true), []);
   const chip = engine.state === "installed" ? "installed" : engine.state === "broken" ? "broken" : "manual";
   const placed = engine.placed ?? [];
@@ -349,8 +363,8 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
           )}
         </div>
       )}
-      {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} />}
-      {placed.length > 0 && <Placed items={placed} reload={reload} />}
+      {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} placementRevision={placementRevision} />}
+      {placed.length > 0 && <Placed items={placed} reload={reload} offered={() => setPlacementRevision((revision) => revision + 1)} />}
     </section>
   );
 }
@@ -358,14 +372,17 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
 /** bhishma L4, L7, L8 on PR 332: what an engine install placed that changed or went since. A changed one can be kept as
  * the owner's (no longer listed); a removed one can be added back by the next engine install. Neither button touches
  * the folder or file itself. */
-function Placed({ items, reload }: { items: PlacedItem[]; reload: () => Promise<void> }) {
+function Placed({ items, reload, offered }: { items: PlacedItem[]; reload: () => Promise<void>; offered: () => void }) {
   const id = useId();
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const decide = (i: PlacedItem, action: "keep" | "offer") => {
     setBusy(`${i.kind}:${i.name}`);
     setError("");
-    api.setupPlaced(i.kind, i.name, action).then(() => reload(), (e) => setError(problemDetail(e))).finally(() => setBusy(""));
+    api.setupPlaced(i.kind, i.name, action).then(() => {
+      if (action === "offer") offered();
+      return reload();
+    }, (e) => setError(problemDetail(e))).finally(() => setBusy(""));
   };
   return (
     <section className="v-setup__steps" aria-labelledby={id}>

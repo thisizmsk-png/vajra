@@ -173,7 +173,14 @@ if [ -z "$REQ" ]; then
 else
   MISS="$(missing_agents "$SKILL/workflows" "$AGENTS_DIR")"
   if [ -z "$MISS" ]; then pass "agents: all $(printf '%s\n' $REQ | wc -l | tr -d ' ') agents the workflows use are in ~/.claude/agents"
-  else fail "agents missing from ~/.claude/agents (the workflows need them): $MISS; $AGENTS_FIX"; fi
+  else
+    fail "agents missing from ~/.claude/agents (the workflows need them): $MISS; $AGENTS_FIX"
+    for agent in $MISS; do
+      source="$SKILL/bundled-agents/$agent.md"
+      [ -f "$source" ] || continue
+      printf '      Restore %s in Terminal: mkdir -p %q && cp -n %q %q\n' "$agent" "$AGENTS_DIR" "$source" "$AGENTS_DIR/$agent.md"
+    done
+  fi
 fi
 
 # --- Campaign script ------------------------------------------------------------
