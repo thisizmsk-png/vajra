@@ -938,6 +938,15 @@ describe("setup: leaving and coming back never starts again", () => {
   const board = () => goto(`#/p/${P}/board`);
   const back = async () => { goto(`#/p/${P}/launch`); await screen.findByRole("heading", { name: W.title }); };
 
+  it("checks the new project when Welcome stays open after Setup was completed previously", async () => {
+    window.localStorage.setItem("vajra.setup.done", "1");
+    boot(ALL_READY, "#/launch");
+    await pickFirstRepo();
+    expect(window.location.hash).toBe(`#/p/${P}/launch`);
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(f.calls.some((call) => call.cmd === "preflight" && call.args?.mode === "setup" && call.args?.projectId === P)).toBe(true);
+  });
+
   it("Board and back: the same steps are shown at once, nothing drops to Checking, and the step you had open is still open", async () => {
     boot({ login: "signed_out" });
     await pickFirstRepo();

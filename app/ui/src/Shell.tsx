@@ -186,9 +186,6 @@ function Frame() {
   const everDone = useMemo(() => setupWasDone(), []);
   const facts = useFacts(P.state === "ok" && (noProjects || !everDone));
   const setupProjectId = savedFolder(project)?.id ?? null;
-  useEffect(() => {
-    if (!everDone || route.params.setup === "1") selectSetupProject(setupProjectId);
-  }, [everDone, route.params.setup, setupProjectId]);
   const setup = useMemo(() => setupModel(facts, savedFolder(project)), [facts, project]);
   // A step clearly needs you. Only a settled, clear answer says so: a check that could not be read never sends anyone
   // to setup and never claims setup is unfinished.
@@ -206,6 +203,9 @@ function Frame() {
   // steps "Checking", not an empty screen. It does not hold the view: a settled answer decides.
   const reading = onLaunch && !!project?.registered && !everDone && !facts.settled;
   const welcoming = asked || (onLaunch && inSetup.current) || reading;
+  useEffect(() => {
+    if (!everDone || welcoming) selectSetupProject(setupProjectId);
+  }, [everDone, welcoming, setupProjectId]);
   // Finished here once: remembered, so the next launch does not read the setup checks to learn the same thing.
   const doneNow = !!project?.registered && facts.settled && setupDone(setup);
   useEffect(() => { if (doneNow) rememberSetupDone(); }, [doneNow]);
