@@ -1396,6 +1396,7 @@ impl App {
         use crate::providers::install::engine::manual::Source;
         let line = self.engine_line();
         l.engine.command = line.command;
+        let shipped = self.placement_restore_bundle();
         if let Some(missing) = extras::agents_missing(&self.home, &self.data) {
             l.engine.agents_missing = Some(missing.count);
             l.engine.agents_to_restore = missing.restore;
@@ -1403,8 +1404,10 @@ impl App {
             l.engine.agents_occupied = missing.occupied;
             l.engine.agents_manual_restore = missing.manual_restore;
             l.engine.required_agents_manual_restore = missing.required_manual_restore;
+        } else if let Some(bundle) = &shipped {
+            (l.engine.agents_to_restore, l.engine.agents_occupied) =
+                extras::recorded_agent_restores(&self.home, &self.data, bundle);
         }
-        let shipped = self.placement_restore_bundle();
         l.engine.placement_repair_allowed = shipped.is_some();
         for (restore, manual) in [
             (&mut l.engine.agents_to_restore, &mut l.engine.agents_manual_restore),

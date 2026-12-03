@@ -6260,6 +6260,25 @@ fn setup_names_changed_placed_entries_and_the_owner_keeps_or_offers_them() {
 }
 
 #[test]
+fn setup_offers_an_acknowledged_agent_before_fresh_engine_install() {
+    use crate::providers::install::engine::placed;
+    let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
+    let app = app_with_placement_bundle(&t);
+    let data = t.0.join("data");
+    fs::write(data.join(placed::FILE), r#"{"agents":{"arjuna.md":{"mine":true},"legacy.md":{"mine":true}}}"#).unwrap();
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["state"], "missing");
+    assert_eq!(engine["agents_missing"], Value::Null);
+    assert_eq!(engine["placed"], json!([]));
+    assert_eq!(engine["agents_to_restore"], json!(["arjuna.md"]));
+    app.setup_placed("agent", "arjuna.md", "offer").unwrap();
+    let record = placed::load(&data);
+    assert!(!record.agents.contains_key("arjuna.md"));
+    assert!(record.agents["legacy.md"].mine);
+    assert_eq!(app.setup_list().unwrap()["engine"]["agents_to_restore"], json!([]));
+}
+
+#[test]
 fn setup_preserves_restore_for_a_missing_required_agent_with_an_occupied_destination() {
     use crate::providers::install::engine::{place, placed};
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};

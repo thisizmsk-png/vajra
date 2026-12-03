@@ -423,6 +423,18 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
 });
 
 describe("engine row", () => {
+  it("lets the owner schedule an acknowledged agent before planning a fresh engine install", async () => {
+    const ipc = fakeIpc({
+      setup_list: { ...engineOn, engine: { ...engineOn.engine, state: "missing", installed: false, agents_to_restore: ["arjuna.md"], placed: [] } },
+      setup_placed: { ok: true },
+    });
+    setTransport(ipc.transport);
+    render(<SetupPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: C.placedOfferLabel("arjuna.md") }));
+    await waitFor(() => expect(ipc.calls.find((call) => call.cmd === "setup_placed")?.args).toEqual({ kind: "agent", name: "arjuna.md", action: "offer" }));
+    expect(ipc.calls.some((call) => call.cmd === "setup_plan")).toBe(false);
+  });
+
   it("explains a blocked skill destination and keeps the removal notice actionable once it is writable", async () => {
     let writable = false;
     const ipc = fakeIpc({ setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine, skills_to_restore: writable ? ["spec"] : [], placed: [{ kind: "skill", name: "spec", state: "removed" }] } }) });
