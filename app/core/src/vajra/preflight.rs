@@ -125,8 +125,8 @@ pub(crate) fn run_with_codex(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf
     let hooks: Vec<&str> = text.lines().filter(|l| l.contains("hook registered:")).collect();
     let missing = hooks.iter().filter(|l| !l.starts_with("PASS")).count();
     rows.push(if !hooks.is_empty() && missing == 0 {
-        match bridge.home.as_deref().map(crate::providers::install::sandbox::effective_hooks_disabled).transpose() {
-            Ok(Some(true)) => row("hooks registered", false, "Claude Code has disabled all hooks, including Vajra's guard. Review the Safety change in Setup.", ""),
+        match bridge.home.as_deref().map(crate::providers::install::sandbox::effective_hooks).transpose() {
+            Ok(Some(hooks)) if hooks.disabled() => row("hooks registered", false, "Claude Code has disabled all hooks, including Vajra's guard. Review the Safety change in Setup.", ""),
             Err(()) => row("hooks registered", false, "Could not read the Claude Code settings to verify that Vajra's hooks are enabled.", ""),
             Ok(_) => row("hooks registered", true, format!("yes ({} events)", hooks.len()), ""),
         }

@@ -348,14 +348,13 @@ export const S = {
       offWhy: "Runs and the Director-General work without it. With it on, agents are also kept out of your other files and this app's data. Until then, run records say the signing key is guarded, not yet sandboxed.",
       guardSummary: "Sandbox on, guard off",
       guardOffSummary: "Guard off",
-      guardOffWhy: "Vajra's guard, which checks every agent action before it runs, is not on yet, so a run can't start. The change below turns it on, with the sandbox.",
+      guardOffWhy: "Vajra's guard checks agent actions before they run. Repair it to finish Setup. This repair keeps your sandbox setting.",
       // G1 (vajra-87): after an apply the step reads On; the change and its check fold behind Details.
       appliedDetails: "What changed",
       why: "Keeps agents inside your project folder, so they can't read or change your other files.",
       onWhy: "Agents are kept inside your project folder.",
       // The sandbox is the boundary; the guard is the second line. Said plainly, with its Terminal way behind Details.
       guardWhy: "The sandbox is on. Vajra's guard, which also stops risky commands, is not on yet, so a run can't start.",
-      guardDetails: "Repair the guard in Terminal and keep your sandbox setting",
       recoveredBroken: "An interrupted change couldn't be confirmed or undone. Open to see what to do",
       recoveredUndone: "An interrupted change was undone. Open to turn it on again",
       weakenedWord: "Weakened",
@@ -1622,6 +1621,10 @@ export const S = {
     review: "Review the change",
     reviewing: "Reading your agent settings and Vajra's safety rules",
     sheetTitle: "Turn on the safety sandbox and guard",
+    guardTitle: "Repair the Vajra guard",
+    guardAlready: "The guard settings already match Vajra's rules.",
+    guardApplied: "Vajra's guard is repaired. Your sandbox setting was kept.",
+    guardRestart: "Restart any open agent sessions to pick up the repaired guard.",
     field: { file: "Settings file", policy: "Rules from", hooks: "Guard from", change: "Change" },
     blocks: "This one approval turns on the sandbox and Vajra's guard, which checks every agent action before it runs.",
     warning: {

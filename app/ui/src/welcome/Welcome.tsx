@@ -99,14 +99,11 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   const engine = f.setup?.engine ?? null;
   const agents = agentsOf(f);
   const sandbox = sandboxOf(f);
-  const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
-  // The installed hook registration command also repairs matcher drift the doctor cannot see.
-  const hooksFix = hooks?.ok ? "bash ~/.claude/skills/vajra/scripts/install.sh" : hooks?.fix ?? "";
   const body: Record<StepId, JSX.Element> = {
     folder: <FolderBody repos={f.repos} picked={picked} onUse={(p) => void use(p)} busy={addBusy} error={addErr} onLookAgain={() => scanRepos(true)} />,
     claude: <ClaudeBody agents={agents} tools={toolsOf(f.pre)} error={f.setupError} reload={refreshFacts} onInstallTools={() => api.installDevTools().then(() => C.claude.toolsStarted)} />,
     engine: <EngineBody engine={engine} reload={refreshFacts} />,
-    safety: <SafetyBody sandbox={sandbox} warnings={f.sandbox?.kind === "plan" ? f.sandbox.plan.warnings : undefined} guardOff={m.guardOff} line={hooksFix} recovered={f.sandboxRecovered} last={f.sandboxLastApply} reload={refreshFacts} onApplied={(r) => { noteSandboxApply(r); setHeld("safety"); }} />,
+    safety: <SafetyBody sandbox={sandbox} warnings={f.sandbox?.kind === "plan" ? f.sandbox.plan.warnings : undefined} guardOff={m.guardOff} recovered={f.sandboxRecovered} last={f.sandboxLastApply} reload={refreshFacts} onApplied={(r) => { noteSandboxApply(r); setHeld("safety"); }} />,
     agents: <AgentsBody engine={engine} reload={refreshFacts} />,
   };
   return (

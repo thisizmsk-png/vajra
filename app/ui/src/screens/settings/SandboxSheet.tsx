@@ -60,23 +60,24 @@ export function sandboxState(a: SandboxAnswer | null, last?: SandboxResult["outc
 
 /** The sheet. `start` opens it on its plan at once (the Director-General's action); `done` fires after an apply with
  *  its result; `reload` (the setup step's refresh, same shape as the engine's one-click sheet) runs after any apply. */
-export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean }) {
+export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false, guardOnly = false }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean; guardOnly?: boolean }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const titleId = useId();
   const plan = useCallback(() => {
     setS({ at: "planning" });
-    api.sandboxPlan().then((v) => {
+    api.sandboxPlan(guardOnly).then((v) => {
       const r = parseSandboxPlan(v);
       if (!r.ok) setS({ at: "error", detail: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable });
+      else if (guardOnly && r.value.kind === "plan" && r.value.plan.blocks.includes("sandbox")) setS({ at: "error", detail: S.setup.updateNeeded });
       else setS(r.value.kind === "plan" ? { at: "plan", plan: r.value.plan, busy: r.value.busy, recovered: r.value.recovered } : { at: "manual", code: r.value.code, recovered: r.value.recovered });
     }, (e) => setS({ at: "error", detail: problemDetail(e) }));
-  }, []);
+  }, [guardOnly]);
   useEffect(() => { if (start) plan(); }, [start, plan]);
   const apply = async (p: SandboxPlan) => {
     setS({ at: "applying", plan: p });
     try {
       const { token } = await api.sandboxConsent(p.hash);
-      const result = parseSandboxResult(await api.sandboxApply(token));
+      const result = parseSandboxResult(await api.sandboxApply(token, guardOnly));
       if (!result) return setS({ at: "error", detail: S.setup.unreadable });
       setS({ at: "done", plan: p, result });
       done?.(result);
@@ -101,7 +102,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
     return (
       <>
         {recovered}
-        <Text variant="body-sm" muted>{C.already}</Text>
+        <Text variant="body-sm" muted>{guardOnly ? C.guardAlready : C.already}</Text>
         <SandboxWarnings warnings={p.warnings} />
         {s.at === "plan" && verify && (
           <div className="v-setup__actions">
@@ -110,7 +111,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
           </div>
         )}
         {s.at === "applying" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.applying}</Text></p>}
-        {s.at === "done" && <Result r={s.result} />}
+        {s.at === "done" && <Result r={s.result} guardOnly={guardOnly} />}
       </>
     );
   }
@@ -120,8 +121,8 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
   if (s.at === "done" && s.result.outcome === "applied" && s.result.reason !== "settings_changed") {
     return (
       <div className="v-sbx">
-        <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome.applied}</Text></p>
-        <Text variant="body-sm" muted>{C.restart}</Text>
+        <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{guardOnly ? C.guardApplied : C.outcome.applied}</Text></p>
+        <Text variant="body-sm" muted>{guardOnly ? C.guardRestart : C.restart}</Text>
         <details className="v-wel__details">
           <summary>{S.welcome.safety.appliedDetails}</summary>
           <div className="v-wel__detailsbody">
@@ -142,12 +143,12 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
   }
   return (
     <section className="v-setup__sheet v-sbx" aria-labelledby={titleId}>
-      <h4 id={titleId} className="v-prov__title">{C.sheetTitle}</h4>
+      <h4 id={titleId} className="v-prov__title">{guardOnly ? C.guardTitle : C.sheetTitle}</h4>
       {recovered}
       {p.blocks.length > 1 && <Text variant="body-sm" muted>{C.blocks}</Text>}
       <dl className="v-prov__facts">
         <dt>{C.field.file}</dt><dd><code className="v-prov__path">{p.settings}</code>{!p.exists && <Text as="span" variant="body-sm" muted> {C.newFile}</Text>}</dd>
-        <dt>{C.field.policy}</dt><dd><code className="v-prov__path">{p.policy}</code></dd>
+        {!guardOnly && <><dt>{C.field.policy}</dt><dd><code className="v-prov__path">{p.policy}</code></dd></>}
         {p.hooks && <><dt>{C.field.hooks}</dt><dd><code className="v-prov__path">{p.hooks}</code></dd></>}
         <dt>{C.field.change}</dt><dd>{C.changes(p.changes.length)}</dd>
       </dl>
@@ -168,7 +169,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
         </div>
       )}
       {s.at === "applying" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.applying}</Text></p>}
-      {s.at === "done" && <Result r={s.result} />}
+      {s.at === "done" && <Result r={s.result} guardOnly={guardOnly} />}
       {s.at === "done" && s.result.reason === "settings_changed" && <Button size="sm" onClick={plan}>{C.review}</Button>}
     </section>
   );
@@ -195,24 +196,31 @@ export function SandboxWarnings({ warnings }: { warnings: SandboxWarning[] }) {
 /** How an apply a crash cut short was finished, before this plan was read. Welcome and Settings show it from
  *  `useSandboxPlan`'s `recovered`. */
 export function Recovered({ r }: { r: SandboxResult }) {
+  const guardOnly = r.doctor?.hooks === true && !r.doctor.active;
   return (
     <div role="status">
       <Text variant="body-sm" muted>{C.recovered}</Text>
-      <Text variant="body-sm">{r.reason === "settings_changed" ? C.settingsChanged : C.outcome[r.outcome] ?? C.outcome.broken}</Text>
+      <Text variant="body-sm">{resultText(r, guardOnly)}</Text>
       {r.backup && r.outcome !== "applied" && <Text variant="body-sm" muted>{C.backup(r.backup)}</Text>}
     </div>
   );
 }
 
-function Result({ r }: { r: SandboxResult }) {
+function resultText(r: SandboxResult, guardOnly: boolean): string {
+  if (r.reason === "settings_changed") return C.settingsChanged;
+  if (guardOnly && r.outcome === "applied") return C.guardApplied;
+  return C.outcome[r.outcome] ?? C.outcome.broken;
+}
+
+function Result({ r, guardOnly }: { r: SandboxResult; guardOnly: boolean }) {
   return (
     <>
-      <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{r.reason === "settings_changed" ? C.settingsChanged : C.outcome[r.outcome] ?? C.outcome.broken}</Text></p>
+      <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{resultText(r, guardOnly)}</Text></p>
       {r.doctor && r.doctor.lines.length > 0 && (
         <pre className="v-setup__output" aria-label={C.doctorLines}>{r.doctor.lines.join("\n")}</pre>
       )}
       {r.backup && <Text variant="body-sm" muted>{C.backup(r.backup)}</Text>}
-      {r.outcome === "applied" && <Text variant="body-sm" muted>{C.restart}</Text>}
+      {r.outcome === "applied" && <Text variant="body-sm" muted>{guardOnly ? C.guardRestart : C.restart}</Text>}
     </>
   );
 }

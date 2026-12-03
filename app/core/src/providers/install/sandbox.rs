@@ -494,9 +494,17 @@ fn sha(b: &[u8]) -> String {
 
 /// Plan the change. Read-only.
 pub fn plan(home: &Path, data: &Path, pin: &Pinned) -> Offer {
-    let (policy, hooks) = match (policy(home, pin), hooks(home, pin)) {
-        (Ok(p), Ok(h)) => (p, h),
-        (Err(c), _) | (_, Err(c)) => return Offer::Manual(c),
+    plan_with_sandbox(home, data, pin, true)
+}
+
+pub(crate) fn plan_with_sandbox(home: &Path, data: &Path, pin: &Pinned, include_sandbox: bool) -> Offer {
+    let policy = match include_sandbox.then(|| policy(home, pin)).transpose() {
+        Ok(policy) => policy,
+        Err(code) => return Offer::Manual(code),
+    };
+    let hooks = match hooks(home, pin) {
+        Ok(hooks) => hooks,
+        Err(code) => return Offer::Manual(code),
     };
     let (before, mut map) = match current(home) {
         Ok(Some((b, m))) => (Some(b), m),
@@ -504,7 +512,12 @@ pub fn plan(home: &Path, data: &Path, pin: &Pinned) -> Offer {
         Err(c) => return Offer::Manual(c),
     };
     let mut changes = Vec::new();
-    if let Err(c) = merge(&mut map, &policy, "", &mut changes).and_then(|()| merge_hooks(&mut map, &hooks, &mut changes)) {
+    if let Some(policy) = policy
+        && let Err(code) = merge(&mut map, &policy, "", &mut changes)
+    {
+        return Offer::Manual(code);
+    }
+    if let Err(c) = merge_hooks(&mut map, &hooks, &mut changes) {
         return Offer::Manual(c);
     }
     let blocks = [SANDBOX, HOOKS_BLOCK].into_iter().filter(|b| changes.iter().any(|c| c.block == *b)).collect();
@@ -538,7 +551,10 @@ pub fn plan(home: &Path, data: &Path, pin: &Pinned) -> Offer {
         hash,
     };
     // What the doctor's verdict will be measured against: the pinned policy, hooks file and scripts, as checked above.
-    let mut engine = vec![(POLICY.to_string(), sha(pin.policy)), (HOOKS.to_string(), sha(pin.hooks))];
+    let mut engine = vec![(HOOKS.to_string(), sha(pin.hooks))];
+    if include_sandbox {
+        engine.push((POLICY.to_string(), sha(pin.policy)));
+    }
     engine.extend(pin.scripts.iter().map(|(n, b)| (format!("{ENGINE}{n}"), sha(b))));
     Offer::Plan(Box::new(Prepared { plan, before, after, engine }))
 }
@@ -586,28 +602,52 @@ pub fn hooks_disabled(home: &Path) -> bool {
     }
 }
 
-/// Read the effective settings for preflight. Claude Code can use a linked file; the editor still refuses to replace it.
-pub(crate) fn effective_hooks_disabled(home: &Path) -> Result<bool, ()> {
+#[derive(Default, Deserialize)]
+pub(crate) struct EffectiveHooks {
+    #[serde(rename = "disableAllHooks", default)]
+    disabled: Value,
+    #[serde(default)]
+    hooks: EffectiveHookGroups,
+}
+
+#[derive(Default, Deserialize)]
+struct EffectiveHookGroups {
+    #[serde(rename = "PreToolUse", default)]
+    pre_tool_use: Vec<Value>,
+}
+
+impl EffectiveHooks {
+    pub(crate) fn disabled(&self) -> bool {
+        self.disabled != Value::Bool(false) && !self.disabled.is_null()
+    }
+
+    /// Use the same matcher-and-handler comparison as the Setup merge for the worker guard.
+    pub(crate) fn worker_guard_matches(&self) -> bool {
+        let expected: Value = serde_json::from_slice(Pinned::BUILT.hooks).expect("bundled Vajra hooks are JSON");
+        let Some(expected) = expected["hooks"]["PreToolUse"].as_array() else { return false };
+        let guards = |groups: &[Value]| vajra_pairs(groups).into_iter().filter(|(_, h)| {
+            h.get("command").and_then(Value::as_str).and_then(hook_script).as_deref() == Some("hooks/pre-tool-use.sh")
+        }).collect::<Vec<_>>();
+        let expected = guards(expected);
+        !expected.is_empty() && guards(&self.hooks.pre_tool_use) == expected
+    }
+}
+
+/// Read the effective settings for guard checks. Claude Code can use a linked file; the editor refuses to replace it.
+pub(crate) fn effective_hooks(home: &Path) -> Result<EffectiveHooks, ()> {
     use std::io::BufReader;
     use std::os::unix::fs::OpenOptionsExt;
 
-    #[derive(Deserialize)]
-    struct HookSettings {
-        #[serde(rename = "disableAllHooks", default)]
-        disabled: Value,
-    }
-
     let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(home.join(SETTINGS)) {
         Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(EffectiveHooks::default()),
         Err(_) => return Err(()),
     };
     if !file.metadata().map_err(|_| ())?.is_file() {
         return Err(());
     }
     // The editor cap limits what Vajra will copy or replace. This read ignores unrelated settings while parsing.
-    let settings: HookSettings = serde_json::from_reader(BufReader::new(file)).map_err(|_| ())?;
-    Ok(settings.disabled != Value::Bool(false) && !settings.disabled.is_null())
+    serde_json::from_reader(BufReader::new(file)).map_err(|_| ())
 }
 
 /// The doctor's verdict, then the settings file's own: with every hook turned off, the hooks verdict is false and a

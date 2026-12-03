@@ -112,6 +112,8 @@ impl Tmp {
         std::fs::write(d.join("home/.claude/skills/vajra/hooks/pre-tool-use.sh"), "#!/bin/bash\nexit 0\n").unwrap();
         let doctor = d.join("home/.claude/skills/vajra/scripts/vajra-doctor.sh");
         std::fs::write(&doctor, DOCTOR_OK).unwrap();
+        let hooks = crate::providers::install::sandbox::Pinned::BUILT.hooks;
+        std::fs::write(d.join("home/.claude/settings.json"), hooks).unwrap();
         std::fs::set_permissions(&doctor, std::fs::Permissions::from_mode(0o755)).unwrap();
         // macOS scans a new executable on its first run; do that here, not inside a timed call.
         let _ = std::process::Command::new(&doctor).env_clear().status();
@@ -1017,6 +1019,23 @@ fn globally_disabled_hooks_refuse_status_and_ask_even_with_a_passing_doctor() {
     assert!(status["read_only_reason"].as_str().unwrap().contains("disabled all hooks"), "{status}");
     let error = app.ask_lead(RUN_ID, "hi").unwrap_err();
     assert_eq!(code(&error), "lead_guard_missing");
+    assert!(t.files("stdin.").is_empty());
+}
+
+#[test]
+fn a_drifted_worker_guard_matcher_refuses_status_and_ask_even_with_a_passing_doctor() {
+    let t = Tmp::new();
+    let app = t.app();
+    assert_eq!(app.lead_status(RUN_ID).unwrap()["available"], true);
+    let settings = t.home().join(".claude/settings.json");
+    let mut contents: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    contents["hooks"]["PreToolUse"][0]["matcher"] = json!("Bash");
+    std::fs::write(&settings, contents.to_string()).unwrap();
+    let status = app.lead_status(RUN_ID).unwrap();
+    assert_eq!(status["available"], false, "{status}");
+    assert_eq!(status["action"], "open_setup", "{status}");
+    assert!(status["read_only_reason"].as_str().unwrap().contains("matcher"), "{status}");
+    assert_eq!(code(&app.ask_lead(RUN_ID, "hi").unwrap_err()), "lead_guard_missing");
     assert!(t.files("stdin.").is_empty());
 }
 
@@ -2361,6 +2380,33 @@ fn an_apply_cut_short_by_a_crash_is_finished_on_the_next_plan() {
 }
 
 #[test]
+fn guard_only_repair_keeps_the_sandbox_off_and_retains_custom_hooks() {
+    let t = Tmp::new();
+    let app = t.app();
+    app.set_terminals_live(Arc::new(|| false));
+    let settings = sandbox_home(&t, None);
+    let mut contents: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    contents["hooks"]["PreToolUse"][0]["matcher"] = json!("Bash");
+    let custom = json!({"type":"command","command":"echo ~/.claude/skills/vajra/hooks/pre-tool-use.sh"});
+    contents["hooks"]["PreToolUse"][0]["hooks"].as_array_mut().unwrap().push(custom.clone());
+    contents["sandbox"] = json!({"enabled":false});
+    std::fs::write(&settings, contents.to_string()).unwrap();
+
+    let plan = app.sandbox_plan_mode(false).unwrap();
+    assert_eq!(plan["plan"]["blocks"], json!(["hooks"]), "{plan}");
+    let hash = plan["plan"]["hash"].as_str().unwrap();
+    let token = || app.sandbox_consent(hash).unwrap()["token"].as_str().unwrap().to_string();
+    assert_eq!(code(&app.sandbox_apply(&token()).unwrap_err()), "consent_required");
+    let result = app.sandbox_apply_mode(&token(), false).unwrap();
+    assert_eq!(result["outcome"], "applied", "{result}");
+    assert_eq!(result["doctor"]["active"], false, "{result}");
+    let now: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(now["sandbox"], contents["sandbox"]);
+    assert_eq!(now["hooks"]["PreToolUse"][0]["hooks"][0], custom);
+    assert_eq!(app.lead_status(RUN_ID).unwrap()["available"], true);
+}
+
+#[test]
 fn a_consent_for_an_older_file_writes_nothing() {
     let t = Tmp::new();
     let app = t.app();
@@ -2381,12 +2427,12 @@ fn a_doctor_that_still_fails_rolls_the_settings_back() {
     let app = t.app();
     app.set_terminals_live(Arc::new(|| false));
     let settings = sandbox_home(&t, Some("#!/bin/sh\necho 'WARN  Vajra Desktop denyWrite not active'\nexit 0\n"));
-    std::fs::write(&settings, "{\"model\": \"a\"}").unwrap();
+    let original = std::fs::read_to_string(&settings).unwrap();
     let r = app.sandbox_apply(&sandbox_token(&app)).unwrap();
     assert_eq!((r["outcome"].as_str(), r["reason"].as_str()), (Some("rolled_back"), Some("doctor_failed")), "{r}");
-    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{\"model\": \"a\"}");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
     // The backup is kept for the user.
-    assert_eq!(std::fs::read_to_string(r["backup"].as_str().unwrap()).unwrap(), "{\"model\": \"a\"}");
+    assert_eq!(std::fs::read_to_string(r["backup"].as_str().unwrap()).unwrap(), original);
     // The sandbox stays off, which is advisory (owner, 2 Dec): the Director-General still answers.
     assert!(app.ask_lead(RUN_ID, "hi").is_ok());
     wait_until("the ask", || idle(&app));

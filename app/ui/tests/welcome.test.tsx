@@ -122,8 +122,8 @@ describe("setup: five steps, the one that needs you is open", () => {
     boot({ ...ALL_READY, sandbox });
     await pickFirstRepo();
     expect(await within(rowHead(W.safety.title)).findByText(W.word.warn)).toBeTruthy();
-    expect(screen.getByText(W.safety.guardDetails)).toBeTruthy();
-    expect(screen.getByText(HOOKS_OFF.fix)).toBeTruthy();
+    expect(await screen.findByText(S.sandbox.guardTitle)).toBeTruthy();
+    expect(f.calls.some((call) => call.cmd === "sandbox_plan" && call.args?.guardOnly === true)).toBe(true);
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
   });
 
@@ -519,12 +519,12 @@ describe("setup: the engine, safety and agents steps", () => {
     const { SafetyBody } = await import("../src/welcome/Bodies");
     setTransport(fakeIpc({ sandbox_plan: SBX_ON }).transport);
     const broken = { outcome: "broken" as const, reason: "settings_changed", backup: "/b.json", doctor: null };
-    render(<SafetyBody sandbox="on" guardOff={false} line="" recovered={null} last={broken} reload={async () => undefined} />);
+    render(<SafetyBody sandbox="on" guardOff={false} recovered={null} last={broken} reload={async () => undefined} />);
     expect(await screen.findByRole("button", { name: S.sandbox.verify })).toBeTruthy();
     cleanup();
     // With nothing retained, an On plan shows no sheet and so no check.
     setTransport(fakeIpc({ sandbox_plan: SBX_ON }).transport);
-    render(<SafetyBody sandbox="on" guardOff={false} line="" recovered={null} last={null} reload={async () => undefined} />);
+    render(<SafetyBody sandbox="on" guardOff={false} recovered={null} last={null} reload={async () => undefined} />);
     expect(screen.queryByRole("button", { name: S.sandbox.verify })).toBeNull();
     expect(screen.queryByRole("button", { name: S.sandbox.review })).toBeNull();
   });
@@ -567,7 +567,8 @@ describe("setup: the engine, safety and agents steps", () => {
     await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
     expect(within(rowHead(W.safety.title)).getByText(W.safety.guardSummary)).toBeTruthy();
     expect(screen.getByText(W.safety.guardWhy)).toBeTruthy();
-    expect(screen.getByText(HOOKS_OFF.fix).closest("details")).not.toBeNull();
+    expect(await screen.findByText(S.sandbox.guardAlready)).toBeTruthy();
+    expect(f.calls.some((call) => call.cmd === "sandbox_plan" && call.args?.guardOnly === true)).toBe(true);
     expect(screen.queryByText(W.readyLine)).toBeNull();
   });
 
@@ -782,7 +783,7 @@ describe("setup: every string earns its place", () => {
     const all = [...flat(S.welcome), ...flat(S.dg.setup), S.dg.empty, S.dg.emptyHint, S.dg.askPlaceholder, S.dg.proposalLede, S.dg.startNeedsSetup, ...flat(S.home.blocker), S.home.ready, S.home.shortAskHint, S.sandbox.lede];
     for (const s of all) expect(s).not.toMatch(/cloud/i);
     // The only strings that describe a command are the Terminal way's own, which sits behind Details.
-    const terminal = new Set([...flat(S.welcome.engine.steps), ...flat(S.welcome.engine.changes), S.welcome.engine.lines, S.welcome.engine.yourself, S.welcome.engine.copyFailed, S.welcome.engine.leftover, S.welcome.engine.noBundle, S.welcome.safety.guardDetails]);
+    const terminal = new Set([...flat(S.welcome.engine.steps), ...flat(S.welcome.engine.changes), S.welcome.engine.lines, S.welcome.engine.yourself, S.welcome.engine.copyFailed, S.welcome.engine.leftover, S.welcome.engine.noBundle]);
     for (const s of all.filter((x) => !terminal.has(x))) expect(s).not.toMatch(/\binstall\.sh\b|\bbash\b|~\/\.claude|\/sandbox\b|run .* in (a |your )?terminal/i);
   });
 

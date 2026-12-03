@@ -47,6 +47,10 @@ impl App {
     /// can't be offered (`manual`). `busy` says whether apply would refuse right now; `recovered` is how a crashed apply
     /// was just finished. Read only, but for that recovery.
     pub fn sandbox_plan(&self) -> Res {
+        self.sandbox_plan_mode(true)
+    }
+
+    pub fn sandbox_plan_mode(&self, include_sandbox: bool) -> Res {
         // Recovery only with the in-flight slot AND the engine exclusion, so no run launches and no terminal opens
         // while it may write the settings file (bhishma-327 L4). Either held elsewhere: try again next plan.
         let recovered = self.consents.begin(sandbox::ID).ok().and_then(|_slot| {
@@ -57,7 +61,7 @@ impl App {
             };
             self.sandbox_recover()
         });
-        let mut out = match sandbox::plan(&self.home, &self.data, &Pinned::BUILT) {
+        let mut out = match sandbox::plan_with_sandbox(&self.home, &self.data, &Pinned::BUILT, include_sandbox) {
             Offer::Plan(p) => json!({ "schema": sandbox::SCHEMA, "plan": p.plan, "busy": self.sandbox_busy() }),
             Offer::Manual(code) => json!({ "schema": sandbox::SCHEMA, "manual": code }),
         };
@@ -78,6 +82,10 @@ impl App {
     /// `sandbox_apply`: re-plan, spend `token` on that plan's hash, then back up, journal, write atomically, run the
     /// doctor and roll back unless it confirms every block the plan changed. Audited with the outcome only.
     pub fn sandbox_apply(&self, token: &str) -> Res {
+        self.sandbox_apply_mode(token, true)
+    }
+
+    pub fn sandbox_apply_mode(&self, token: &str, include_sandbox: bool) -> Res {
         let _running = self.consents.begin(sandbox::ID).map_err(|e| fail(e.code(), "the sandbox change is already being applied"))?;
         let _excl = match self.engine_excl.try_write() {
             Ok(g) => g,
@@ -86,7 +94,7 @@ impl App {
         };
         // A crashed apply is finished first; if that changed the file, the consent below no longer matches.
         self.sandbox_recover();
-        let prep = match sandbox::plan(&self.home, &self.data, &Pinned::BUILT) {
+        let prep = match sandbox::plan_with_sandbox(&self.home, &self.data, &Pinned::BUILT, include_sandbox) {
             Offer::Plan(p) => p,
             Offer::Manual(code) => {
                 // The token is spent either way.
