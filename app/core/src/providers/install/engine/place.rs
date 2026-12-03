@@ -202,9 +202,6 @@ impl Place {
             Some(c) => (check(c, "skills", false)?, check(c, WORK, true)?),
             None => (None, None),
         };
-        if let Some(c) = &claude {
-            check(c, workflows::DIR, false)?;
-        }
         Ok(PlanView { home: home_dir, claude, skills, work, data: data.to_path_buf() })
     }
 
@@ -604,15 +601,19 @@ impl PlanView {
     }
 
     /// The workflows snapshot, read-only (an absent folder holds nothing).
-    pub fn workflows_snapshot(&self, names: impl IntoIterator<Item = String>) -> Result<workflows::Snapshot, &'static str> {
+    pub fn workflows_snapshot(&self, uid: u32, names: impl IntoIterator<Item = String>) -> Result<workflows::Snapshot, &'static str> {
         let names: Vec<String> = names.into_iter().collect();
         let Some(claude) = &self.claude else { return Ok(workflows::Snapshot(names.into_iter().map(|n| (n, None)).collect())) };
         match claude.stat_at(workflows::DIR).map_err(|_| "io")? {
             None => Ok(workflows::Snapshot(names.into_iter().map(|n| (n, None)).collect())),
-            Some(_) => {
+            Some(stat) if stat.private_dir(uid) => {
                 let d = claude.open_dir(workflows::DIR).map_err(|_| "not_writable")?;
+                if !d.stat().is_ok_and(|stat| stat.private_dir(uid)) {
+                    return Err("not_writable");
+                }
                 workflows::snapshot(&d, names).map_err(|e| e.code())
             }
+            Some(_) => Err("not_writable"),
         }
     }
 }

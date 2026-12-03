@@ -218,7 +218,7 @@ export function EngineBody({ engine, reload, why = C.engine.why, label, agentsSt
   const chooseAgentFirst = needsRestore || occupied.length > 0;
   return (
     <>
-      <OccupiedAgents names={occupied} />
+      <OccupiedAgents names={occupied} workflowBlock={engine.placement_workflow_block} />
       {offer && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} guided label={label} why={needsRestore ? C.agents.restoreWhy : why} agentsToRestore={agentsToRestore} chooseAgentFirst={chooseAgentFirst} planRevision={JSON.stringify(occupied)} />}
       {!offer && !engine.installed && !engine.line && <Text variant="body-sm">{engine.reason === "leftover_folder" ? C.engine.leftover : C.engine.noBundle}</Text>}
       {!offer && !engine.installed && engine.line && <Text variant="body-sm">{C.engine.cannotInstall}</Text>}

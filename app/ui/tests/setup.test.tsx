@@ -423,6 +423,12 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
 });
 
 describe("engine row", () => {
+  it("names a blocked skill and explains the linked workflow before Add back", async () => {
+    panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: true, placement_workflow_block: "workflows_link", skills_occupied: ["spec"], placed: [] } });
+    expect(await screen.findByText(/can't restore ~\/\.claude\/skills\/spec.*linked or non-regular Vajra workflow/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
+  });
+
   it("offers Add back only for removed agents the core lists as eligible", async () => {
     panel({ ...engineOn, engine: {
       ...engineOn.engine, placement_repair_allowed: true, agents_to_restore: ["arjuna.md"],

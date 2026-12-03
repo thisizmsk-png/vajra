@@ -1396,7 +1396,9 @@ impl App {
         use crate::providers::install::engine::manual::Source;
         let line = self.engine_line();
         l.engine.command = line.command;
-        let shipped = self.placement_restore_bundle();
+        let repair = self.placement_restore_bundle();
+        let shipped = repair.as_ref().map(|(shipped, _)| shipped);
+        let workflow_block = repair.as_ref().and_then(|(_, block)| *block);
         if let Some(missing) = extras::agents_missing(&self.home, &self.data) {
             l.engine.agents_missing = Some(missing.count);
             l.engine.agents_to_restore = missing.restore;
@@ -1405,7 +1407,7 @@ impl App {
             l.engine.agents_manual_restore = missing.manual_restore;
             l.engine.required_agents_manual_restore = missing.required_manual_restore;
         }
-        if let Some(bundle) = &shipped {
+        if let Some(bundle) = shipped {
             let (available, blocked) = extras::recorded_agent_restores(&self.home, &self.data, bundle);
             for (names, recorded) in [
                 (&mut l.engine.agents_to_restore, available),
@@ -1417,25 +1419,26 @@ impl App {
             }
         }
         l.engine.placement_repair_allowed = shipped.is_some();
+        l.engine.placement_workflow_block = workflow_block;
         for (restore, manual) in [
             (&mut l.engine.agents_to_restore, &mut l.engine.agents_manual_restore),
             (&mut l.engine.required_agents_to_restore, &mut l.engine.required_agents_manual_restore),
         ] {
             let (available, unavailable) = std::mem::take(restore).into_iter()
-                .partition(|name| shipped.as_ref().is_some_and(|bundle| bundle.agents.contains_key(name)));
+                .partition(|name| shipped.is_some_and(|bundle| bundle.agents.contains_key(name)));
             *restore = available;
             manual.extend(unavailable);
         }
-        if !l.engine.agents_to_restore.is_empty() && !placed::engine_destination_writable(&self.home) {
+        if !l.engine.agents_to_restore.is_empty() && (workflow_block.is_some() || !placed::engine_destination_writable(&self.home)) {
             l.engine.agents_occupied.append(&mut l.engine.agents_to_restore);
             l.engine.agents_occupied.sort();
             l.engine.agents_occupied.dedup();
             l.engine.required_agents_to_restore.clear();
         }
         let (available, unavailable) = placed::missing_skills(&self.home, &self.data).into_iter()
-            .partition::<Vec<_>, _>(|name| shipped.as_ref().is_some_and(|bundle| bundle.skills.contains_key(name)));
+            .partition::<Vec<_>, _>(|name| shipped.is_some_and(|bundle| bundle.skills.contains_key(name)));
         (l.engine.skills_to_restore, l.engine.skills_occupied) = available.into_iter()
-            .partition(|name| placed::skill_destination_vacant(&self.home, name));
+            .partition(|name| workflow_block.is_none() && placed::skill_destination_vacant(&self.home, name));
         l.engine.skills_manual_restore = unavailable;
         l.engine.placed = placed::status(&self.home, &self.data);
         (l.engine.line, l.engine.reason) = match line.source {
@@ -1465,9 +1468,14 @@ impl App {
         crate::providers::catalog::catalog().is_ok_and(|c| c.engine_scripts.verified())
     }
 
-    fn placement_restore_bundle(&self) -> Option<crate::providers::install::engine::extras::Shipped> {
-        use crate::providers::install::engine::{bundle, extras, Pin};
-        if !Self::engine_gate() || !extras::engine_allows_placement_repair(&self.home, &self.data) {
+    fn placement_restore_bundle(&self) -> Option<(crate::providers::install::engine::extras::Shipped, Option<&'static str>)> {
+        use crate::providers::install::engine::{bundle, extras, place, workflows, Pin};
+        if !Self::engine_gate() {
+            return None;
+        }
+        let uid = place::uid();
+        let destination = place::Place::open_existing(&self.home, &self.data, uid).ok()?;
+        if matches!(destination.found(), place::Found::UserCopy) {
             return None;
         }
         let resources = lock(&self.resources).clone()?;
@@ -1475,7 +1483,9 @@ impl App {
         let pin = &built_pin;
         #[cfg(test)]
         let pin = self.restore_bundle_pin.as_ref().unwrap_or(pin);
-        bundle::load(&resources, pin).ok().map(|engine| extras::shipped(&engine))
+        let engine = bundle::load(&resources, pin).ok()?;
+        let workflow_block = destination.workflows_snapshot(uid, workflows::shipped(&engine).into_keys()).err();
+        Some((extras::shipped(&engine), workflow_block))
     }
 
     /// The terminal registry's liveness check (main.rs owns the registry). D7: the engine install counts a live user
@@ -1581,7 +1591,8 @@ impl App {
             return Err(fail("bad_request", "not an entry name"));
         }
         if !keep {
-            let available = self.placement_restore_bundle().is_some_and(|bundle| match which {
+            let repair = self.placement_restore_bundle();
+            let available = repair.as_ref().is_some_and(|(bundle, _)| match which {
                 placed::Which::Agent => bundle.agents.contains_key(name),
                 placed::Which::Skill => bundle.skills.contains_key(name),
             });
@@ -1590,6 +1601,14 @@ impl App {
                     placed::Which::Agent => fail("engine_agent_restore_manual", "Restore this agent manually from your verified engine copy."),
                     placed::Which::Skill => fail("engine_skill_restore_manual", "Restore this skill manually from your verified engine copy."),
                 });
+            }
+            if let Some((_, Some(reason))) = repair {
+                let detail = if reason == "workflows_link" {
+                    "Clear the linked or non-regular Vajra workflow before choosing Add back."
+                } else {
+                    "Make sure the installed Vajra workflows are accessible before choosing Add back."
+                };
+                return Err(fail(reason, detail));
             }
         }
         if !keep && which == placed::Which::Agent {

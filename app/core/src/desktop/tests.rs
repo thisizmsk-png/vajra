@@ -6209,6 +6209,7 @@ fn app_with_placement_bundle(t: &Tmp) -> App {
         ("bundled-agents/arjuna.md", "arjuna"),
         ("bundled-agents/bhima.md", "bhima"),
         ("bundled-skills/spec/SKILL.md", "# spec"),
+        ("workflows/vajra-deliver.js", "agentType: 'arjuna'"),
     ] {
         let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -6517,6 +6518,21 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     let writable = app.setup_list().unwrap()["engine"].clone();
     assert_eq!(writable["skills_to_restore"], json!(["spec"]));
     assert_eq!(writable["skills_occupied"], json!([]));
+
+    let workflow = t.home().join(".claude/workflows/vajra-deliver.js");
+    fs::create_dir_all(workflow.parent().unwrap()).unwrap();
+    let dotfiles_workflow = t.home().join("dotfiles-workflow.js");
+    fs::write(&dotfiles_workflow, "agentType: 'arjuna'").unwrap();
+    std::os::unix::fs::symlink(&dotfiles_workflow, &workflow).unwrap();
+    let linked = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(linked["placement_workflow_block"], json!("workflows_link"));
+    assert_eq!(linked["skills_to_restore"], json!([]));
+    assert_eq!(linked["skills_occupied"], json!(["spec"]));
+    assert_eq!(code(&app.setup_placed("skill", "spec", "offer").unwrap_err()), "workflows_link");
+    assert!(placed::load(&data).skills["spec"].mine);
+    assert_eq!(fs::read_to_string(&dotfiles_workflow).unwrap(), "agentType: 'arjuna'");
+    fs::remove_file(&workflow).unwrap();
+    assert_eq!(app.setup_list().unwrap()["engine"]["skills_to_restore"], json!(["spec"]));
 
     fs::rename(skills, &physical).unwrap();
     let claude = skills.parent().unwrap();
