@@ -528,7 +528,7 @@ fn agents_absent(home: &std::path::Path, names: impl IntoIterator<Item = String>
     names.into_iter().filter(|n| !dir.join(n).is_file()).collect()
 }
 
-/// Settings can schedule recorded agents for a fresh install even without an installed engine to enumerate them.
+/// Settings can schedule recorded agents even when the installed copy cannot enumerate them.
 pub fn recorded_agent_restores(home: &std::path::Path, data: &std::path::Path, shipped: &Shipped) -> (Vec<String>, Vec<String>) {
     let record = super::placed::load_for_setup(data);
     let names = shipped.agents.keys().filter(|name| record.agents.contains_key(*name)).cloned();

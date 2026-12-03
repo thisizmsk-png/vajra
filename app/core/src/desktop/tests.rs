@@ -6319,6 +6319,18 @@ fn setup_preserves_restore_for_a_missing_required_agent_with_an_occupied_destina
     assert_eq!(code(&error), "agent_destination_occupied");
     assert!(placed::load(&data).agents["arjuna.md"].mine);
     assert_eq!(app.setup_list().unwrap()["engine"]["required_agents_to_restore"], json!(["arjuna.md"]));
+
+    let source = skill.join("bundled-agents/arjuna.md");
+    fs::remove_file(&source).unwrap();
+    let incomplete = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(incomplete["agents_missing"], 0, "the installed listing still succeeds");
+    assert_eq!(incomplete["placed"], json!([]));
+    assert_eq!(incomplete["agents_to_restore"], json!(["arjuna.md"]));
+    app.setup_placed("agent", "arjuna.md", "offer").unwrap();
+    assert!(!placed::load(&data).agents.contains_key("arjuna.md"));
+    fs::write(&source, "bundled").unwrap();
+    fs::write(data.join(placed::FILE), r#"{"agents":{"arjuna.md":{"mine":true}}}"#).unwrap();
+
     fs::create_dir(skill.join(".git")).unwrap();
     let git_copy = app.setup_list().unwrap()["engine"].clone();
     assert_eq!(git_copy["agents_missing"], 1);

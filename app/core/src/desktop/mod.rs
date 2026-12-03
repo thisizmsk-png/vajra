@@ -1404,9 +1404,17 @@ impl App {
             l.engine.agents_occupied = missing.occupied;
             l.engine.agents_manual_restore = missing.manual_restore;
             l.engine.required_agents_manual_restore = missing.required_manual_restore;
-        } else if let Some(bundle) = &shipped {
-            (l.engine.agents_to_restore, l.engine.agents_occupied) =
-                extras::recorded_agent_restores(&self.home, &self.data, bundle);
+        }
+        if let Some(bundle) = &shipped {
+            let (available, blocked) = extras::recorded_agent_restores(&self.home, &self.data, bundle);
+            for (names, recorded) in [
+                (&mut l.engine.agents_to_restore, available),
+                (&mut l.engine.agents_occupied, blocked),
+            ] {
+                names.extend(recorded.into_iter().filter(|name| !l.engine.agents_manual_restore.contains(name)));
+                names.sort();
+                names.dedup();
+            }
         }
         l.engine.placement_repair_allowed = shipped.is_some();
         for (restore, manual) in [
