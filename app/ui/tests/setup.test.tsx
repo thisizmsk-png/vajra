@@ -433,7 +433,7 @@ describe("engine row", () => {
 
   it("names optional agent restores for a user-owned engine even when no placement notice remains", async () => {
     panel({ ...engineOn, engine: { ...engineOn.engine, one_click: false, agents_missing: 0, agents_manual_restore: ["krishna.md"], required_agents_manual_restore: [], placed: [] } });
-    expect(await screen.findByText(/if both the signing key and integrity checks pass.*restore only krishna\.md/i)).toBeTruthy();
+    expect(await screen.findByText(/if both the signing key and integrity checks pass.*krishna\.md.*signed manifest\.json.*only if its source is a regular file listed there and its SHA-256 matches the listed digest.*skip unlisted files and symlinks/i)).toBeTruthy();
     expect(screen.getByText(C.agentDoctorCommand)).toBeTruthy();
     expect(screen.queryByRole("button", { name: C.placedOfferLabel("krishna.md") })).toBeNull();
   });

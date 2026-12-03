@@ -1319,7 +1319,7 @@ describe("setup: the engine, safety and agents steps", () => {
       sandbox: SBX_ON,
     });
     await pickFirstRepo();
-    expect(await screen.findByText(S.setup.agentsManualRestore("arjuna.md"))).toBeTruthy();
+    expect(await screen.findByText(/arjuna\.md.*signed manifest\.json.*only if its source is a regular file listed there and its SHA-256 matches the listed digest/i)).toBeTruthy();
     expect(screen.getByText(S.setup.agentDoctorCommand)).toBeTruthy();
     expect(within(rowHead(W.agents.title)).getByText(W.agents.missingSummary(1))).toBeTruthy();
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
