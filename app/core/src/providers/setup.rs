@@ -90,6 +90,8 @@ pub struct EngineRow {
     pub placement_repair_allowed: bool,
     /// Missing managed skills that can be offered again, including acknowledged removals.
     pub skills_to_restore: Vec<String>,
+    /// Missing shipped skills whose destination is currently blocked.
+    pub skills_occupied: Vec<String>,
     /// Missing recorded skills with manual restore guidance in Settings.
     pub skills_manual_restore: Vec<String>,
     /// The agents and skills an engine install placed that are changed or gone since, and that the owner has not kept
@@ -125,6 +127,7 @@ pub fn engine_row(installed: bool, installing: bool, interrupted: bool, marks: &
         required_agents_manual_restore: Vec::new(),
         placement_repair_allowed: true,
         skills_to_restore: Vec::new(),
+        skills_occupied: Vec::new(),
         skills_manual_restore: Vec::new(),
         placed: Vec::new(),
     }

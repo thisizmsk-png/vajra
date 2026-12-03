@@ -1420,8 +1420,8 @@ impl App {
         }
         let (available, unavailable) = placed::missing_skills(&self.home, &self.data).into_iter()
             .partition::<Vec<_>, _>(|name| shipped.as_ref().is_some_and(|bundle| bundle.skills.contains_key(name)));
-        l.engine.skills_to_restore = available.into_iter()
-            .filter(|name| placed::skill_destination_vacant(&self.home, name)).collect();
+        (l.engine.skills_to_restore, l.engine.skills_occupied) = available.into_iter()
+            .partition(|name| placed::skill_destination_vacant(&self.home, name));
         l.engine.skills_manual_restore = unavailable;
         l.engine.placed = placed::status(&self.home, &self.data);
         (l.engine.line, l.engine.reason) = match line.source {

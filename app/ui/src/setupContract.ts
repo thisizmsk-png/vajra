@@ -44,7 +44,7 @@ const ENGINE_LINES: readonly EngineLine[] = ["bundled", "skills_copy"];
 /** An agent or skill an engine install placed that has changed or gone since (bhishma L4, L8). */
 export interface PlacedItem { kind: "agent" | "skill"; name: string; state: "changed" | "removed" }
 /** `placed`: those entries, until the owner keeps each as theirs. Empty from an older core. */
-export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null; line: EngineLine | null; agents_missing: number | null; agents_to_restore?: string[]; required_agents_to_restore?: string[]; agents_occupied?: string[]; agents_manual_restore?: string[]; required_agents_manual_restore?: string[]; placement_repair_allowed?: boolean; skills_to_restore?: string[]; skills_manual_restore?: string[]; placed?: PlacedItem[] }
+export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null; line: EngineLine | null; agents_missing: number | null; agents_to_restore?: string[]; required_agents_to_restore?: string[]; agents_occupied?: string[]; agents_manual_restore?: string[]; required_agents_manual_restore?: string[]; placement_repair_allowed?: boolean; skills_to_restore?: string[]; skills_occupied?: string[]; skills_manual_restore?: string[]; placed?: PlacedItem[] }
 export interface SetupList { rows: SetupRow[]; engine: EngineRow }
 
 type O = Record<string, unknown>;
@@ -101,6 +101,7 @@ export function parseSetupList(v: unknown): ParseResult<SetupList> {
     required_agents_manual_restore: [...new Set(entryNames(v.engine.required_agents_manual_restore ?? v.engine.agents_manual_restore) ?? [])],
     placement_repair_allowed: v.engine.placement_repair_allowed !== false,
     skills_to_restore: [...new Set(entryNames(v.engine.skills_to_restore) ?? [])],
+    skills_occupied: [...new Set(entryNames(v.engine.skills_occupied) ?? [])],
     skills_manual_restore: [...new Set(entryNames(v.engine.skills_manual_restore) ?? [])],
     placed: placedItems(v.engine.placed) };
   return { ok: true, value: { rows, engine } };

@@ -6465,10 +6465,15 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
     fs::set_permissions(skills, writable).unwrap();
     assert_eq!(read_only["skills_to_restore"], json!([]));
+    assert_eq!(read_only["skills_occupied"], json!(["spec"]));
+    assert_eq!(read_only["placed"], json!([]));
     assert_eq!(read_only["skills_manual_restore"], json!([]));
     assert_eq!(code(&error), "skill_destination_occupied");
     assert!(placed::load(&data).skills["spec"].mine);
 
+    let writable = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(writable["skills_to_restore"], json!(["spec"]));
+    assert_eq!(writable["skills_occupied"], json!([]));
     app.setup_placed("skill", "spec", "offer").unwrap();
     assert!(!placed::load(&data).skills.contains_key("spec"));
 }

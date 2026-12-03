@@ -435,21 +435,22 @@ describe("engine row", () => {
     expect(ipc.calls.some((call) => call.cmd === "setup_plan")).toBe(false);
   });
 
-  it("explains a blocked skill destination and keeps the removal notice actionable once it is writable", async () => {
+  it.each([true, false])("explains a blocked skill destination until it is writable (placement notice %s)", async (notice) => {
     let writable = false;
-    const ipc = fakeIpc({ setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine, skills_to_restore: writable ? ["spec"] : [], placed: [{ kind: "skill", name: "spec", state: "removed" }] } }) });
+    const ipc = fakeIpc({ setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine, skills_to_restore: writable ? ["spec"] : [], skills_occupied: writable ? [] : ["spec"], placed: notice ? [{ kind: "skill", name: "spec", state: "removed" }] : [] } }) });
     setTransport(ipc.transport);
     function Recheck() {
       const setup = useSetup();
       return <><button onClick={() => void setup.reload()}>Check again</button><SetupPanel setup={setup} /></>;
     }
     render(<Recheck />);
-    expect(await screen.findByText(C.skillDestinationOccupied)).toBeTruthy();
+    const guidance = C.skillDestinationOccupied("~/.claude/skills/spec");
+    expect(await screen.findByText(guidance)).toBeTruthy();
     expect(screen.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
     writable = true;
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(await screen.findByRole("button", { name: C.placedOfferLabel("spec") })).toBeTruthy();
-    expect(screen.queryByText(C.skillDestinationOccupied)).toBeNull();
+    expect(screen.queryByText(guidance)).toBeNull();
   });
 
   it("hides Add back for a manually restorable skill even if the bundle can repair other entries", async () => {
@@ -566,7 +567,7 @@ describe("engine row", () => {
     expect(r.getByText(C.engineBroken)).toBeTruthy();
     expect(r.getByText(LIST.engine.command)).toBeTruthy();
     const odd = parseSetupList({ ...LIST, engine: { installed: true, command: "x", state: "magic", one_click: true, line: "skills_copy" } });
-    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null, agents_to_restore: [], required_agents_to_restore: [], agents_occupied: [], agents_manual_restore: [], required_agents_manual_restore: [], placement_repair_allowed: true, skills_to_restore: [], skills_manual_restore: [], placed: [] });
+    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null, agents_to_restore: [], required_agents_to_restore: [], agents_occupied: [], agents_manual_restore: [], required_agents_manual_restore: [], placement_repair_allowed: true, skills_to_restore: [], skills_occupied: [], skills_manual_restore: [], placed: [] });
   });
 
   it("says to remove a leftover folder with no line, keeps only the known reason, and fits the bundled line", async () => {
