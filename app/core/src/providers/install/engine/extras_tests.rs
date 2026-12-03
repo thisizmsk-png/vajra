@@ -513,6 +513,32 @@ fn placed_states(w: &World) -> Vec<(&'static str, String, &'static str)> {
     super::super::placed::status(&w.home, &w.data).into_iter().map(|i| (i.kind, i.name, i.state)).collect()
 }
 
+#[test]
+fn committed_recovery_retries_the_placement_record() {
+    use super::super::placed;
+
+    let w = World::new("record-committed", GOOD);
+    let record = w.data.join(placed::FILE);
+    std::fs::create_dir(&record).unwrap();
+    let d = w.run(&w.plan());
+    assert_eq!((d.report.outcome, d.report.reason), (Outcome::Failed, Some("io")));
+    assert!(w.place().committed());
+
+    assert_ne!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    assert!(w.place().committed(), "a failed retry must keep the placement evidence");
+    std::fs::remove_dir(&record).unwrap();
+
+    let p = w.plan();
+    assert_eq!(adds(&p), (Vec::new(), Vec::new()), "the retry has no new entries to place");
+    assert_eq!(w.run(&p).report.outcome, Outcome::Installed);
+    assert!(w.place().journal().is_none());
+
+    std::fs::write(w.agents().join("arjuna.md"), "my edits").unwrap();
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    assert_eq!(placed_states(&w), [("agent", "arjuna.md".to_string(), "changed"), ("skill", "spec".to_string(), "removed")]);
+    assert_eq!(adds(&w.plan()), (Vec::new(), Vec::new()));
+}
+
 /// bhishma L8 and L4: a committed install records exactly what it placed (never the user's own entries of the same
 /// names), Setup names an edit, and a deleted skill is not re-offered.
 #[test]

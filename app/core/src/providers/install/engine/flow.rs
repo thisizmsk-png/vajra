@@ -589,9 +589,6 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
     match place.commit(&journal, &prep.engine.version, &m.pin.sha256) {
         Ok(backup) => {
             let _ = ctx.marks.clear(ID);
-            // What this install placed, with its hashes: never offered again once removed (L4), named in Setup once
-            // changed (L8).
-            let _ = placed::note_placed(m.data, &place.claude, &place.skills, m.uid, &added);
             done(Report { version: Some(prep.engine.version.clone()), ..Report::new(Outcome::Installed, None, exit) }, backup)
         }
         // Once the journal is Committed the verified install is kept: the next consented run finishes it, and the

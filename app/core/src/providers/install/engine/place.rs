@@ -115,6 +115,7 @@ pub struct Place {
     pub skills: Dir,
     pub work: Dir,
     pub data: PathBuf,
+    uid: u32,
 }
 
 /// Why the place can't be used. Each is a manual reason on the sheet.
@@ -152,7 +153,7 @@ impl Place {
         if work.stat().map_err(|_| Unsafe::Io)?.mode & 0o077 != 0 {
             return Err(Unsafe::NotPrivate);
         }
-        Ok(Place { claude, skills, work, data: data.to_path_buf() })
+        Ok(Place { claude, skills, work, data: data.to_path_buf(), uid })
     }
 
     /// For a read-only plan: like `open`, but creates nothing. A folder that doesn't exist yet counts as fine (the run
@@ -405,8 +406,8 @@ impl Place {
         self.journal().is_some_and(|j| j.phase == Phase::Committed)
     }
 
-    /// The rest of a commit, repeatable: write the new record, deal with the previous copy, clear the journal. Only the
-    /// record write can fail (the journal then stays Committed). Deleted only if the previous copy is byte for byte
+    /// The rest of a commit, repeatable: write the ownership and placement records, deal with the previous copy,
+    /// then clear the journal. A failed record write leaves the journal Committed. Delete the previous copy only if it is byte for byte
     /// what the app installed (its manifest is the one the old record named, and every file matches it); otherwise,
     /// or if deleting it fails, it is kept as `backup-<UTC>` and its name returned (C5, bhishma L1).
     fn finish(&self, j: &Journal) -> Result<Option<String>, Unsafe> {
@@ -415,6 +416,9 @@ impl Place {
         commit_fault(1)?;
         self.write_data(RECORD, record)?;
         commit_fault(2)?;
+        if let Some(before) = &j.before {
+            super::placed::note_placed(&self.data, &self.claude, &self.skills, self.uid, &before.added).map_err(|_| Unsafe::Io)?;
+        }
         let mut kept = None;
         if let Some((prev, pd, pi)) = &j.previous {
             if self.work.stat_at(prev).ok().flatten().is_some_and(|s| (s.dev, s.ino) == (*pd, *pi)) {
