@@ -616,14 +616,30 @@ fn the_setup_list_count_is_unknown_without_an_engine_and_zero_after_an_install()
     assert!(adds(&update).0.is_empty(), "a deleted agent is not re-offered on the next install");
     assert_eq!(w.run(&update).report.outcome, Outcome::Installed);
     assert!(!w.agents().join("bhima.md").exists());
-    // "Offer it again" in Setup forgets the name: the next one-click install puts it back, and the consent names it.
+    // The installed listing is incomplete, but the workflow still needs the recorded agent.
+    std::fs::remove_file(w.skills().join("vajra/bundled-agents/bhima.md")).unwrap();
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, Which::Agent, "arjuna.md", true).unwrap());
+    let before_offer = w.plan();
+    assert!(adds(&before_offer).0.is_empty());
+    let before = super::agents_missing(&w.home, &w.data, Some(&before_offer.shipped)).unwrap();
+    assert_eq!(before.count, 1);
+    assert_eq!(before.required_restore, ["bhima.md"]);
+
     assert!(placed::decide(&w.data, Which::Agent, "bhima.md", false).unwrap());
-    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents { count: 1, ..MissingAgents::default() }));
+    let reloaded = super::agents_missing(&w.home, &w.data, Some(&before_offer.shipped)).unwrap();
+    assert_eq!(reloaded.count, 1);
+    assert!(reloaded.required_restore.is_empty());
     let repair = w.plan();
+    assert_ne!(repair.plan.hash, before_offer.plan.hash);
     assert_eq!(adds(&repair).0, ["bhima.md"]);
     assert!(adds(&repair).1.is_empty());
     assert_eq!(w.run(&repair).report.outcome, Outcome::Installed);
-    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents::default()));
+    assert!(w.agents().join("bhima.md").is_file());
+    assert!(!w.agents().join("arjuna.md").exists());
+    let repaired = super::agents_missing(&w.home, &w.data, Some(&repair.shipped)).unwrap();
+    assert_eq!(repaired.count, 0);
+    assert_eq!(repaired.restore, ["arjuna.md"]);
     assert!(!w.skills().join("spec").exists());
 }
 
