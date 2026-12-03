@@ -32,7 +32,7 @@ const CODEX_FIX: &str = "Install Codex in Settings, Providers, or from https://g
 
 /// bhishma-337 L4: the Codex CLI, found and answering `codex --version` with a version. Advisory here: a classic start
 /// and a Claude Code seat never need it. The Start gate requires it for a seated run with a Codex seat.
-fn codex_row(bridge: &Bridge, dirs: &[PathBuf]) -> Row {
+pub(crate) fn codex_row(bridge: &Bridge, dirs: &[PathBuf]) -> Row {
     let r = match find_on_path("codex", dirs) {
         None => row("codex", false, "Codex isn't installed.", CODEX_FIX),
         Some(p) => match run_process_on_path(&p, &["--version".to_string()], None, bridge.timeout, dirs) {
@@ -124,10 +124,12 @@ pub(crate) fn run_with_codex(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf
 
     let hooks: Vec<&str> = text.lines().filter(|l| l.contains("hook registered:")).collect();
     let missing = hooks.iter().filter(|l| !l.starts_with("PASS")).count();
-    rows.push(if !hooks.is_empty() && missing == 0 && bridge.home.as_deref().is_some_and(crate::providers::install::sandbox::hooks_disabled) {
-        row("hooks registered", false, "Claude Code has disabled all hooks, including Vajra's guard. Review the Safety change in Setup.", "")
-    } else if !hooks.is_empty() && missing == 0 {
-        row("hooks registered", true, format!("yes ({} events)", hooks.len()), "")
+    rows.push(if !hooks.is_empty() && missing == 0 {
+        match bridge.home.as_deref().map(crate::providers::install::sandbox::effective_hooks_disabled).transpose() {
+            Ok(Some(true)) => row("hooks registered", false, "Claude Code has disabled all hooks, including Vajra's guard. Review the Safety change in Setup.", ""),
+            Err(()) => row("hooks registered", false, "Could not read the Claude Code settings to verify that Vajra's hooks are enabled.", ""),
+            Ok(_) => row("hooks registered", true, format!("yes ({} events)", hooks.len()), ""),
+        }
     } else {
         row("hooks registered", false, "The Vajra safety hooks are not registered with Claude Code.", install)
     });
@@ -229,7 +231,8 @@ mod tests {
         std::fs::create_dir_all(home.join(".claude")).unwrap();
         std::fs::create_dir_all(home.join("scripts")).unwrap();
         let home = home.canonicalize().unwrap();
-        let settings = home.join(".claude/settings.json");
+        let settings = home.join("effective-settings.json");
+        std::os::unix::fs::symlink(&settings, home.join(".claude/settings.json")).unwrap();
         let probed = home.join("codex-probed");
         std::fs::write(&settings, r#"{"disableAllHooks":true}"#).unwrap();
         exe(&home.join("scripts/vajra-doctor.sh"), "#!/bin/sh\necho 'PASS  hook registered: PreToolUse'\n");

@@ -154,8 +154,9 @@ describe("the sandbox sheet", () => {
 
   it("mints a token for the shown plan's hash on Apply and applies with that token only", async () => {
     let reloaded = 0;
+    const retained = "sandbox.filesystem.allowWrite";
     const ipc = sheet({
-      sandbox_plan: PLAN,
+      sandbox_plan: { ...PLAN, plan: { ...PLAN.plan, warnings: [{ path: retained, code: "weakens", value: ["/tmp/work"] }] } },
       sandbox_consent: { token: "t".repeat(32) },
       sandbox_apply: { outcome: "applied", reason: null, backup: "/data/sandbox-backups/settings-1.json", doctor: { active: true, exit: 0, lines: ["PASS  Vajra Desktop app dir write-protected by the OS sandbox (denyWrite active)"] } },
     }, async () => { reloaded++; });
@@ -166,6 +167,10 @@ describe("the sandbox sheet", () => {
     expect(ipc.calls[1].args).toEqual({ hash: HASH });
     expect(ipc.calls[2].args).toEqual({ token: "t".repeat(32) });
     expect(screen.getByLabelText(C.doctorLines).textContent).toContain("denyWrite active");
+    const changes = screen.getByText(S.welcome.safety.appliedDetails).closest("details")!;
+    expect(changes.open).toBe(false);
+    expect(within(changes).getByText(retained)).toBeTruthy();
+    expect(within(changes).getByText("/tmp/work")).toBeTruthy();
     expect(screen.getByText(C.backup("/data/sandbox-backups/settings-1.json"))).toBeTruthy();
     await waitFor(() => expect(reloaded).toBe(1));
   });

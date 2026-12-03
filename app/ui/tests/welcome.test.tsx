@@ -7,6 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
 import { forgetRead } from "../src/reads";
+import { toHash } from "../src/router";
 import { parseSetupList } from "../src/setupContract";
 import type { EngineRow } from "../src/setupContract";
 import { Shell } from "../src/Shell";
@@ -124,6 +125,18 @@ describe("setup: five steps, the one that needs you is open", () => {
     expect(within(rowHead(W.safety.title)).getByText(W.safety.offWord)).toBeTruthy();
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
     expect(screen.getByRole("button", { name: W.retry })).toBeTruthy();
+  });
+
+  it("refreshes previously passing checks before offering to leave recovery setup", async () => {
+    boot(ALL_READY);
+    await pickFirstRepo();
+    fireEvent.click(await screen.findByRole("button", { name: W.goChat }));
+    await screen.findByRole("log", { name: S.dg.transcript });
+    const detail = "FAIL: signing key became unavailable";
+    world.pre = { start_enabled: false, rows: [...GIT_OK, { name: "vajra doctor", ok: false, detail, fix: "" }] };
+    goto(toHash("launch", { setup: "1", recovery: "1" }, P));
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    expect(await screen.findByText(detail)).toBeTruthy();
   });
 
   it("first launch: five steps in order, the folder step open with the repositories found, nothing written", async () => {

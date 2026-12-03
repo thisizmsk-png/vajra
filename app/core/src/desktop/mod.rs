@@ -705,7 +705,12 @@ impl App {
         self.preflight_with_codex(true)
     }
 
-    fn preflight_with_codex(&self, check_codex: bool) -> Res {
+    pub fn codex_preflight(&self) -> Res {
+        let row = preflight::codex_row(&self.bridge, &preflight::path_dirs());
+        Ok(preflight_json(&[row], None))
+    }
+
+    pub fn preflight_with_codex(&self, check_codex: bool) -> Res {
         use crate::providers::install::engine::manual::Source;
         let allow = self.allow()?;
         let line = self.engine_line();

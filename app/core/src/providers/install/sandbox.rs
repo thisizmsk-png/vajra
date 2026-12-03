@@ -586,6 +586,28 @@ pub fn hooks_disabled(home: &Path) -> bool {
     }
 }
 
+/// Read the effective settings for preflight. Claude Code can use a linked file; the editor still refuses to replace it.
+pub(crate) fn effective_hooks_disabled(home: &Path) -> Result<bool, ()> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(home.join(SETTINGS)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(()),
+    };
+    if !file.metadata().map_err(|_| ())?.is_file() {
+        return Err(());
+    }
+    let mut bytes = Vec::new();
+    file.take(SETTINGS_CAP + 1).read_to_end(&mut bytes).map_err(|_| ())?;
+    if bytes.len() as u64 > SETTINGS_CAP {
+        return Err(());
+    }
+    let settings: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    Ok(settings.get(HOOKS_OFF).is_some_and(|v| v != &Value::Bool(false) && !v.is_null()))
+}
+
 /// The doctor's verdict, then the settings file's own: with every hook turned off, the hooks verdict is false and a
 /// FAIL line says why.
 fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor) -> Doctor {

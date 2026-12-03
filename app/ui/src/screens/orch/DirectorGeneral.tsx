@@ -348,6 +348,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
 
   const launch = project ? toHash("launch", {}, project.id) : "#/launch";
   const setupHref = project ? toHash("launch", { setup: "1" }, project.id) : "#/launch";
+  const recoveryHref = toHash("launch", { setup: "1", recovery: "1" }, project?.id);
   // No project yet (first run): there is no Director-General to talk to; the launcher is how a project begins.
   if (!project && !embedded) return <Home />;
   const name = project?.name ?? "";
@@ -400,7 +401,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
           {embedded?.intro}
           {!embedded && ctx.setup && <SetupStep href={setupHref} next={ctx.setupNext ?? "other"} />}
 
-          {st && !available && st.fix && <OffFix fix={st.fix} href={st.action === "open_setup" ? setupHref : undefined} />}
+          {st && !available && st.fix && <OffFix fix={st.fix} href={st.action === "open_setup" ? recoveryHref : undefined} />}
           {agents && <SubAgentList agents={agents} />}
           <div role="log" aria-label={S.dg.transcript} aria-live="polite" className="v-dgv__log">
             {shown.length === 0 && !showEcho && st && (

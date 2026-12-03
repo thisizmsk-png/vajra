@@ -38,7 +38,8 @@ function useLoad<T>(fetch: () => Promise<T>, refreshOnChange = false): [Load<T>,
   return [v, run, at];
 }
 
-const fetchPreflight = () => api.preflight();
+const fetchPreflight = () => api.preflight("required");
+const fetchCodex = () => api.preflight("codex");
 const START_KEYS = ["⌘", "↵"];
 
 /** A campaign's status as a status shape; anything unrecognised is shown as unknown, never as done. */
@@ -69,7 +70,9 @@ export function Home() {
     } catch { /* an older core, or a folder it refuses: use what the list knows */ }
     return projects.find((p) => p.registered && p.root !== null && normRoot(p.root) === normRoot(cwd))?.id ?? UNSORTED_ID;
   };
-  const [pre, recheck, checkedAt] = useLoad<Preflight>(fetchPreflight);
+  const [pre, recheckRequired, checkedAt] = useLoad<Preflight>(fetchPreflight);
+  const [codex, recheckCodex] = useLoad<Preflight>(fetchCodex);
+  const recheck = () => { recheckRequired(); recheckCodex(); };
   const [allCamps, reloadCamps] = useLoad<Campaign[]>(fetchCampaigns, true);
   const [targets, reloadTargets] = useLoad<Record<string, ResumeTarget>>(fetchTargets, true);
   // A run whose workflow ended in error has no campaign record; the core ended its session and kept the reason. The
@@ -346,7 +349,8 @@ export function Home() {
                 </div>
                 <details className="v-home__details">
                   <summary className="v-home__checksum"><span className="v-home__checksall">{S.home.details}</span></summary>
-                  <PreflightList rows={pre.data.rows} />
+                  <PreflightList rows={pre.data.rows.some((row) => row.name === "codex") || codex.state !== "ok"
+                    ? pre.data.rows : [...pre.data.rows, ...codex.data.rows.filter((row) => row.name === "codex")]} />
                   <CheckedAt at={checkedAt} />
                 </details>
               </>

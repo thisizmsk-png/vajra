@@ -132,6 +132,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
             <pre className="v-sbx__diff" tabIndex={0} aria-label={C.diffLabel}>
               {lines.map((l, i) => <span key={i} className={l.sign === "+" ? "v-sbx__add" : "v-sbx__del"}><span aria-hidden="true">{l.sign === "+" ? "+ " : "− "}</span>{l.text}{"\n"}</span>)}
             </pre>
+            <SandboxWarnings warnings={p.warnings} />
             {s.result.doctor && s.result.doctor.lines.length > 0 && <pre className="v-setup__output" aria-label={C.doctorLines}>{s.result.doctor.lines.join("\n")}</pre>}
             {s.result.backup && <Text variant="body-sm" muted>{C.backup(s.result.backup)}</Text>}
           </div>
@@ -182,6 +183,9 @@ export function SandboxWarnings({ warnings }: { warnings: SandboxWarning[] }) {
           <Text as="span" variant="body-sm">{C.warning[w.code] ?? C.warningOther}</Text>{" "}
           <code className="v-prov__path">{w.path}</code>
           {isHookNote(w) && typeof w.value === "string" && <code className="v-prov__path v-sbx__command">{w.value}</code>}
+          {w.path === "sandbox.filesystem.allowWrite" && Array.isArray(w.value) && (
+            <code className="v-prov__path v-sbx__command">{w.value.filter((path): path is string => typeof path === "string").join("\n")}</code>
+          )}
         </li>
       ))}
     </ul>

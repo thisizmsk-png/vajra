@@ -11,7 +11,7 @@ import { useSavedFolder } from "../projects/current";
 import { useRoute } from "../router";
 import { AgentsBody, ClaudeBody, Details, EngineBody, FolderBody, SafetyBody } from "./Bodies";
 import { CheckList, CheckRow } from "./CheckRow";
-import { noteSandboxApply, refreshFacts, rememberSetupDone, scanRepos, useFacts, useRefreshOnReturn } from "./facts";
+import { noteSandboxApply, refreshFacts, refreshRecoveryFacts, rememberSetupDone, scanRepos, useFacts, useRefreshOnReturn } from "./facts";
 import { reason, STEPS } from "./model";
 import type { Picked, StepId } from "./model";
 import { agentsOf, sandboxOf, setupDone, setupModel, toolsOf } from "./setup";
@@ -21,8 +21,16 @@ const C = S.welcome;
 const TITLE: Record<StepId, string> = { folder: C.folder.title, claude: C.claude.title, engine: C.engine.title, safety: C.safety.title, agents: C.agents.title };
 
 export function Welcome({ onAdded }: { onAdded: () => void }) {
-  const [, go] = useRoute();
-  const f = useFacts();
+  const [route, go] = useRoute();
+  const recovery = route.params.recovery === "1";
+  const f = useFacts(!recovery);
+  const [recoveryProject, setRecoveryProject] = useState<string | null>();
+  useEffect(() => {
+    if (!recovery) return;
+    let live = true;
+    void refreshRecoveryFacts().then(() => { if (live) setRecoveryProject(route.project); });
+    return () => { live = false; };
+  }, [recovery, route.project]);
   // The folder is the project you are in, as the core saved it (the same read every screen makes). `justAdded` only
   // bridges the moment between a pick and the project list answering with it; it is never the source after that.
   const saved = useSavedFolder();
@@ -36,7 +44,9 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
 
   useEffect(() => { scanRepos(); }, []);
   const m = useMemo(() => setupModel(f, picked, notGit), [f, picked, notGit]);
-  const done = setupDone(m);
+  const checkingRecovery = recovery && recoveryProject !== route.project;
+  const unreadRecovery = recovery && !checkingRecovery && !f.pre;
+  const done = !checkingRecovery && !unreadRecovery && setupDone(m);
   useEffect(() => { if (done) rememberSetupDone(); }, [done]);
 
   // Coming back to the window, or a sign-in tab closing, is when a step can have changed: the step turns Ready by
@@ -121,7 +131,14 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
               <span className="v-sr">{C.keysSpoken}</span>
             </span>
           </div>
-          {m.first === null && !m.loading && (
+          {checkingRecovery && <div role="status"><Text variant="body">{C.checking}</Text></div>}
+          {unreadRecovery && (
+            <div className="v-wel__done">
+              <Text variant="body">{C.unread}</Text>
+              <Button size="sm" onClick={() => void refreshFacts()}>{C.retry}</Button>
+            </div>
+          )}
+          {!checkingRecovery && !unreadRecovery && m.first === null && !m.loading && (
             <div className="v-wel__done">
               {m.other.length === 0
                 ? <Text variant="body">{C.readyLine}</Text>

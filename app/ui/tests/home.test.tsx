@@ -302,6 +302,16 @@ describe("Home", () => {
     expect(screen.queryByText(S.home.startNeedsSetup)).toBeNull();
   });
 
+  it("enables classic Start before the advisory Codex check answers", async () => {
+    const f = await open({
+      preflight: (args?: Record<string, unknown>) => args?.mode === "required" ? rows(true) : new Promise(() => {}),
+      list_campaigns: { campaigns: [] },
+    });
+    expect(await screen.findByText(S.home.ready)).toBeTruthy();
+    expect((screen.getByRole("button", { name: S.home.startButton }) as HTMLButtonElement).disabled).toBe(false);
+    expect(f.calls.some((call) => call.cmd === "preflight" && call.args?.mode === "codex")).toBe(true);
+  });
+
   it("a folder that is not a project: Start says so and one click adds it, then a start works", async () => {
     const added: string[] = [];
     const f = await open({

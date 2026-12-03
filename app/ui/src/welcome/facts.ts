@@ -64,7 +64,7 @@ export function refreshFacts(): Promise<void> {
     set(r.ok ? { setup: r.value, setupError: "" } : { setup: null, setupError: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable });
   }, (e) => { if (live()) set({ setup: null, setupError: problemDetail(e) }); })
     .then(() => Promise.all([
-      api.preflight().then((p) => { if (live()) set({ pre: p }); }, () => { if (live()) set({ pre: null }); }),
+      api.preflight("required").then((p) => { if (live()) set({ pre: p }); }, () => { if (live()) set({ pre: null }); }),
       api.providerList().then((v) => {
         if (!live()) return;
         const r = parseProviderList(JSON.stringify(v ?? null));
@@ -80,6 +80,11 @@ export function refreshFacts(): Promise<void> {
     .finally(() => { if (flight === run) flight = null; });
   flight = run;
   return run;
+}
+
+/** Recovery needs checks started after the refusal, even if an earlier refresh is already running. */
+export function refreshRecoveryFacts(): Promise<void> {
+  return flight ? flight.then(refreshFacts) : refreshFacts();
 }
 
 /** Look for git repositories. The first call scans; later ones only when `again` (the person asked). */
