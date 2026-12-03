@@ -467,6 +467,9 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         // The agents and skills that install was adding go too (only ones that are still what it wrote).
         let extras_back = remove_extras(j, &b.added);
         if !(back && sig_back && extras_back) {
+            // Restore the previous engine even if evidence or external files
+            // still need recovery. Leave the journal and extras staging intact.
+            let _ = place.restore_engine(j);
             let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, "rollback_failed");
             return done(Report::new(Outcome::Broken, Some("rollback_failed"), None), None);
         }
@@ -553,11 +556,15 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
     };
     let undo = |journal: &place::Journal, reason: &'static str, exit: Option<u32>| {
         let key = key_problem();
-        // Everything outside the folder goes back first; the journal is cleared only by the folder rollback, after it,
-        // and only once the workflows and signature were confirmed (Codex P1 on #213). Otherwise the journal stays,
-        // runs stay off and the next consented run restores them again from it.
+        // Keep the journal until external rollback completes. Restoring the
+        // engine directory itself does not need a journal or record write.
         let outside = workflows::restore(&wf, &snap).is_ok() & restore_sig(m.home, &sig) & remove_extras(journal, &added);
-        let ok = outside && place.roll_back(journal).is_ok();
+        let ok = if outside {
+            place.roll_back(journal).is_ok()
+        } else {
+            let _ = place.restore_engine(journal);
+            false
+        };
         if let Some(k) = key {
             let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, k);
             return done(Report::new(Outcome::Broken, Some(k), exit), None);

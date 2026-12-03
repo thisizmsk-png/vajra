@@ -981,6 +981,37 @@ fn add_back_survives_replaying_a_committed_journal() {
 }
 
 #[test]
+fn a_failed_placement_snapshot_restores_the_old_engine_and_keeps_recovery_evidence() {
+    use std::os::unix::fs::MetadataExt;
+
+    let w = World::new("placement-snapshot-no-space", GOOD);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    let engine = w.skills().join("vajra");
+    let previous = std::fs::metadata(&engine).unwrap().ino();
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Skill, "spec", false).unwrap());
+    let repair = w.plan();
+    assert_eq!(adds(&repair).1, ["spec"]);
+
+    place::FAULT_PLACEMENT_SAVE.with(|fault| fault.set(true));
+    let failed = w.run(&repair);
+    place::FAULT_PLACEMENT_SAVE.with(|fault| fault.set(false));
+    assert_eq!((failed.report.outcome, failed.report.reason), (Outcome::Broken, Some("rollback_failed")));
+    assert_eq!(std::fs::metadata(&engine).unwrap().ino(), previous);
+    let journal = w.place().journal().unwrap();
+    assert!(journal.placements.is_none());
+    assert_eq!(journal.before.unwrap().added.skills[0].name, "spec");
+    assert!(w.skills().join("spec/SKILL.md").is_file());
+
+    let retry = w.plan();
+    assert_eq!(adds(&retry).1, ["spec"]);
+    assert_eq!(w.run(&retry).report.outcome, Outcome::Installed);
+    assert!(w.place().journal().is_none());
+    assert!(w.skills().join("spec/SKILL.md").is_file());
+    assert!(placed::load(&w.data).skills.contains_key("spec"));
+}
+
+#[test]
 fn rollback_recovery_retries_the_kept_record() {
     use super::super::placed;
 

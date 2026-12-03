@@ -328,15 +328,15 @@ impl Place {
     /// - nothing was swapped: the staging name still holds the new copy, so only it is removed;
     /// - swapped, but the old copy still has the staging name (an error or crash between the two renames);
     /// - swapped and the old copy renamed to its `previous-*` name.
-    pub fn roll_back(&self, j: &Journal) -> Result<(), Unsafe> {
+    /// Returns whether the swap had advanced far enough to require restoring the ownership record.
+    pub fn restore_engine(&self, j: &Journal) -> Result<bool, Unsafe> {
         let (staged, sd, si) = &j.staged;
         let id_of = |d: &Dir, n: &str| -> Result<Option<(u64, u64)>, Unsafe> { Ok(d.stat_at(n).map_err(|_| Unsafe::Io)?.map(|s| (s.dev, s.ino))) };
         let at_staged = id_of(&self.work, staged)?;
         if at_staged == Some((*sd, *si)) {
             // Never swapped in: the target was not touched.
             self.work.remove_tree(staged).map_err(|_| Unsafe::Io)?;
-            self.clear_journal();
-            return Ok(());
+            return Ok(false);
         }
         let at_target = self.skills.stat_at(SKILL).map_err(|_| Unsafe::Io)?;
         match &j.previous {
@@ -386,6 +386,14 @@ impl Place {
         if self.work.stat_at(staged).map_err(|_| Unsafe::Io)?.is_some_and(|s| (s.dev, s.ino) == (*sd, *si)) {
             let _ = self.work.remove_tree(staged);
         }
+        Ok(true)
+    }
+
+    pub fn roll_back(&self, j: &Journal) -> Result<(), Unsafe> {
+        if !self.restore_engine(j)? {
+            self.clear_journal();
+            return Ok(());
+        }
         #[cfg(test)]
         if FAULT_RECORD_RESTORE.with(|f| f.replace(false)) {
             return Err(Unsafe::Io);
@@ -413,6 +421,10 @@ impl Place {
 
     /// Save successful placements while the install can still roll back.
     pub fn save_placements(&self, j: &Journal, added: &super::extras::Added) -> Result<Journal, Unsafe> {
+        #[cfg(test)]
+        if FAULT_PLACEMENT_SAVE.with(|fault| fault.get()) {
+            return Err(Unsafe::Io);
+        }
         let placements = added.placements_from_staging(&self.work).map_err(|_| Unsafe::Io)?;
         let j = Journal { placements: Some(placements), ..j.clone() };
         self.write_data(JOURNAL, &j)?;
@@ -514,6 +526,7 @@ impl Place {
 
 #[cfg(test)]
 thread_local! {
+    pub static FAULT_PLACEMENT_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Test only: make the next `swap_in` stop right after the swap, before the old copy is renamed (bhishma M1).
     pub static FAULT_AFTER_SWAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Test only: make the next update's `swap_in` stop right after its first journal write, before any rename.
