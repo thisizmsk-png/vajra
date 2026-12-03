@@ -350,6 +350,33 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
     fireEvent.click(section.getByRole("button", { name: C.placedKeepLabel("spec") }));
     expect(await section.findByText(C.placedFailed)).toBeTruthy();
   });
+  it("blocks Add back while Repair requests consent and runs", async () => {
+    let finishConsent!: () => void;
+    const consent = new Promise<void>((resolve) => { finishConsent = resolve; });
+    let finishRun!: () => void;
+    const run = new Promise<void>((resolve) => { finishRun = resolve; });
+    const ipc = fakeIpc({
+      setup_list: { ...engineOn, engine: { ...engineOn.engine, placed: [{ kind: "skill", name: "spec", state: "removed" }] } },
+      setup_plan: { ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, pin: { ...ENGINE_PLAN.plan.pin, case: "repair" } } },
+      setup_consent: async () => { await consent; return { token: "token" }; },
+      setup_run: async () => { await run; return { report: { outcome: "installed", exit: 0 } }; },
+      setup_placed: { ok: true },
+    });
+    setTransport(ipc.transport);
+    render(<SetupPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: C.enginePlan }));
+    fireEvent.click(await screen.findByRole("button", { name: C.engineVerb.repair }));
+    const addBack = screen.getByRole("button", { name: C.placedOfferLabel("spec") });
+    expect(addBack.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(addBack);
+    expect(ipc.calls.some((call) => call.cmd === "setup_placed")).toBe(false);
+    finishConsent();
+    await waitFor(() => expect(ipc.calls.some((call) => call.cmd === "setup_run")).toBe(true));
+    expect(addBack.getAttribute("aria-disabled")).toBe("true");
+    finishRun();
+    await waitFor(() => expect(addBack.hasAttribute("aria-disabled")).toBe(false));
+  });
+
   it.each(["skill", "agent"] as const)("blocks Repair until the Add back save and refreshed plan finish for a %s", async (kind) => {
     let scheduled = false;
     const name = kind === "skill" ? "spec" : "arjuna.md";
