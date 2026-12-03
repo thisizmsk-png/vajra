@@ -75,11 +75,12 @@ describe("diffLines", () => {
 
 describe("state of the sandbox", () => {
   it("identifies the retained hook in Settings with the sandbox On", async () => {
-    const command = "bash my-wrapper.sh && bash pre-tool-use.sh";
+    const command = "echo 'checking pre-tool-use.sh'";
     const f = fakeIpc({ sandbox_plan: { ...PLAN, plan: { ...PLAN.plan, changes: [], warnings: [{ path: "hooks.PreToolUse", code: "hook_runs_vajra", value: command }] } } });
     setTransport(f.transport);
     render(<SandboxPanel />);
     expect(await screen.findByText(command)).toBeTruthy();
+    expect(screen.getByText("This retained command mentions a Vajra hook script.")).toBeTruthy();
     expect(screen.getByText(C.state.on)).toBeTruthy();
     expect(screen.queryByRole("button", { name: C.apply })).toBeNull();
   });

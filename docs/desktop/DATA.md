@@ -101,8 +101,9 @@ repo, and every other project's folder (`app/core/src/control/lead_settings.rs`)
 doctor passes; a doctor that fails outright answers `reason: "doctor_failed"` (setup not finished). Claude Code's OS
 sandbox is advisory here as everywhere (owner, 2 Dec): with it off the Director-General answers, the guard is the layer
 that keeps workers out of its files, and run records say the key is guarded, not yet sandboxed. `lead_status` runs the
-same preconditions before anyone types (the doctor at most once a minute while it passes) and answers `available: false`
-with `read_only_reason`, a `fix` in words and `action: "open_setup"` whenever an ask would be refused. The status
+same preconditions before anyone types and can reuse a passing doctor result for up to a minute. An ask checks the doctor
+again before launch. The status answers `available: false` with `read_only_reason` and a `fix` in words when a prerequisite
+fails, with `action: "open_setup"` when Setup can repair it. The status
 keeps the conversation's stream and generation so the transcript remains readable while sending is disabled
 (`app/core/src/desktop/lead.rs`, `orchestrator_status`, `ask_preconditions`, `doctor_ok`).
 

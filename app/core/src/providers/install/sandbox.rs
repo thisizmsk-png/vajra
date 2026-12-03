@@ -471,8 +471,8 @@ pub fn weakening(settings: &Map<String, Value>) -> Vec<Warning> {
 }
 
 /// bhishma-335 N3: a hook of the owner's that the merge keeps (it is not the exact registered form, `is_vajra_command`)
-/// but still runs one of Vajra's hook scripts. Vajra's own entry is registered beside it, so that script runs twice:
-/// the plan names it (`hook_runs_vajra`, at `hooks.<event>`, with its command) so the owner can remove the duplicate.
+/// whose command mentions a Vajra hook script. The reference can also be diagnostic text, so report the command without
+/// claiming it runs the script. Keep the existing warning code for the UI contract.
 /// A note, not a weakening: it never makes the sandbox read Weakened.
 pub fn kept_vajra_wrappers(settings: &Map<String, Value>) -> Vec<Warning> {
     let Some(Value::Object(hooks)) = settings.get(HOOKS_BLOCK) else { return Vec::new() };

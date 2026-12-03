@@ -263,10 +263,12 @@ fn status_off(why: String) -> Res {
 
 /// `status_off` with what to do (`fix`, in words) and the action the window offers for it (`open_setup` links to the
 /// setup step that fixes it). Worded without naming one agent CLI: the Director-General's harness is a setup choice.
-fn status_fix(why: String, fix: &str, action: &str) -> Res {
+fn status_fix(why: String, fix: &str, action: Option<&str>) -> Res {
     let mut v = status_off(why)?;
     v["fix"] = json!(fix);
-    v["action"] = json!(action);
+    if let Some(action) = action {
+        v["action"] = json!(action);
+    }
     Ok(v)
 }
 
@@ -353,7 +355,7 @@ impl App {
         };
         let busy = lock(&self.lead.active).get(&orch.id).map(|a| a.ask_id.clone());
         if self.lead.bin().is_none() {
-            return with_conversation(status_fix(NO_AGENT_CLI.into(), AGENT_CLI_FIX, "open_setup"));
+            return with_conversation(status_fix(NO_AGENT_CLI.into(), AGENT_CLI_FIX, Some("open_setup")));
         }
         // M1 (vajra-174): the cheap preconditions an ask checks before it spawns, read now, so the header says "can't
         // answer" with the fix before the person types rather than after. An ask in flight already passed them.
@@ -363,7 +365,8 @@ impl App {
                 // Agents off (git baseline) has its own fix; the setup step shows the same row.
                 let fix = self.workers.off_fix().filter(|f| !f.is_empty()).unwrap_or(SETUP_FIX);
                 return with_conversation(match e {
-                    LeadError::GuardMissing(_) | LeadError::DoctorFailed => status_fix(why, fix, "open_setup"),
+                    LeadError::GuardMissing(_) | LeadError::DoctorFailed => status_fix(why, fix, Some("open_setup")),
+                    LeadError::UnguardedDataDir => status_fix(why, "Quit Vajra and relaunch it without setting VAJRA_DESKTOP_DATA to use the default data folder.", None),
                     _ => status_off(why),
                 });
             }
@@ -1345,7 +1348,7 @@ impl App {
             return Err(LeadError::Invalid("cwd: the project's folder is gone".into()));
         }
         let env = self.lead.env();
-        self.guard_preconditions(&env)?;
+        self.guard_preconditions(&env, false)?;
         // Same environment for the version probe, the self-test and the ask, with the CLI's own directory on PATH.
         let env = cli_env(env, bin);
         // A run this app life launched is authoritative in memory: remember its directory under the guarded dir, so
@@ -1518,25 +1521,25 @@ impl App {
         let guarded = paths::resolve_data_dir(None, &self.home);
         let same = |a: &Path, b: &Path| matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y);
         if !same(&self.data, &guarded) {
-            return Err(LeadError::GuardMissing("Director-General unavailable: data dir is not guard-protected (VAJRA_DESKTOP_DATA override)".into()));
+            return Err(LeadError::UnguardedDataDir);
         }
         Ok(())
     }
 
     /// What `orchestrator_status` checks before anyone types: the same guard preconditions the ask checks, on the same
     /// environment, so the header never reads "waiting for a question" for an ask that would be refused. The doctor
-    /// runs at most once per `DOCTOR_TTL` while it passes.
+    /// can reuse a recent passing result here. Launch requires a fresh check.
     fn ask_preconditions(&self) -> Result<(), LeadError> {
         if self.lead.closing.load(Ordering::SeqCst) {
             return Err(LeadError::ShuttingDown);
         }
-        self.guard_preconditions(&self.lead.env())
+        self.guard_preconditions(&self.lead.env(), true)
     }
 
     /// Nothing is spawned unless every one of these holds: the guard script is a regular file, the doctor passes,
     /// and the Lead's environment keeps `HOME` and a `PATH` that has `bash` and `jq` (without them the guard would
     /// fail closed and block every Lead tool).
-    fn guard_preconditions(&self, env: &[(&'static str, OsString)]) -> Result<(), LeadError> {
+    fn guard_preconditions(&self, env: &[(&'static str, OsString)], allow_cached_doctor: bool) -> Result<(), LeadError> {
         let miss = |why: &str| LeadError::GuardMissing(why.to_string());
         // ADR 16.6: no Director-General without the startup git baseline (its self-test runs after this check too).
         self.workers.agents_allowed().map_err(|why| miss(&why))?;
@@ -1545,7 +1548,7 @@ impl App {
         if !std::fs::metadata(&script).is_ok_and(|m| m.is_file()) {
             return Err(miss("pre-tool-use.sh is missing"));
         }
-        self.doctor_ok()?;
+        self.doctor_ok(allow_cached_doctor)?;
         let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
         if get("HOME").is_none_or(|h| h.is_empty()) {
             return Err(miss("HOME is not set for the Director-General"));
@@ -1560,8 +1563,8 @@ impl App {
     /// `vajra-doctor.sh` must pass. The OS sandbox is advisory here as everywhere (owner, 2 Dec): when it is off the
     /// worker guard is the layer that keeps a worker out of the files the Director-General trusts, and the doctor only
     /// warns, so the ask runs. The sandbox changes the proof wording, never whether the Director-General answers.
-    fn doctor_ok(&self) -> Result<(), LeadError> {
-        if self.doctor_cached() == Some(true) {
+    fn doctor_ok(&self, allow_cached: bool) -> Result<(), LeadError> {
+        if allow_cached && self.doctor_cached() == Some(true) {
             return Ok(());
         }
         let ok = self.bridge.run(&Request::Doctor).ok().is_some_and(|o| o.exit() == Some(0));

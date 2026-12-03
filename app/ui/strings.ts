@@ -1629,7 +1629,7 @@ export const S = {
       socket_app_open: "Your settings let sandboxed commands open a socket in this app's data folder. Vajra keeps your setting; remove that entry to close the gap.",
       weakens: "This setting of yours weakens the sandbox. Vajra keeps it; remove it to close the gap.",
       own_proxy: "Your own proxy decides which sites sandboxed commands can reach, in place of the sandbox's list. Vajra keeps it.",
-      hook_runs_vajra: "This hook of yours also runs one of Vajra's hooks, so that hook runs twice. Vajra keeps yours; you can remove it.",
+      hook_runs_vajra: "This retained command mentions a Vajra hook script.",
     } as Record<string, string>,
     warningOther: "One of your sandbox settings stays as it is and weakens the sandbox.",
     recovered: "The last change was interrupted before Vajra could check it. It has now been finished:",

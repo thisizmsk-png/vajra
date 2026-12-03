@@ -28,6 +28,8 @@ pub enum LeadError {
     TurnsFull,
     /// No Lead is spawned without the Vajra guard (ADR-13 2a). The text says which precondition failed.
     GuardMissing(String),
+    /// The app is running with a data folder outside the worker guard's default location.
+    UnguardedDataDir,
     /// vajra-doctor itself fails (for example the hooks aren't registered yet). Same code, `reason: "doctor_failed"`, so
     /// the window can name the setup step rather than show free text.
     DoctorFailed,
@@ -61,7 +63,7 @@ impl LeadError {
             Self::ReadOnly(_) => "read_only",
             Self::Busy => "lead_busy",
             Self::TurnsFull => "turns_full",
-            Self::GuardMissing(_) | Self::DoctorFailed => "lead_guard_missing",
+            Self::GuardMissing(_) | Self::DoctorFailed | Self::UnguardedDataDir => "lead_guard_missing",
             Self::ClaudeNotFound => "claude_not_found",
             Self::NoInit => "lead_no_init",
             Self::ToolsMismatch => "lead_tools_mismatch",
@@ -84,6 +86,7 @@ impl LeadError {
             Self::Invalid(d) | Self::GuardMissing(d) => Some(d.clone()),
             Self::ReadOnly(d) => Some((*d).to_string()),
             Self::DoctorFailed => Some(DOCTOR_FAILED.into()),
+            Self::UnguardedDataDir => Some("The custom data folder is not guard-protected.".into()),
             Self::TurnsFull => Some("Two Director-General turns are running, the most the app runs at once. Ask again when one finishes.".into()),
             Self::NotAProject(_) => Some(NOT_A_PROJECT.into()),
             Self::ProjectArchived => Some(PROJECT_ARCHIVED.into()),

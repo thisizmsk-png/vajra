@@ -926,6 +926,11 @@ fn a_data_dir_override_outside_the_guarded_location_is_refused() {
     let e = app.ask_lead(RUN_ID, "hi").unwrap_err();
     assert_eq!(code(&e), "lead_guard_missing");
     assert!(e.to_string().contains("not guard-protected"), "{e}");
+    let project = app.projects.find_by_path(&t.repo()).unwrap().unwrap();
+    let status = app.lead_status_for_project(&project.id).unwrap();
+    assert_eq!(status["available"], false, "{status}");
+    assert!(status.get("action").is_none(), "{status}");
+    assert!(status["fix"].as_str().unwrap().contains("relaunch it without setting VAJRA_DESKTOP_DATA"), "{status}");
     assert!(t.count("ask.count") == 0 && t.files("stdin.").is_empty(), "nothing was spawned");
     assert!(!other.join("control/lead").exists(), "no Lead files were written there");
 }
@@ -985,6 +990,18 @@ fn the_status_says_unavailable_with_a_fix_before_an_ask_the_doctor_would_refuse(
     // Fixed: the status reads available again (a failing verdict is never cached as a pass).
     std::fs::write(t.home().join(".claude/skills/vajra/scripts/vajra-doctor.sh"), DOCTOR_OK).unwrap();
     assert_eq!(app.lead_status(RUN_ID).unwrap()["available"], true);
+}
+
+#[test]
+fn a_passing_status_does_not_authorize_an_ask_after_hook_registration_fails() {
+    let t = Tmp::new();
+    let app = t.app();
+    assert_eq!(app.lead_status(RUN_ID).unwrap()["available"], true);
+    let doctor = t.home().join(".claude/skills/vajra/scripts/vajra-doctor.sh");
+    std::fs::write(&doctor, "#!/bin/sh\necho 'FAIL hook registered: PreToolUse'\nexit 1\n").unwrap();
+    let error = app.ask_lead(RUN_ID, "hi").unwrap_err();
+    assert_eq!(error["reason"], "doctor_failed", "{error}");
+    assert!(t.files("stdin.").is_empty());
 }
 
 #[test]
