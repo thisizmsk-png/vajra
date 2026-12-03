@@ -617,7 +617,7 @@ fn the_setup_list_count_is_unknown_without_an_engine_and_zero_after_an_install()
     assert_eq!(w.run(&update).report.outcome, Outcome::Installed);
     assert!(!w.agents().join("bhima.md").exists());
     // The installed listing is incomplete, but the workflow still needs the recorded agent.
-    std::fs::remove_file(w.skills().join("vajra/bundled-agents/bhima.md")).unwrap();
+    std::fs::remove_dir_all(w.skills().join("vajra/bundled-agents")).unwrap();
     std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
     assert!(placed::decide(&w.data, Which::Agent, "arjuna.md", true).unwrap());
     let before_offer = w.plan();

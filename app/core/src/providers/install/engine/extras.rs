@@ -606,8 +606,17 @@ fn required_restores(workflows: &Dir, restore: &[String]) -> Option<Vec<String>>
 pub fn agents_missing(home: &std::path::Path, data: &std::path::Path, shipped: Option<&Shipped>) -> Option<MissingAgents> {
     let bundled = home.join(".claude/skills").join(super::place::SKILL).join("bundled-agents");
     let placed = super::placed::load_for_setup(data);
-    let mut names: BTreeSet<_> = std::fs::read_dir(bundled).ok()?.flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok()).filter(|n| plain(n) && n.ends_with(".md")).collect();
+    let mut names: BTreeSet<_> = match std::fs::read_dir(&bundled) {
+        Ok(entries) => entries.flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok()).filter(|n| plain(n) && n.ends_with(".md")).collect(),
+        Err(_) => {
+            // A damaged managed copy can still have required agents. With no
+            // engine directory at all, leave readiness to the fresh install.
+            shipped?;
+            Dir::open_path(bundled.parent()?, super::place::uid()).ok()?;
+            BTreeSet::new()
+        }
+    };
     let scheduled = |name: &str| shipped.is_some_and(|bundle| bundle.agents.contains_key(name))
         && placed.agent_add_back_scheduled(name);
     if let Some(shipped) = shipped {
