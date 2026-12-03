@@ -7,7 +7,7 @@ import { Button, Input, Text } from "../../components/ui/base";
 import { S } from "../../strings";
 import { api } from "../ipc";
 import type { PreflightRow } from "../ipc";
-import { OneClick, Steps } from "../screens/settings/SetupPanel";
+import { OccupiedAgents, OneClick, Steps } from "../screens/settings/SetupPanel";
 import { Recovered, SandboxSheet, SandboxWarnings } from "../screens/settings/SandboxSheet";
 import type { SandboxResult, SandboxWarning } from "../sandboxContract";
 import { Problem } from "../screens/states";
@@ -213,10 +213,13 @@ export function EngineBody({ engine, reload, why = C.engine.why, label, agentsSt
   if (!engine) return <Text variant="body-sm" muted>{C.checking}</Text>;
   const offer = engine.one_click || opened;
   const agentsToRestore = agentsStep ? (engine.required_agents_to_restore ?? engine.agents_to_restore) : undefined;
-  const chooseAgentFirst = agentsStep && (agentsToRestore?.length ?? 0) >= (engine.agents_missing ?? 1);
+  const occupied = agentsStep ? engine.agents_occupied ?? [] : [];
+  const needsRestore = agentsStep && (agentsToRestore?.length ?? 0) >= (engine.agents_missing ?? 1);
+  const chooseAgentFirst = needsRestore || occupied.length > 0;
   return (
     <>
-      {offer && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} guided label={label} why={chooseAgentFirst ? C.agents.restoreWhy : why} agentsToRestore={agentsToRestore} chooseAgentFirst={chooseAgentFirst} />}
+      <OccupiedAgents names={occupied} />
+      {offer && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} guided label={label} why={needsRestore ? C.agents.restoreWhy : why} agentsToRestore={agentsToRestore} chooseAgentFirst={chooseAgentFirst} />}
       {!offer && !engine.installed && !engine.line && <Text variant="body-sm">{engine.reason === "leftover_folder" ? C.engine.leftover : C.engine.noBundle}</Text>}
       {!offer && !engine.installed && engine.line && <Text variant="body-sm">{C.engine.cannotInstall}</Text>}
       {!offer && <Text variant="body-sm" muted>{why}</Text>}

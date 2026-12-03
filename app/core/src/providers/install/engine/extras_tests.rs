@@ -589,12 +589,12 @@ fn the_setup_list_count_is_unknown_without_an_engine_and_zero_after_an_install()
     let w = World::new("setup-count", GOOD);
     assert_eq!(agents_missing(&w.home, &w.data), None);
     assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
-    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents { count: 0, restore: vec![], required_restore: vec![] }));
+    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents { count: 0, restore: vec![], required_restore: vec![], occupied: vec![] }));
     std::fs::remove_file(w.agents().join("bhima.md")).unwrap();
     std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
     use super::super::placed::{self, Which};
     assert!(placed::decide(&w.data, Which::Agent, "bhima.md", true).unwrap());
-    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents { count: 1, restore: vec!["bhima.md".into()], required_restore: vec!["bhima.md".into()] }));
+    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents { count: 1, restore: vec!["bhima.md".into()], required_restore: vec!["bhima.md".into()], occupied: vec![] }));
     assert!(!placed_states(&w).iter().any(|(_, name, _)| name == "bhima.md"));
     let update = w.plan();
     assert!(adds(&update).0.is_empty(), "a deleted agent is not re-offered on the next install");
@@ -602,12 +602,12 @@ fn the_setup_list_count_is_unknown_without_an_engine_and_zero_after_an_install()
     assert!(!w.agents().join("bhima.md").exists());
     // "Offer it again" in Setup forgets the name: the next one-click install puts it back, and the consent names it.
     assert!(placed::decide(&w.data, Which::Agent, "bhima.md", false).unwrap());
-    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents { count: 1, restore: vec![], required_restore: vec![] }));
+    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents { count: 1, restore: vec![], required_restore: vec![], occupied: vec![] }));
     let repair = w.plan();
     assert_eq!(adds(&repair).0, ["bhima.md"]);
     assert!(adds(&repair).1.is_empty());
     assert_eq!(w.run(&repair).report.outcome, Outcome::Installed);
-    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents { count: 0, restore: vec![], required_restore: vec![] }));
+    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents { count: 0, restore: vec![], required_restore: vec![], occupied: vec![] }));
     assert!(!w.skills().join("spec").exists());
 }
 
@@ -617,7 +617,7 @@ fn acknowledged_optional_agent_stays_restorable_without_blocking_welcome() {
     assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
     std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
     assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
-    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents { count: 0, restore: vec!["arjuna.md".into()], required_restore: vec![] }));
+    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents { count: 0, restore: vec!["arjuna.md".into()], required_restore: vec![], occupied: vec![] }));
 }
 
 #[test]

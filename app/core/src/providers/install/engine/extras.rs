@@ -108,6 +108,32 @@ fn agents_dir(claude: &Dir, uid: u32) -> Result<AgentsDir, Refused> {
     }
 }
 
+fn restore_dir(home: &std::path::Path) -> AgentsDir {
+    let uid = super::place::uid();
+    match Dir::open_path(home, uid) {
+        Ok(home) => match home.open_dir(".claude") {
+            Ok(claude) => agents_dir(&claude, uid).unwrap_or(AgentsDir::Unmanaged),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => AgentsDir::Absent,
+            Err(_) => AgentsDir::Unmanaged,
+        },
+        Err(_) => AgentsDir::Unmanaged,
+    }
+}
+
+impl AgentsDir {
+    fn vacant(&self, name: &str) -> bool {
+        match self {
+            Self::Absent => true,
+            Self::Ours(dir) => dir.stat_at(name).is_ok_and(|entry| entry.is_none()),
+            Self::Unmanaged => false,
+        }
+    }
+}
+
+pub(crate) fn agent_destination_vacant(home: &std::path::Path, name: &str) -> bool {
+    restore_dir(home).vacant(name)
+}
+
 /// What an install would add now. Read only. `claude` and `skills` are None when those folders don't exist yet (then
 /// everything is missing).
 pub fn missing(claude: Option<&Dir>, skills: Option<&Dir>, uid: u32, s: &Shipped) -> Result<Missing, Refused> {
@@ -494,6 +520,7 @@ pub struct MissingAgents {
     pub count: usize,
     pub restore: Vec<String>,
     pub required_restore: Vec<String>,
+    pub occupied: Vec<String>,
 }
 
 // Match the doctor's literal agentType references and quoted Mahabharat roster names.
@@ -541,11 +568,16 @@ pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<
     let names = std::fs::read_dir(bundled).ok()?.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|n| plain(n) && n.ends_with(".md"));
     let missing = agents_absent(home, names);
     let mut count = missing.len();
-    let mut restore: Vec<_> = missing.into_iter().filter(|name| placed.agents.contains_key(name)).collect();
+    let mut restore: Vec<_> = missing.iter().filter(|name| placed.agents.contains_key(*name)).cloned().collect();
     restore.sort();
-    let required_restore = if restore.is_empty() { Vec::new() } else { required_restores(home, &restore) };
+    let mut required_restore = if restore.is_empty() { Vec::new() } else { required_restores(home, &restore) };
     count = count - restore.len() + required_restore.len();
-    Some(MissingAgents { count, restore, required_restore })
+    let dir = restore_dir(home);
+    let mut occupied: Vec<_> = missing.into_iter().filter(|name| !dir.vacant(name)).collect();
+    occupied.sort();
+    restore.retain(|name| occupied.binary_search(name).is_err());
+    required_restore.retain(|name| occupied.binary_search(name).is_err());
+    Some(MissingAgents { count, restore, required_restore, occupied })
 }
 
 #[cfg(test)]

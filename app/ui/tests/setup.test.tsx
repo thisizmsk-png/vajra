@@ -350,23 +350,41 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
     fireEvent.click(section.getByRole("button", { name: C.placedKeepLabel("spec") }));
     expect(await section.findByText(C.placedFailed)).toBeTruthy();
   });
-  it.each([true, false])("refreshes open Repair after Add back with placement notice visible: %s", async (noticeVisible) => {
+  it.each(["skill", "agent"] as const)("blocks Repair until the Add back save and refreshed plan finish for a %s", async (kind) => {
     let scheduled = false;
+    const name = kind === "skill" ? "spec" : "arjuna.md";
     const refreshedHash = "b".repeat(64);
+    let finishSave!: () => void;
+    const save = new Promise<void>((resolve) => { finishSave = resolve; });
+    let finishPlan!: () => void;
+    const refreshedPlan = new Promise<void>((resolve) => { finishPlan = resolve; });
+    const repairPlan = (hash: string, additions: boolean) => ({
+      ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash, pin: {
+        ...ENGINE_PLAN.plan.pin, case: "repair",
+        agents: additions && kind === "agent" ? [name] : [],
+        skills: additions && kind === "skill" ? [name] : [],
+      } },
+    });
     const ipc = fakeIpc({
-      setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine, agents_missing: 1, agents_to_restore: scheduled ? [] : ["arjuna.md"], placed: !scheduled && noticeVisible ? [{ kind: "agent", name: "arjuna.md", state: "removed" }] : [] } }),
-      setup_plan: () => ({ ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash: scheduled ? refreshedHash : ENGINE_PLAN.plan.hash, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents: scheduled ? ["arjuna.md"] : [] } } }),
-      setup_placed: () => { scheduled = true; return { ok: true }; },
+      setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine, agents_to_restore: !scheduled && kind === "agent" ? [name] : [], placed: !scheduled && kind === "skill" ? [{ kind, name, state: "removed" }] : [] } }),
+      setup_plan: () => scheduled ? refreshedPlan.then(() => repairPlan(refreshedHash, true)) : repairPlan(ENGINE_PLAN.plan.hash, false),
+      setup_placed: async () => { await save; scheduled = true; return { ok: true }; },
       setup_consent: { token: "token" },
     });
     setTransport(ipc.transport);
     render(<SetupPanel />);
     fireEvent.click(await screen.findByRole("button", { name: C.enginePlan }));
-    expect(await screen.findByRole("button", { name: C.engineVerb.repair })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: C.placedOfferLabel("arjuna.md") }));
+    const repair = await screen.findByRole("button", { name: C.engineVerb.repair });
+    fireEvent.click(screen.getByRole("button", { name: C.placedOfferLabel(name) }));
+    expect(repair.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(repair);
+    expect(ipc.calls.some((call) => call.cmd === "setup_consent")).toBe(false);
+    finishSave();
     await waitFor(() => expect(ipc.calls.filter((call) => call.cmd === "setup_plan")).toHaveLength(2));
-    expect(ipc.calls.find((call) => call.cmd === "setup_placed")?.args).toEqual({ kind: "agent", name: "arjuna.md", action: "offer" });
-    expect(await screen.findByText("arjuna.md")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.engineVerb.repair })).toBeNull();
+    finishPlan();
+    expect(ipc.calls.find((call) => call.cmd === "setup_placed")?.args).toEqual({ kind, name, action: "offer" });
+    expect(await screen.findByText(name)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: C.engineVerb.repair }));
     await waitFor(() => expect(ipc.calls.find((call) => call.cmd === "setup_consent")?.args).toMatchObject({ hash: refreshedHash }));
   });
@@ -380,7 +398,7 @@ describe("engine row", () => {
     expect(r.getByText(C.engineBroken)).toBeTruthy();
     expect(r.getByText(LIST.engine.command)).toBeTruthy();
     const odd = parseSetupList({ ...LIST, engine: { installed: true, command: "x", state: "magic", one_click: true, line: "skills_copy" } });
-    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null, agents_to_restore: [], required_agents_to_restore: [], placed: [] });
+    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null, agents_to_restore: [], required_agents_to_restore: [], agents_occupied: [], placed: [] });
   });
 
   it("says to remove a leftover folder with no line, keeps only the known reason, and fits the bundled line", async () => {

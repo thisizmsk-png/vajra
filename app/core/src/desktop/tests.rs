@@ -6230,6 +6230,37 @@ fn setup_names_changed_placed_entries_and_the_owner_keeps_or_offers_them() {
 }
 
 #[test]
+fn setup_preserves_restore_for_a_missing_required_agent_with_an_occupied_destination() {
+    use crate::providers::install::engine::placed;
+    use std::os::unix::fs::symlink;
+
+    let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
+    let app = t.app();
+    let data = t.0.join("data");
+    let skill = t.home().join(".claude/skills/vajra");
+    let agents = t.home().join(".claude/agents");
+    fs::create_dir_all(skill.join("bundled-agents")).unwrap();
+    fs::create_dir_all(skill.join("workflows")).unwrap();
+    fs::create_dir_all(&agents).unwrap();
+    fs::write(skill.join("bundled-agents/arjuna.md"), "bundled").unwrap();
+    fs::write(skill.join("workflows/flow.js"), "agentType: 'arjuna'").unwrap();
+    fs::write(data.join(placed::FILE), r#"{"agents":{"arjuna.md":{"mine":true}}}"#).unwrap();
+    let destination = agents.join("arjuna.md");
+    symlink(agents.join("absent"), &destination).unwrap();
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["agents_missing"], 1);
+    assert_eq!(engine["agents_occupied"], json!(["arjuna.md"]));
+    assert_eq!(engine["agents_to_restore"], json!([]));
+    let error = app.setup_placed("agent", "arjuna.md", "offer").unwrap_err();
+    assert_eq!(code(&error), "agent_destination_occupied");
+    assert!(placed::load(&data).agents["arjuna.md"].mine);
+    fs::remove_file(&destination).unwrap();
+    assert_eq!(app.setup_list().unwrap()["engine"]["required_agents_to_restore"], json!(["arjuna.md"]));
+    app.setup_placed("agent", "arjuna.md", "offer").unwrap();
+    assert!(!placed::load(&data).agents.contains_key("arjuna.md"));
+}
+
+#[test]
 fn setup_placed_audit_refuses_linked_directories_and_logs() {
     use crate::providers::install::engine::placed;
     use std::os::unix::fs::{PermissionsExt, symlink};

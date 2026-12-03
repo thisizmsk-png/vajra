@@ -1396,6 +1396,7 @@ impl App {
             l.engine.agents_missing = Some(missing.count);
             l.engine.agents_to_restore = missing.restore;
             l.engine.required_agents_to_restore = missing.required_restore;
+            l.engine.agents_occupied = missing.occupied;
         }
         l.engine.placed = crate::providers::install::engine::placed::status(&self.home, &self.data);
         (l.engine.line, l.engine.reason) = match line.source {
@@ -1517,7 +1518,7 @@ impl App {
     /// again. `offer`: allow the next install to offer it if it is missing. Updates the app's record and audits
     /// the choice when the Vajra audit log is safe to open.
     pub fn setup_placed(&self, kind: &str, name: &str, action: &str) -> Res {
-        use crate::providers::install::engine::{fsat::Dir, place, placed};
+        use crate::providers::install::engine::{extras, fsat::Dir, place, placed};
         let which = placed::Which::parse(kind).ok_or_else(|| fail("bad_request", "kind is agent or skill"))?;
         let keep = match action {
             "keep" => true,
@@ -1526,6 +1527,9 @@ impl App {
         };
         if name.is_empty() || name.len() > 256 || name.starts_with('.') || name.contains(['/', '\0']) {
             return Err(fail("bad_request", "not an entry name"));
+        }
+        if !keep && which == placed::Which::Agent && !extras::agent_destination_vacant(&self.home, name) {
+            return Err(fail("agent_destination_occupied", "Clear the agent destination before choosing Add back."));
         }
         let found = placed::decide(&self.data, which, name, keep).map_err(|e| fail("io", e))?;
         if !found {

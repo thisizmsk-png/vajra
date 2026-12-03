@@ -1270,6 +1270,20 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(isOpen(W.agents.title)).toBe(false);
   });
 
+  it("names the occupied agent destination without offering an empty repair", async () => {
+    boot({
+      engine: engineRow(true, { agents_missing: 1, agents_occupied: ["arjuna.md"] }), sandbox: SBX_ON,
+      extra: {
+        setup_plan: { ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents: [], skills: [] } } },
+      },
+    });
+    await pickFirstRepo();
+    expect(await screen.findByText(S.setup.agentDestinationOccupied("~/.claude/agents/arjuna.md"))).toBeTruthy();
+    expect(within(rowHead(W.agents.title)).getByText(W.agents.missingSummary(1))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+    expect(screen.queryByRole("button", { name: S.setup.placedOfferLabel("arjuna.md") })).toBeNull();
+  });
+
   it("all five ready: every step is closed, one line says so, and the way on is the Director-General", async () => {
     boot(ALL_READY);
     await pickFirstRepo();

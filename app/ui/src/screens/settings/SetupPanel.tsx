@@ -117,7 +117,7 @@ function EngineFacts({ p }: { p: SetupPlan }) {
 /** `guided` (the setup flow): the plan is read as soon as the sheet shows (reading it changes nothing), so installing is
  * one click; the sheet says in a sentence what will be added, and the exact command, hash and file lists are under
  * Details, there before the click. `label` names the button. Settings leaves both out and shows everything. */
-export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], chooseAgentFirst = false, placementRevision = 0 }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; chooseAgentFirst?: boolean; placementRevision?: number }) {
+export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], chooseAgentFirst = false, placementRevision = 0, placementPending = false, onPlacementPending }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; chooseAgentFirst?: boolean; placementRevision?: number; placementPending?: boolean; onPlacementPending?: (pending: boolean) => void }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const [restoring, setRestoring] = useState(false);
   const [restoreError, setRestoreError] = useState("");
@@ -168,6 +168,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
   };
   const offerAgent = async (name: string) => {
     setRestoring(true);
+    onPlacementPending?.(true);
     setRestoreError("");
     try {
       await api.setupPlaced("agent", name, "offer");
@@ -177,6 +178,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
       setRestoreError(problemDetail(e));
     } finally {
       setRestoring(false);
+      onPlacementPending?.(false);
     }
   };
   const restoreAgents = agentsToRestore.length > 0 && (
@@ -186,7 +188,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
           <li key={name}>
             <span className="v-setup__tool">{C.placedState.removed}</span>
             <code className="v-prov__path">{name}</code>
-            <span className="v-setup__actions"><Button size="sm" variant="ghost" disabled={restoring} aria-label={C.placedOfferLabel(name)} onClick={() => offerAgent(name)}>{C.placedOffer}</Button></span>
+            <span className="v-setup__actions"><Button size="sm" variant="ghost" disabled={restoring || placementPending} aria-label={C.placedOfferLabel(name)} onClick={() => offerAgent(name)}>{C.placedOffer}</Button></span>
           </li>
         ))}
       </ul>
@@ -195,7 +197,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
   );
   if (s.at === "idle" && guided) return why ? <Text variant="body-sm" muted>{why}</Text> : null;
   if (s.at === "idle") {
-    return <>{restoreAgents}<div className="v-setup__actions"><Button size="sm" disabled={restoring} onClick={plan}>{eng ? C.enginePlan : C.planOneClick(row.name)}</Button></div></>;
+    return <>{restoreAgents}<div className="v-setup__actions"><Button size="sm" disabled={restoring || placementPending} onClick={plan}>{eng ? C.enginePlan : C.planOneClick(row.name)}</Button></div></>;
   }
   // The step's sentence stays under whatever the sheet is showing, so the step never reads as a bare spinner or error.
   const whyLine = guided && why ? <Text variant="body-sm" muted>{why}</Text> : null;
@@ -285,7 +287,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
       {p.needs_admin && <Text variant="body-sm">{C.admin[p.needs_admin.reason] ?? C.admin.not_writable}</Text>}
       {s.at === "plan" && !p.needs_admin && (
         <div className="v-setup__actions">
-          <Button size="sm" disabled={restoring || seenPlacement.current !== placementRevision} onClick={() => install(p)}>{verb}</Button>
+          <Button size="sm" disabled={restoring || placementPending || seenPlacement.current !== placementRevision} onClick={() => install(p)}>{verb}</Button>
           <Text as="span" variant="body-sm" muted>{C.consentHint}</Text>
         </div>
       )}
@@ -333,13 +335,19 @@ function Row({ row, reload }: { row: SetupRow; reload: () => Promise<void> }) {
 
 /** The engine-scripts row. Its state chip reuses the harness states' colours: broken is broken, installing and missing
  * read as manual. Once the security review turns the gate on (`one_click`), the same one-click sheet as a harness. */
+export function OccupiedAgents({ names }: { names: string[] }) {
+  return <>{names.map((name) => <Text key={name} variant="body-sm">{C.agentDestinationOccupied(C.placedPath("agent", name))}</Text>)}</>;
+}
+
 function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () => Promise<void> }) {
   const id = useId();
   const [opened, setOpened] = useState(false);
   const [placementRevision, setPlacementRevision] = useState(0);
+  const [placementPending, setPlacementPending] = useState(false);
   const open = useCallback(() => setOpened(true), []);
   const chip = engine.state === "installed" ? "installed" : engine.state === "broken" ? "broken" : "manual";
   const placed = engine.placed ?? [];
+  const occupied = engine.agents_occupied ?? [];
   // Unacknowledged removals already have an Add back button in the placement list.
   const agentsToRestore = engine.agents_to_restore?.filter((name) => !placed.some((item) => item.kind === "agent" && item.name === name && item.state === "removed"));
   return (
@@ -363,8 +371,9 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
           )}
         </div>
       )}
-      {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} placementRevision={placementRevision} />}
-      {placed.length > 0 && <Placed items={placed} reload={reload} offered={() => setPlacementRevision((revision) => revision + 1)} />}
+      <OccupiedAgents names={occupied} />
+      {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} placementRevision={placementRevision} placementPending={placementPending} onPlacementPending={setPlacementPending} />}
+      {placed.length > 0 && <Placed items={placed} reload={reload} offered={() => setPlacementRevision((revision) => revision + 1)} pending={placementPending} onPending={setPlacementPending} occupied={occupied} />}
     </section>
   );
 }
@@ -372,17 +381,21 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
 /** bhishma L4, L7, L8 on PR 332: what an engine install placed that changed or went since. A changed one can be kept as
  * the owner's (no longer listed); a removed one can be added back by the next engine install. Neither button touches
  * the folder or file itself. */
-function Placed({ items, reload, offered }: { items: PlacedItem[]; reload: () => Promise<void>; offered: () => void }) {
+function Placed({ items, reload, offered, pending, onPending, occupied }: { items: PlacedItem[]; reload: () => Promise<void>; offered: () => void; pending: boolean; onPending: (pending: boolean) => void; occupied: string[] }) {
   const id = useId();
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const decide = (i: PlacedItem, action: "keep" | "offer") => {
     setBusy(`${i.kind}:${i.name}`);
+    if (action === "offer") onPending(true);
     setError("");
     api.setupPlaced(i.kind, i.name, action).then(() => {
       if (action === "offer") offered();
       return reload();
-    }, (e) => setError(problemDetail(e))).finally(() => setBusy(""));
+    }, (e) => setError(problemDetail(e))).finally(() => {
+      setBusy("");
+      if (action === "offer") onPending(false);
+    });
   };
   return (
     <section className="v-setup__steps" aria-labelledby={id}>
@@ -394,8 +407,8 @@ function Placed({ items, reload, offered }: { items: PlacedItem[]; reload: () =>
             <span className="v-setup__tool">{C.placedState[i.state]}</span>
             <code className="v-prov__path">{C.placedPath(i.kind, i.name)}</code>
             <span className="v-setup__actions">
-              {i.state === "removed" && <Button size="sm" variant="ghost" disabled={busy !== ""} aria-label={C.placedOfferLabel(i.name)} onClick={() => decide(i, "offer")}>{C.placedOffer}</Button>}
-              <Button size="sm" variant="ghost" disabled={busy !== ""} aria-label={C.placedKeepLabel(i.name)} onClick={() => decide(i, "keep")}>{C.placedKeep}</Button>
+              {i.state === "removed" && !(i.kind === "agent" && occupied.includes(i.name)) && <Button size="sm" variant="ghost" disabled={pending || busy !== ""} aria-label={C.placedOfferLabel(i.name)} onClick={() => decide(i, "offer")}>{C.placedOffer}</Button>}
+              <Button size="sm" variant="ghost" disabled={pending || busy !== ""} aria-label={C.placedKeepLabel(i.name)} onClick={() => decide(i, "keep")}>{C.placedKeep}</Button>
             </span>
           </li>
         ))}
