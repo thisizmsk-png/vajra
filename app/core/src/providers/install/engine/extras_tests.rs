@@ -669,6 +669,31 @@ fn saved_vajra_workflows_can_make_an_acknowledged_agent_required() {
 }
 
 #[test]
+fn linked_claude_configuration_counts_only_required_agent_removals() {
+    let w = World::new("linked-claude-agents", GOOD);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    let configured = w.home.join(".claude");
+    let physical = w.home.join("real-claude");
+    std::fs::rename(&configured, &physical).unwrap();
+    std::os::unix::fs::symlink("real-claude", &configured).unwrap();
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
+
+    let optional = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(optional.count, 0);
+    assert_eq!(optional.manual_restore, ["arjuna.md"]);
+    assert!(optional.required_manual_restore.is_empty());
+    assert!(optional.restore.is_empty());
+    assert!(!engine_allows_placement_repair(&w.home, &w.data));
+
+    let workflow = physical.join("workflows/vajra-deliver.js");
+    std::fs::write(&workflow, "agentType: 'arjuna'").unwrap();
+    let required = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(required.count, 1);
+    assert_eq!(required.required_manual_restore, ["arjuna.md"]);
+}
+
+#[test]
 fn linked_agents_folder_routes_required_removals_to_manual_restore() {
     let w = World::new("linked-agents-folder", GOOD);
     assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);

@@ -606,7 +606,13 @@ fn active_required_restores(home: &std::path::Path, candidates: &[String]) -> Op
         return Some(Vec::new());
     }
     let uid = super::place::uid();
-    let claude = Dir::open_path(home, uid).ok()?.open_dir(".claude").ok()?;
+    let home_dir = Dir::open_path(home, uid).ok()?;
+    let claude = home_dir.open_dir(".claude").ok().or_else(|| {
+        // Only the configured root may be resolved for this read-only scan.
+        let target = home_dir.read_link_at(".claude").ok()?;
+        let physical = home.join(target).canonicalize().ok()?;
+        Dir::open_path(&physical, uid).ok()
+    })?;
     let Some(stat) = claude.stat_at(super::workflows::DIR).ok()? else {
         return Some(Vec::new());
     };
