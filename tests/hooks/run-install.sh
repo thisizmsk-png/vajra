@@ -181,6 +181,19 @@ out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
 check "doctor withholds verified restore guidance when the signing key is readable by others" $?
 chmod 600 "$VS/.hmac-key"
 
+# Sign a tree without Arjuna, then put the unlisted source back.
+cp "$SKILL/manifest.json" "$TEST_HOME/listed-agent-manifest.json"
+cp "$VS/manifest.sig" "$TEST_HOME/listed-agent.sig"
+mv "$SKILL/bundled-agents/arjuna.md" "$TEST_HOME/unlisted-arjuna.md"
+VAJRA_OPERATOR_SIGN=1 bash "$SKILL/scripts/generate-manifest.sh" >/dev/null 2>&1
+mv "$TEST_HOME/unlisted-arjuna.md" "$SKILL/bundled-agents/arjuna.md"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"PASS  integrity:"* && "$out" == *"FAIL  agents missing"*arjuna* &&
+  "$out" != *"Restore arjuna in Terminal:"* && "$out" != *"Restore arjuna manually"* ]]
+check "doctor withholds restore for a bundled agent absent from the signed manifest" $?
+mv "$TEST_HOME/listed-agent-manifest.json" "$SKILL/manifest.json"
+mv "$TEST_HOME/listed-agent.sig" "$VS/manifest.sig"
+
 # In this isolated fixture, replace the manifest at the instant the full
 # integrity check succeeds. The doctor must still use the authenticated digest.
 cp "$SKILL/manifest.json" "$TEST_HOME/original-manifest.json"
