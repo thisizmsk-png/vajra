@@ -1424,37 +1424,45 @@ fn restore(home: &Path, before: Option<&[u8]>, written: &[u8], owner: &std::fs::
             if let Some(hook) = BEFORE_RESTORE_SWAP.with(|h| h.borrow_mut().take()) {
                 hook();
             }
-            // bhishma-335 N7: the side file is a listable dot-file outside the guard. Swap only while the side name
-            // still holds the staged file with the old bytes. Anything else there is not ours to publish: it stays,
-            // the apply's file stays, and the result is broken with the backup named for a restore by hand.
             if !still_our_write(&side, &staged, b) {
                 return Restored::Failed;
             }
             #[cfg(test)]
-            if let Some(hook) = BETWEEN_SIDE_CHECK_AND_SWAP.with(|h| h.borrow_mut().take()) {
+            if let Some(hook) = AT_RESTORE_SWAP_BOUNDARY.with(|h| h.borrow_mut().take()) {
                 hook();
             }
-            if swap(&side, &path).is_err() {
-                let _ = std::fs::remove_file(&side);
+            // Validate the staged source at the exchange boundary. A substituted source stays at the side name.
+            if !still_our_write(&side, &staged, b) {
                 return Restored::Failed;
             }
-            if !still_our_write(&side, owner, written) {
-                // Not ours: exchange back, so theirs is the settings file again and the staged old bytes go.
-                if swap(&side, &path).is_ok() {
+            if swap(&side, &path).is_err() {
+                if still_our_write(&side, &staged, b) {
                     let _ = std::fs::remove_file(&side);
-                    return Restored::Kept;
                 }
                 return Restored::Failed;
             }
-            // Our write is out. What went in must be the staged file holding the old bytes; a file swapped in under
-            // the side name after the check above, or old bytes changed in place, goes straight back out, so the
-            // settings file is the apply's own again and the result is broken, with the backup named. The file that
-            // went back out is not ours, so it is left under the side name, never deleted.
-            if still_our_write(&path, &staged, b) {
+            #[cfg(test)]
+            if let Some(hook) = AFTER_RESTORE_SWAP.with(|h| h.borrow_mut().take()) {
+                hook();
+            }
+            // A failed check here could be a newer save after the exchange. Leave the settings entry in place.
+            if !still_our_write(&path, &staged, b) {
+                if still_our_write(&side, owner, written) {
+                    let _ = std::fs::remove_file(&side);
+                }
+                return Restored::Kept;
+            }
+            if still_our_write(&side, owner, written) {
                 let _ = std::fs::remove_file(&side);
                 return Restored::Back;
             }
-            let _ = swap(&side, &path);
+            // A save before the exchange is under the side name. Put it back only while settings is still staged.
+            if still_our_write(&path, &staged, b) && swap(&side, &path).is_ok() {
+                if still_our_write(&side, &staged, b) {
+                    let _ = std::fs::remove_file(&side);
+                }
+                return Restored::Kept;
+            }
             Restored::Failed
         }
         // No earlier file: the old state is no file, so the move aside is itself the restore. A file that turns out
@@ -1485,8 +1493,10 @@ fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
 thread_local! {
     /// Model a save landing after the old bytes are staged, immediately before the restore's swap.
     pub static BEFORE_RESTORE_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-    /// Model a file put under the side name after its identity check, immediately before the swap (bhishma-335 N7).
-    pub static BETWEEN_SIDE_CHECK_AND_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Model a file put under the side name at the final validation before the swap.
+    pub static AT_RESTORE_SWAP_BOUNDARY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Model an external save immediately after the first rollback swap.
+    pub static AFTER_RESTORE_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// How a rollback ended.
