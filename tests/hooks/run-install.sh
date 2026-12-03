@@ -130,6 +130,36 @@ out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"; rc=$?
 printf '%s' "$out" | grep -q "^FAIL  agents missing from ~/.claude/agents.*arjuna.*Add back on next install"; check "doctor names the missing agents and the targeted fix" $?
 [[ "$out" != *install-skills.sh* ]]; check "doctor does not suggest restoring every bundled entry" $?
 restore="$(printf '%s\n' "$out" | sed -n 's/^      Restore arjuna in Terminal: //p')"
+mv "$VS/manifest.sig" "$TEST_HOME/saved.sig"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"FAIL  integrity:"* && "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor suppresses terminal repair when integrity verification fails" $?
+mv "$TEST_HOME/saved.sig" "$VS/manifest.sig"
+
+mv "$SKILL/bundled-agents/arjuna.md" "$TEST_HOME/arjuna.md"
+ln -s "$TEST_HOME/arjuna.md" "$SKILL/bundled-agents/arjuna.md"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor refuses a linked bundled agent with matching bytes" $?
+rm "$SKILL/bundled-agents/arjuna.md"
+mv "$TEST_HOME/arjuna.md" "$SKILL/bundled-agents/arjuna.md"
+
+mv "$SKILL/bundled-agents" "$TEST_HOME/bundled-agents"
+ln -s "$TEST_HOME/bundled-agents" "$SKILL/bundled-agents"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor refuses a linked bundled agents directory" $?
+rm "$SKILL/bundled-agents"
+mv "$TEST_HOME/bundled-agents" "$SKILL/bundled-agents"
+
+mkdir "$TEST_HOME/redirected-agents"
+ln -s "$TEST_HOME/redirected-agents" "$HOME/.claude/agents"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor refuses a linked destination directory" $?
+rm "$HOME/.claude/agents"
+mkdir "$HOME/.claude/agents"
+ln -s "$TEST_HOME/redirected-agents/arjuna.md" "$HOME/.claude/agents/arjuna.md"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor refuses a dangling destination link" $?
+rm "$HOME/.claude/agents/arjuna.md"
+
 [ -n "$restore" ] && bash -c "$restore" && cmp -s "$SKILL/bundled-agents/arjuna.md" "$HOME/.claude/agents/arjuna.md" &&
   [ ! -e "$HOME/.claude/agents/bhishma.md" ]; check "doctor terminal repair restores only the named bundled agent" $?
 mkdir -p "$HOME/.claude/agents"

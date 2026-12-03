@@ -42,6 +42,47 @@ missing_agents() { # workflows-dir agents-dir -> space-separated missing names
 }
 AGENTS_FIX="in Vajra Desktop, open Settings > Providers > Set up. For a removed bundled agent, choose Add back on next install, then Repair. Install any other named agents individually."
 
+# Check the source against the verified manifest and refuse to suggest copying
+# through links, or onto any existing destination entry.
+safe_agent_restore() {
+  [ -x "$PYTHON3" ] || return 1
+  "$PYTHON3" -I - "$HOME" "$1" "$2" <<'PY'
+import hashlib
+import os
+import stat
+import sys
+
+home, name, expected = sys.argv[1:]
+dirs = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+try:
+    claude = os.open(".claude", dirs, dir_fd=os.open(home, dirs))
+    try:
+        agents = os.open("agents", dirs, dir_fd=claude)
+    except FileNotFoundError:
+        agents = None
+    if agents is not None:
+        try:
+            os.stat(name, dir_fd=agents, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            sys.exit(1)
+    source_dir = claude
+    for part in ("skills", "vajra", "bundled-agents"):
+        source_dir = os.open(part, dirs, dir_fd=source_dir)
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source_dir)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            sys.exit(1)
+        cap = 4 << 20
+        data = source.read(cap + 1)
+        sys.exit(0 if len(data) <= cap and hashlib.sha256(data).hexdigest() == expected else 1)
+except OSError:
+    sys.exit(1)
+PY
+}
+
 FAILS=0 WARNS=0
 pass() { printf 'PASS  %s\n' "$1"; }
 fail() { printf 'FAIL  %s\n' "$1"; FAILS=$((FAILS + 1)); }
@@ -107,15 +148,19 @@ else
   fail "HMAC key: missing (run scripts/install.sh)"
 fi
 if [ -f "$SKILL/manifest.json.sig" ]; then warn "legacy shipped manifest.json.sig present; it is ignored (signatures live in ~/.claude/vajra/manifest.sig)"; fi
+integrity_ok=0
 if [ -f "$SKILL/hooks/session-start.sh" ]; then
-  problems="$(bash "$SKILL/hooks/session-start.sh" --check 2>&1)"
-  if [ -z "$problems" ]; then
+  if problems="$(bash "$SKILL/hooks/session-start.sh" --check 2>&1)" && [ -z "$problems" ]; then
+    integrity_ok=1
     pass "integrity: manifest signed on this machine and all files match"
   else
     fail "integrity: $(printf '%s\n' "$problems" | head -3 | tr '\n' ';')"
   fi
 fi
-if [ -f "$VS/.integrity-violation" ]; then fail "tamper flag is set: $VS/.integrity-violation (mutations are blocked)"; fi
+if [ -f "$VS/.integrity-violation" ]; then
+  integrity_ok=0
+  fail "tamper flag is set: $VS/.integrity-violation (mutations are blocked)"
+fi
 
 # --- Guard smoke test ---------------------------------------------------------
 if [ -f "$SKILL/hooks/pre-tool-use.sh" ] && [ "$HAVE_JQ" = 1 ]; then
@@ -176,8 +221,10 @@ else
   else
     fail "agents missing from ~/.claude/agents (the workflows need them): $MISS; $AGENTS_FIX"
     for agent in $MISS; do
+      [ "$integrity_ok" = 1 ] || break
+      expected="$(jq -er --arg p "bundled-agents/$agent.md" '.files[$p] | strings' "$SKILL/manifest.json" 2>/dev/null)" || continue
+      safe_agent_restore "$agent.md" "$expected" || continue
       source="$SKILL/bundled-agents/$agent.md"
-      [ -f "$source" ] || continue
       printf '      Restore %s in Terminal: mkdir -p %q && cp -n %q %q\n' "$agent" "$AGENTS_DIR" "$source" "$AGENTS_DIR/$agent.md"
     done
   fi
