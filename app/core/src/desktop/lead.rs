@@ -1580,7 +1580,7 @@ impl App {
             }
         }
         for folder in folders {
-            crate::providers::install::sandbox::check_project_hooks(&folder).map_err(LeadError::ProjectGuardUnavailable)?;
+            check_classic_project_hooks(&folder).map_err(LeadError::ProjectGuardUnavailable)?;
         }
         Ok(())
     }
@@ -1923,6 +1923,16 @@ fn root_is_recorded(project: &crate::projects::contract::Project) -> bool {
     let root = Path::new(&project.root);
     std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == (project.root_key.dev, project.root_key.ino))
         && std::fs::canonicalize(root).is_ok_and(|c| c == root)
+}
+
+/// Claude stores repository-local settings in the main checkout, even when launched below the root
+/// or from a linked worktree. Shared settings still come from the launch directory.
+pub(super) fn check_classic_project_hooks(cwd: &Path) -> Result<(), String> {
+    let root = git_location(cwd);
+    let main = crate::projects::identity::git_common_dir(&root)
+        .filter(|common| common.file_name().is_some_and(|name| name == ".git"));
+    let local_root = main.as_deref().and_then(Path::parent).unwrap_or(&root);
+    crate::providers::install::sandbox::check_project_hooks(cwd, local_root)
 }
 
 pub(super) fn git_location(cwd: &Path) -> PathBuf {

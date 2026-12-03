@@ -1201,7 +1201,7 @@ impl App {
         // before any worker of it can touch the repo's `.git` (#80 review). Another run in it never holds this one (D5a).
         let (loc, project) = self.launch_project(cwd)?;
         if engine == Engine::Claude {
-            crate::providers::install::sandbox::check_project_hooks(cwd).map_err(|detail| json!({
+            lead::check_classic_project_hooks(cwd).map_err(|detail| json!({
                 "error": "start_checks_failed", "check": "hooks registered",
                 "detail": detail, "fix": "Check this project's Claude Code settings and enable hooks."
             }))?;
