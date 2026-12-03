@@ -882,6 +882,22 @@ fn a_kept_hook_that_also_runs_a_vajra_hook_is_named() {
     assert_eq!(notes, vec![("hooks.PreToolUse", json!(wrapper))], "only the wrapper; Vajra's own entries and other hooks are not named");
 }
 
+#[test]
+fn a_passing_custom_reference_does_not_reorder_matching_hooks() {
+    let h = Home::new();
+    let mut settings: Value = serde_json::from_slice(&h.prepared().after).unwrap();
+    let command = "echo \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\"";
+    settings["hooks"]["PreToolUse"].as_array_mut().unwrap().insert(
+        0,
+        json!({"matcher": "*", "hooks": [{"type": "command", "command": command, "onFailure": "block"}]}),
+    );
+    h.write_settings(&settings);
+    let p = h.prepared();
+    assert!(p.plan.changes.is_empty(), "{:?}", p.plan.changes);
+    assert_eq!(serde_json::from_slice::<Value>(&p.after).unwrap(), settings);
+    assert!(p.plan.warnings.iter().any(|w| w.code == "hook_runs_vajra" && w.value == json!(command)));
+}
+
 /// bhishma-327 L2: only the exact registered entry is Vajra's. A user's wrapper that names the engine's hook path is
 /// theirs and is kept; a re-run still replaces a stale exact entry.
 #[test]

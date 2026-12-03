@@ -335,11 +335,10 @@ fn vajra_pairs(groups: &[Value]) -> Vec<(Value, Value)> {
     out
 }
 
-fn first_guard_reference_is_custom(groups: &[Value]) -> bool {
+fn first_guard_reference_needs_reordering(groups: &[Value]) -> bool {
     groups.iter().flat_map(|group| group.get("hooks").and_then(Value::as_array).into_iter().flatten())
-        .filter_map(|handler| handler.get("command").and_then(Value::as_str))
-        .find(|command| command.contains(MARK))
-        .is_some_and(|command| !is_vajra_command(command))
+        .find(|handler| handler.get("command").and_then(Value::as_str).is_some_and(|command| command.contains(MARK)))
+        .is_some_and(|handler| handler.get("onFailure").and_then(Value::as_str) != Some("block"))
 }
 
 /// Take every Vajra hook out of one event's groups, recording each, and drop a group only when that left it empty.
@@ -404,13 +403,13 @@ pub fn merge_hooks(cur: &mut Map<String, Value>, want: &Map<String, Value>, chan
             }
             Some(Value::Array(have)) => {
                 let pre_tool_use = ev == "PreToolUse";
-                if vajra_pairs(have) == vajra_pairs(wanted) && !(pre_tool_use && first_guard_reference_is_custom(have)) {
+                if vajra_pairs(have) == vajra_pairs(wanted) && !(pre_tool_use && first_guard_reference_needs_reordering(have)) {
                     continue;
                 }
                 strip(have, &path, changes);
                 // The installed doctor inspects the first PreToolUse command that mentions Vajra's hook path.
                 // Put the repaired guard first while preserving every custom group's contents and relative order.
-                if pre_tool_use && first_guard_reference_is_custom(have) {
+                if pre_tool_use && first_guard_reference_needs_reordering(have) {
                     changes.push(Change { block: HOOKS_BLOCK, path, op: "prepend", before: None, after: groups.clone() });
                     have.splice(0..0, wanted.iter().cloned());
                 } else {
