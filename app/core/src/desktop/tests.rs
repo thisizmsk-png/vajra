@@ -6798,6 +6798,22 @@ fn classic_start_and_resume_require_enabled_project_hooks() {
 }
 
 #[test]
+fn managed_only_hooks_block_classic_start_and_resume() {
+    let t = Tmp::new();
+    let app = t.app();
+    fs::write(t.home().join(".claude/remote-settings.json"), r#"{"allowManagedHooksOnly":true}"#).unwrap();
+    let repo = t.0.join("repo");
+    let cwd = repo.to_str().unwrap();
+    let input = RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
+    for error in [app.start_run(input, cwd).unwrap_err(), app.resume_run(PSID, "deliver-x", cwd, None).unwrap_err()] {
+        assert_eq!(code(&error), "start_checks_failed", "{error}");
+        assert_eq!(error["check"], "hooks registered", "{error}");
+        assert!(error["detail"].as_str().unwrap().contains("Managed Claude Code policy"), "{error}");
+    }
+    assert!(lock(&app.runs).is_empty());
+}
+
+#[test]
 fn classic_hooks_use_main_checkout_local_settings_in_a_linked_worktree() {
     let t = Tmp::new();
     let main = t.0.join("repo");

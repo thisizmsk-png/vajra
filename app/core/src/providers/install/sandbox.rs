@@ -654,6 +654,75 @@ pub(crate) fn effective_hooks(home: &Path) -> Result<EffectiveHooks, ()> {
     read_effective_hooks(&home.join(SETTINGS))
 }
 
+const MANAGED_GUARD_KEYS: [&str; 4] = [
+    "allowManagedHooksOnly", "disableAllHooks", "strictPluginOnlyCustomization", "policyHelper",
+];
+
+/// The user-installed guard cannot prove protection if policy suppresses it or delegates policy to
+/// a helper whose effective values this process cannot verify.
+pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<(), String> {
+    let system = if cfg!(target_os = "macos") { "/Library/Application Support/ClaudeCode" } else { "/etc/claude-code" };
+    let unknown = || "Could not verify Vajra's worker guard under managed Claude Code policy. Ask your administrator to verify the guard policy.".to_string();
+    if managed_preferences_restrict_guard() {
+        return Err(unknown());
+    }
+    let system = Path::new(system);
+    let mut paths = vec![home.join(".claude/remote-settings.json"), system.join("managed-settings.json")];
+    match std::fs::read_dir(system.join("managed-settings.d")) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|_| unknown())?;
+                let name = entry.file_name();
+                if !name.as_encoded_bytes().starts_with(b".") && entry.path().extension().is_some_and(|ext| ext == "json") {
+                    paths.push(entry.path());
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(unknown()),
+    }
+    for path in paths {
+        let Some(policy) = read_settings(&path).map_err(|_| unknown())? else { continue };
+        let policy: Map<String, Value> = policy;
+        let restricts = |key: &str| policy.get(key).is_some_and(|value| !value.is_null() && value != &Value::Bool(false));
+        if MANAGED_GUARD_KEYS.into_iter().any(restricts) {
+            return Err("Managed Claude Code policy may suppress Vajra's worker guard. Ask your administrator to allow Vajra's hooks.".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn managed_preferences_restrict_guard() -> bool {
+    use std::ffi::{CString, c_char, c_void};
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithCString(allocator: *const c_void, bytes: *const c_char, encoding: u32) -> *const c_void;
+        fn CFPreferencesAppValueIsForced(key: *const c_void, domain: *const c_void) -> u8;
+        fn CFRelease(value: *const c_void);
+    }
+
+    let forced = |key: &str| {
+        let key = CString::new(key).expect("managed key is a literal");
+        // Core Foundation copies the UTF-8 strings and each created reference is released here.
+        unsafe {
+            let domain = CFStringCreateWithCString(std::ptr::null(), c"com.anthropic.claudecode".as_ptr(), 0x0800_0100);
+            let name = CFStringCreateWithCString(std::ptr::null(), key.as_ptr(), 0x0800_0100);
+            let restricted = domain.is_null() || name.is_null() || CFPreferencesAppValueIsForced(name, domain) != 0;
+            if !name.is_null() { CFRelease(name); }
+            if !domain.is_null() { CFRelease(domain); }
+            restricted
+        }
+    };
+    MANAGED_GUARD_KEYS.into_iter().any(forced)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn managed_preferences_restrict_guard() -> bool {
+    false
+}
+
 /// The root local file takes precedence over a legacy local file in the starting directory.
 pub(crate) fn check_project_hooks(cwd: &Path, local_root: &Path) -> Result<(), String> {
     let check = |dir: &Path, result: Result<EffectiveHooks, ()>| {
@@ -674,19 +743,23 @@ pub(crate) fn check_project_hooks(cwd: &Path, local_root: &Path) -> Result<(), S
 }
 
 fn read_effective_hooks(path: &Path) -> Result<EffectiveHooks, ()> {
+    read_settings(path).map(Option::unwrap_or_default)
+}
+
+fn read_settings<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, ()> {
     use std::io::BufReader;
     use std::os::unix::fs::OpenOptionsExt;
 
     let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(EffectiveHooks::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(()),
     };
     if !file.metadata().map_err(|_| ())?.is_file() {
         return Err(());
     }
     // The editor cap limits what Vajra will copy or replace. This read ignores unrelated settings while parsing.
-    serde_json::from_reader(BufReader::new(file)).map_err(|_| ())
+    serde_json::from_reader(BufReader::new(file)).map(Some).map_err(|_| ())
 }
 
 /// The doctor's verdict, then the settings file's own: with every hook turned off, the hooks verdict is false and a

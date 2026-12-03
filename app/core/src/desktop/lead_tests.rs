@@ -1018,6 +1018,25 @@ fn a_passing_status_does_not_authorize_an_ask_after_hook_registration_fails() {
 }
 
 #[test]
+fn managed_only_hooks_refuse_status_and_launch_with_stock_user_hooks() {
+    let t = Tmp::new();
+    let app = t.app();
+    std::fs::write(t.home().join(".claude/skills/vajra/scripts/vajra-doctor.sh"), "#!/bin/sh\necho 'WARN OS sandbox off'\n").unwrap();
+    assert_eq!(app.lead_status(RUN_ID).unwrap()["available"], true);
+    let policy = t.home().join(".claude/remote-settings.json");
+    for contents in [r#"{"allowManagedHooksOnly":true}"#, "{"] {
+        std::fs::write(&policy, contents).unwrap();
+        let status = app.lead_status_for_project(&pid(&t)).unwrap();
+        assert_eq!(status["available"], false, "{status}");
+        assert!(status.get("action").is_none(), "{status}");
+        assert!(status["fix"].as_str().unwrap().contains("administrator"), "{status}");
+        assert_eq!(code(&app.ask_lead(RUN_ID, "hi").unwrap_err()), "lead_guard_missing");
+    }
+    assert_eq!(t.count("selftest.count"), 0);
+    assert_eq!(t.count("ask.count"), 0);
+}
+
+#[test]
 fn disabling_user_hooks_during_the_self_test_refuses_the_ask() {
     let t = Tmp::new();
     let app = t.app();

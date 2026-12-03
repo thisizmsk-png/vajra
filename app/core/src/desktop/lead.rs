@@ -389,6 +389,7 @@ impl App {
                 let fix = self.workers.off_fix().filter(|f| !f.is_empty()).unwrap_or(SETUP_FIX);
                 return with_conversation(match e {
                     LeadError::GuardMissing(_) | LeadError::DoctorFailed => status_fix(why, fix, Some("open_setup")),
+                    LeadError::ManagedWorkerGuard(_) => status_fix(why, "Ask your Claude Code administrator to verify Vajra's guard policy, then check again.", None),
                     LeadError::ProjectGuardUnavailable(_) => status_fix(why, "Check the project's Claude Code settings and enable hooks, then check again.", None),
                     LeadError::UnguardedDataDir => status_fix(why, "Quit Vajra and relaunch it without setting VAJRA_DESKTOP_DATA to use the default data folder.", None),
                     _ => status_off(why),
@@ -1605,6 +1606,7 @@ impl App {
 
     fn check_user_worker_guard(&self) -> Result<(), LeadError> {
         let miss = |why: &str| LeadError::GuardMissing(why.to_string());
+        crate::providers::install::sandbox::check_managed_worker_guard(&self.home).map_err(LeadError::ManagedWorkerGuard)?;
         let script = self.home.join(GUARD_SCRIPT);
         if !std::fs::metadata(&script).is_ok_and(|m| m.is_file()) {
             return Err(miss("pre-tool-use.sh is missing"));

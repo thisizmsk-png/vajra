@@ -1201,6 +1201,10 @@ impl App {
         // before any worker of it can touch the repo's `.git` (#80 review). Another run in it never holds this one (D5a).
         let (loc, project) = self.launch_project(cwd)?;
         if engine == Engine::Claude {
+            crate::providers::install::sandbox::check_managed_worker_guard(&self.home).map_err(|detail| json!({
+                "error": "start_checks_failed", "check": "hooks registered",
+                "detail": detail, "fix": "Ask your Claude Code administrator to verify Vajra's guard policy."
+            }))?;
             lead::check_classic_project_hooks(cwd).map_err(|detail| json!({
                 "error": "start_checks_failed", "check": "hooks registered",
                 "detail": detail, "fix": "Check this project's Claude Code settings and enable hooks."
