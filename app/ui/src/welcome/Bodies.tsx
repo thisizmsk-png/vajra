@@ -212,7 +212,7 @@ export function EngineBody({ engine, reload, why = C.engine.why, label, agentsSt
   const [opened, setOpened] = useState(false);
   if (!engine) return <Text variant="body-sm" muted>{C.checking}</Text>;
   const offer = engine.one_click || opened;
-  const agentsToRestore = agentsStep ? engine.agents_to_restore : undefined;
+  const agentsToRestore = agentsStep ? (engine.required_agents_to_restore ?? engine.agents_to_restore) : undefined;
   const chooseAgentFirst = agentsStep && (agentsToRestore?.length ?? 0) >= (engine.agents_missing ?? 1);
   return (
     <>

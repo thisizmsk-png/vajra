@@ -376,7 +376,7 @@ describe("engine row", () => {
     expect(r.getByText(C.engineBroken)).toBeTruthy();
     expect(r.getByText(LIST.engine.command)).toBeTruthy();
     const odd = parseSetupList({ ...LIST, engine: { installed: true, command: "x", state: "magic", one_click: true, line: "skills_copy" } });
-    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null, agents_to_restore: [], placed: [] });
+    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null, agents_to_restore: [], required_agents_to_restore: [], placed: [] });
   });
 
   it("says to remove a leftover folder with no line, keeps only the known reason, and fits the bundled line", async () => {

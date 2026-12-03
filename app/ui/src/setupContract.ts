@@ -39,12 +39,12 @@ const ENGINE_REASONS: readonly EngineReason[] = ["leftover_folder", "no_bundled_
 export type EngineLine = "bundled" | "skills_copy";
 const ENGINE_LINES: readonly EngineLine[] = ["bundled", "skills_copy"];
 /** `command` is empty, and `line` null, when there is no line to paste. A command is kept only with a known `line`. */
-/** `agents_missing`: how many of the agents the installed engine's workflows call are not in Claude Code's agents folder
- *  (the engine install adds them). Null when the core did not say (no engine installed, or an older core). */
+/** `agents_missing`: missing bundled agents Repair can add, plus deliberately removed agents required by a workflow.
+ *  Null when the core did not say (no engine installed, or an older core). */
 /** An agent or skill an engine install placed that has changed or gone since (bhishma L4, L8). */
 export interface PlacedItem { kind: "agent" | "skill"; name: string; state: "changed" | "removed" }
 /** `placed`: those entries, until the owner keeps each as theirs. Empty from an older core. */
-export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null; line: EngineLine | null; agents_missing: number | null; agents_to_restore?: string[]; placed?: PlacedItem[] }
+export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null; line: EngineLine | null; agents_missing: number | null; agents_to_restore?: string[]; required_agents_to_restore?: string[]; placed?: PlacedItem[] }
 export interface SetupList { rows: SetupRow[]; engine: EngineRow }
 
 type O = Record<string, unknown>;
@@ -95,6 +95,7 @@ export function parseSetupList(v: unknown): ParseResult<SetupList> {
   const engine: EngineRow = { installed: v.engine.installed && state === "installed", command: line ? v.engine.command : "", state, one_click: (known || v.engine.state === undefined) && state !== "installing" && v.engine.one_click === true, reason, line,
     agents_missing: Number.isInteger(v.engine.agents_missing) && (v.engine.agents_missing as number) >= 0 ? (v.engine.agents_missing as number) : null,
     agents_to_restore: [...new Set(entryNames(v.engine.agents_to_restore) ?? [])],
+    required_agents_to_restore: [...new Set(entryNames(v.engine.required_agents_to_restore ?? v.engine.agents_to_restore) ?? [])],
     placed: placedItems(v.engine.placed) };
   return { ok: true, value: { rows, engine } };
 }

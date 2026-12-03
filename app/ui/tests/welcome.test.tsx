@@ -1261,6 +1261,15 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(f.calls.find((call) => call.cmd === "setup_placed")?.args).toEqual({ kind: "agent", name: "arjuna.md", action: "offer" });
   });
 
+  it("lets Welcome continue when an acknowledged optional agent is absent", async () => {
+    boot({ ...ALL_READY, engine: engineRow(true, {
+      agents_missing: 0, agents_to_restore: ["krishna.md"], required_agents_to_restore: [], placed: [],
+    }) });
+    await pickFirstRepo();
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(isOpen(W.agents.title)).toBe(false);
+  });
+
   it("all five ready: every step is closed, one line says so, and the way on is the Director-General", async () => {
     boot(ALL_READY);
     await pickFirstRepo();

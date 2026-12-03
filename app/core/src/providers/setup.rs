@@ -73,11 +73,13 @@ pub struct EngineRow {
     /// puts it in the skills folder, runs its installer) or `skills_copy` (runs the copy already there). Null with no
     /// line.
     pub line: Option<&'static str>,
-    /// How many of the agents the installed engine's workflows call are not in Claude Code's agents folder. Null when
-    /// no engine copy is installed (it names them). Includes deliberately removed agents.
+    /// Missing bundled agents that Repair can add, plus removed agents required by a workflow.
+    /// Null when there is no installed engine copy.
     pub agents_missing: Option<usize>,
     /// Missing bundled agents that need an explicit Add back choice before Repair will add them.
     pub agents_to_restore: Vec<String>,
+    /// Removed agents needed by a workflow, shown in Welcome.
+    pub required_agents_to_restore: Vec<String>,
     /// The agents and skills an engine install placed that are changed or gone since, and that the owner has not kept
     /// as theirs (bhishma L4, L8): each `{ kind, name, state }`. A removed one is never offered again.
     pub placed: Vec<crate::providers::install::engine::placed::Item>,
@@ -105,6 +107,7 @@ pub fn engine_row(installed: bool, installing: bool, interrupted: bool, marks: &
         line: None,
         agents_missing: None,
         agents_to_restore: Vec::new(),
+        required_agents_to_restore: Vec::new(),
         placed: Vec::new(),
     }
 }

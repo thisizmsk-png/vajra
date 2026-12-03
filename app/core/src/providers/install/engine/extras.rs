@@ -489,17 +489,63 @@ fn agents_absent(home: &std::path::Path, names: impl IntoIterator<Item = String>
     names.into_iter().filter(|n| !dir.join(n).is_file()).collect()
 }
 
-/// The missing bundled agents, and the subset that need an explicit Add back choice before Repair will add them.
-/// An acknowledgement hides the change notice, but the agent can still be needed by a workflow.
-pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<(usize, Vec<String>)> {
+#[derive(Debug, PartialEq, Eq)]
+pub struct MissingAgents {
+    pub count: usize,
+    pub restore: Vec<String>,
+    pub required_restore: Vec<String>,
+}
+
+// Match the doctor's literal agentType references and quoted Mahabharat roster names.
+fn workflow_requires(workflow: &[u8], agent: &str) -> bool {
+    const ROSTER: &str = "abhimanyu arjuna ashwatthama bhima bhishma dhrishtadyumna draupadi drona duryodhana hanuman karna krishna nakula sahadeva sepoy-backend-1 sepoy-frontend-1 sepoy-test-1 shakuni vidura yudhishthira";
+    if agent.is_empty() || !agent.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return false;
+    }
+    let roster_name = ROSTER.split_ascii_whitespace().any(|name| name == agent);
+    workflow.windows(agent.len() + 2).enumerate().any(|(start, quoted)| {
+        matches!(quoted[0], b'\'' | b'"')
+            && matches!(quoted[quoted.len() - 1], b'\'' | b'"')
+            && &quoted[1..quoted.len() - 1] == agent.as_bytes()
+            && (roster_name || {
+                let prefix = &workflow[..start];
+                let end = prefix.iter().rposition(|&b| b != b' ').map_or(0, |pos| pos + 1);
+                prefix[..end].ends_with(b"agentType:")
+            })
+    })
+}
+
+fn required_restores(home: &std::path::Path, restore: &[String]) -> Vec<String> {
+    let Ok(workflows) = Dir::open_path(home, super::place::uid())
+        .and_then(|home| home.open_dir_path(&[".claude", "skills", super::place::SKILL, "workflows"]))
+    else {
+        return Vec::new();
+    };
+    let mut required = std::collections::BTreeSet::new();
+    let _ = workflows.visit_names(|name| {
+        if !name.starts_with('.') && name.ends_with(".js") {
+            if let Ok(workflow) = workflows.read(name, 16 << 20) {
+                required.extend(restore.iter().filter(|name| workflow_requires(&workflow, name.strip_suffix(".md").unwrap_or(name))).cloned());
+            }
+        }
+        true
+    });
+    required.into_iter().collect()
+}
+
+/// Welcome counts missing agents that Repair can add and removed agents required by a workflow.
+/// Settings offers targeted restore for every removed bundled placement.
+pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<MissingAgents> {
     let bundled = home.join(".claude/skills").join(super::place::SKILL).join("bundled-agents");
     let placed = super::placed::load(data);
     let names = std::fs::read_dir(bundled).ok()?.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|n| plain(n) && n.ends_with(".md"));
     let missing = agents_absent(home, names);
-    let count = missing.len();
+    let mut count = missing.len();
     let mut restore: Vec<_> = missing.into_iter().filter(|name| placed.agents.contains_key(name)).collect();
     restore.sort();
-    Some((count, restore))
+    let required_restore = if restore.is_empty() { Vec::new() } else { required_restores(home, &restore) };
+    count = count - restore.len() + required_restore.len();
+    Some(MissingAgents { count, restore, required_restore })
 }
 
 #[cfg(test)]

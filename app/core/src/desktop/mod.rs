@@ -1392,9 +1392,10 @@ impl App {
         use crate::providers::install::engine::manual::Source;
         let line = self.engine_line();
         l.engine.command = line.command;
-        if let Some((count, restore)) = crate::providers::install::engine::extras::agents_missing(&self.home, &self.data) {
-            l.engine.agents_missing = Some(count);
-            l.engine.agents_to_restore = restore;
+        if let Some(missing) = crate::providers::install::engine::extras::agents_missing(&self.home, &self.data) {
+            l.engine.agents_missing = Some(missing.count);
+            l.engine.agents_to_restore = missing.restore;
+            l.engine.required_agents_to_restore = missing.required_restore;
         }
         l.engine.placed = crate::providers::install::engine::placed::status(&self.home, &self.data);
         (l.engine.line, l.engine.reason) = match line.source {
