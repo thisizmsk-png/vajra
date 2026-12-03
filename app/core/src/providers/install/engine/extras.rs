@@ -586,19 +586,38 @@ fn workflow_directory(home: &std::path::Path) -> Option<(Dir, bool)> {
     Some((checkout.open_dir("workflows").ok()?, true))
 }
 
-fn required_restores(workflows: &Dir, restore: &[String]) -> Option<Vec<String>> {
+fn required_restores(workflows: &Dir, restore: &[String], prefix: &str) -> Option<Vec<String>> {
     if restore.is_empty() {
         return Some(Vec::new());
     }
-    let mut required = std::collections::BTreeSet::new();
+    let mut required = BTreeSet::new();
     let complete = workflows.visit_names(|name| {
-        if !name.starts_with('.') && name.ends_with(".js") {
+        if !name.starts_with('.') && name.starts_with(prefix) && name.ends_with(".js") {
             let Ok(workflow) = workflows.read(name, 16 << 20) else { return false };
             required.extend(restore.iter().filter(|name| workflow_requires(&workflow, name.strip_suffix(".md").unwrap_or(name))).cloned());
         }
         true
     }).ok()?;
     complete.then(|| required.into_iter().collect())
+}
+
+fn active_required_restores(home: &std::path::Path, candidates: &[String]) -> Option<Vec<String>> {
+    if candidates.is_empty() {
+        return Some(Vec::new());
+    }
+    let uid = super::place::uid();
+    let claude = Dir::open_path(home, uid).ok()?.open_dir(".claude").ok()?;
+    let Some(stat) = claude.stat_at(super::workflows::DIR).ok()? else {
+        return Some(Vec::new());
+    };
+    if !stat.private_dir(uid) {
+        return None;
+    }
+    let dir = claude.open_dir(super::workflows::DIR).ok()?;
+    if !dir.stat().ok()?.private_dir(uid) {
+        return None;
+    }
+    required_restores(&dir, candidates, "vajra-")
 }
 
 /// Welcome counts missing agents that Repair can add and removed agents required by a workflow.
@@ -640,7 +659,13 @@ pub fn agents_missing(home: &std::path::Path, data: &std::path::Path, shipped: O
         .filter(|name| placed.agents.contains_key(*name) || scheduled(name)).cloned().collect();
     let candidates = if manual { &missing } else { &workflow_candidates };
     let mut required_restore = workflows.as_ref()
-        .and_then(|(dir, _)| required_restores(dir, candidates))
+        .and_then(|(dir, _)| {
+            let mut required = required_restores(dir, candidates, "")?;
+            required.extend(active_required_restores(home, candidates)?);
+            required.sort();
+            required.dedup();
+            Some(required)
+        })
         .unwrap_or_else(|| {
             // Without workflow evidence, count these removals conservatively.
             // A managed destination can still be repaired from the app bundle.

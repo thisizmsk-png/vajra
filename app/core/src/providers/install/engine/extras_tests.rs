@@ -653,6 +653,22 @@ fn acknowledged_optional_agent_stays_restorable_without_blocking_welcome() {
 }
 
 #[test]
+fn saved_vajra_workflows_can_make_an_acknowledged_agent_required() {
+    let w = World::new("saved-workflow-agent", GOOD);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
+    let workflows = w.home.join(".claude/workflows");
+    std::fs::write(workflows.join("personal.js"), "agentType: 'arjuna'").unwrap();
+    assert_eq!(agents_missing(&w.home, &w.data).unwrap().count, 0);
+    std::fs::write(workflows.join("vajra-deliver.js"), "agentType: 'arjuna'").unwrap();
+    let active = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(active.count, 1);
+    assert_eq!(active.required_restore, ["arjuna.md"]);
+    assert_eq!(active.restore, ["arjuna.md"]);
+}
+
+#[test]
 fn linked_agents_folder_routes_required_removals_to_manual_restore() {
     let w = World::new("linked-agents-folder", GOOD);
     assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
