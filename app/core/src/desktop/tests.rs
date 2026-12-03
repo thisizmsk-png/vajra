@@ -6686,6 +6686,20 @@ fn setup_requires_effective_hooks_without_changing_the_classic_launch_gate() {
     assert_eq!(app.start_gate(GateKind::Classic), Ok(()));
 }
 
+#[test]
+fn setup_hooks_report_administrator_recovery_under_managed_policy() {
+    let t = Tmp::new();
+    let app = t.app();
+    fs::write(t.home().join(".claude/settings.json"), crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
+    fs::write(t.home().join(".claude/remote-settings.json"), r#"{"allowManagedHooksOnly":true}"#).unwrap();
+    let setup = app.setup_preflight().unwrap();
+    let row = setup["rows"].as_array().unwrap().iter().find(|row| row["name"] == "hooks registered").unwrap();
+    assert_eq!(row["ok"], false, "{row}");
+    assert_eq!(row["fix_reason"], "managed_hook_policy", "{row}");
+    assert!(row["detail"].as_str().unwrap().contains("administrator"), "{row}");
+    assert_eq!(app.start_gate(GateKind::Classic), Ok(()));
+}
+
 /// #337 review and bhishma L1/L2: the seated launch path checks, under its lock, only the rows its seats' harnesses use.
 /// A Codex-only run starts past failing classic rows, is refused on git, and a Claude Code seat brings the claude row in.
 #[test]

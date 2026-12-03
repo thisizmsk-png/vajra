@@ -630,6 +630,19 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(screen.queryByText(W.readyLine)).toBeNull();
   });
 
+  it("shows administrator recovery when managed policy blocks an otherwise matching guard", async () => {
+    const detail = "Managed Claude Code policy may suppress Vajra's worker guard. Ask your administrator to allow Vajra's hooks.";
+    boot({ ...ALL_READY, pre: { rows: [...GIT_OK.slice(0, 2), { ...HOOKS_OFF, detail, fix: "", fix_reason: "managed_hook_policy" }], start_enabled: false } });
+    await pickFirstRepo();
+    expect(await screen.findByText(detail)).toBeTruthy();
+    expect(screen.queryByText(S.sandbox.guardAlready)).toBeNull();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    expect(f.calls.some((call) => call.cmd === "sandbox_plan" && call.args?.guardOnly === true)).toBe(false);
+    world.pre = { rows: GIT_OK, start_enabled: true };
+    fireEvent.click(screen.getByRole("button", { name: W.retry }));
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+  });
+
   it("agents: the engine install brings them; any still missing are added by the same one-click install, replacing none", async () => {
     boot({ engine: engineRow(true, { agents_missing: 3 }), sandbox: SBX_ON });
     await pickFirstRepo();

@@ -6,6 +6,7 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { Button, Input, Text } from "../../components/ui/base";
 import { S } from "../../strings";
 import { api } from "../ipc";
+import type { PreflightRow } from "../ipc";
 import { OneClick, Steps } from "../screens/settings/SetupPanel";
 import { Recovered, SandboxSheet, SandboxWarnings } from "../screens/settings/SandboxSheet";
 import type { SandboxResult, SandboxWarning } from "../sandboxContract";
@@ -227,12 +228,15 @@ export function EngineBody({ engine, reload, why = C.engine.why, label }: { engi
 /** `guardOff`: Setup's checks say Vajra's own guard needs repair, whatever the sandbox says.
  *  The sandbox itself is advisory (owner, 2 Dec): off reads
  *  as a recommendation with the honest proof wording, never as a blocker. */
-export function SafetyBody({ sandbox, warnings = [], guardOff, recovered, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; warnings?: SandboxWarning[]; guardOff: boolean; recovered: SandboxResult | null; last?: { guardOnly: boolean } | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult, guardOnly: boolean) => void }) {
+export function SafetyBody({ sandbox, warnings = [], guardOff, failedHooks, recovered, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; warnings?: SandboxWarning[]; guardOff: boolean; failedHooks?: PreflightRow; recovered: SandboxResult | null; last?: { guardOnly: boolean } | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult, guardOnly: boolean) => void }) {
   // After an apply the sheet stays, so what the check said (and the restart note) is still readable once the step reads
   // On. An applied change folds itself under "What changed" (G1, vajra-87), so it no longer reads like one to approve.
   const [applied, setApplied] = useState(false);
   const [appliedGuardOnly, setAppliedGuardOnly] = useState(false);
   const guardOnly = guardOff || (last?.guardOnly ?? appliedGuardOnly);
+  if (failedHooks?.fix_reason === "managed_hook_policy") {
+    return <><Text variant="body-sm">{failedHooks.detail}</Text><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
+  }
   if (sandbox === "loading" && !applied) return <Text variant="body-sm" muted>{C.checking}</Text>;
   const on = sandbox === "on" && !guardOff;
   // A retained apply that did not land keeps the sheet, even after a remount, so its check can be run again (codex-335).
@@ -253,6 +257,7 @@ export function SafetyBody({ sandbox, warnings = [], guardOff, recovered, last =
     <>
       {/* The sentence first here: the change under it is long, and its Apply button sits at its end. */}
       <Text variant="body-sm">{why}</Text>
+      {guardOff && failedHooks?.detail && <Text variant="body-sm">{failedHooks.detail}</Text>}
       {recovered && <Recovered r={recovered} />}
       {sandbox !== "needsEngine" && <SandboxSheet key={String(guardOnly)} start reload={reload} autoFocus guardOnly={guardOnly} verify={!guardOff && last !== null} done={(r) => { setApplied(true); setAppliedGuardOnly(guardOnly); onApplied?.(r, guardOnly); }} />}
       {!last && appliedGuardOnly && !guardOff && sandbox === "off" && (
