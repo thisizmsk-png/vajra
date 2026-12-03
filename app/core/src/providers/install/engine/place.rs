@@ -328,6 +328,7 @@ impl Place {
     /// - nothing was swapped: the staging name still holds the new copy, so only it is removed;
     /// - swapped, but the old copy still has the staging name (an error or crash between the two renames);
     /// - swapped and the old copy renamed to its `previous-*` name.
+    ///
     /// Returns whether the swap had advanced far enough to require restoring the ownership record.
     pub fn restore_engine(&self, j: &Journal) -> Result<bool, Unsafe> {
         let (staged, sd, si) = &j.staged;
