@@ -12,8 +12,13 @@ use super::{fsx, time};
 /// The reason keeps printable ASCII only and loses double quotes, like the
 /// hook's `audit()`, so it cannot break the line format.
 pub fn append_line(audit_log: &Path, verdict: &str, reason: &str, now: SystemTime) -> io::Result<()> {
+    append_line_to(fsx::open_append(audit_log)?, verdict, reason, now)
+}
+
+/// Append a formatted audit line through a descriptor the caller has already checked.
+pub fn append_line_to(mut log: impl Write, verdict: &str, reason: &str, now: SystemTime) -> io::Result<()> {
     let r: String = reason.chars().filter(|c| (' '..='~').contains(c) && *c != '"').collect();
-    append_raw(audit_log, &format!("{} {verdict} desktop-control reason=\"{r}\"\n", time::iso_secs(now)))
+    log.write_all(format!("{} {verdict} desktop-control reason=\"{r}\"\n", time::iso_secs(now)).as_bytes())
 }
 
 /// The resume line: `TS ALLOW desktop-control reason="resume id=<action_id>"`.

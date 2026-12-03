@@ -6204,7 +6204,7 @@ fn the_terminal_line_installs_from_the_bundled_engine_on_a_clean_mac() {
 #[test]
 fn setup_names_changed_placed_entries_and_the_owner_keeps_or_offers_them() {
     use crate::providers::install::engine::placed;
-    let t = Tmp::new();
+    let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
     let app = t.app();
     let skill = t.home().join(".claude/skills/spec");
     fs::create_dir_all(&skill).unwrap();
@@ -6227,6 +6227,44 @@ fn setup_names_changed_placed_entries_and_the_owner_keeps_or_offers_them() {
     ] {
         assert_eq!(code(&app.setup_placed(kind, name, action).unwrap_err()), want, "{kind} {name} {action}");
     }
+}
+
+#[test]
+fn setup_placed_audit_refuses_linked_directories_and_logs() {
+    use crate::providers::install::engine::placed;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
+    let app = t.app();
+    let data = t.0.join("data");
+    let record = json!({ "agents": { "arjuna.md": {}, "bhima.md": {} }, "skills": { "spec": {} } });
+    fs::write(data.join(placed::FILE), record.to_string()).unwrap();
+    let state = t.home().join(".claude/vajra");
+    let outside_dir = t.0.join("outside-state");
+    fs::rename(&state, &outside_dir).unwrap();
+    let outside_log = outside_dir.join("audit.log");
+    fs::write(&outside_log, "untouched\n").unwrap();
+    fs::set_permissions(&outside_log, fs::Permissions::from_mode(0o644)).unwrap();
+    symlink(&outside_dir, &state).unwrap();
+
+    app.setup_placed("skill", "spec", "keep").unwrap();
+    assert!(placed::load(&data).skills["spec"].mine);
+    assert_eq!(fs::read_to_string(&outside_log).unwrap(), "untouched\n");
+    assert_eq!(fs::metadata(&outside_log).unwrap().permissions().mode() & 0o777, 0o644);
+
+    fs::remove_file(&state).unwrap();
+    fs::create_dir(&state).unwrap();
+    let log = state.join("audit.log");
+    fs::hard_link(&outside_log, &log).unwrap();
+    app.setup_placed("agent", "bhima.md", "keep").unwrap();
+    assert!(placed::load(&data).agents["bhima.md"].mine);
+    assert_eq!(fs::read_to_string(&outside_log).unwrap(), "untouched\n");
+    assert_eq!(fs::metadata(&outside_log).unwrap().permissions().mode() & 0o777, 0o644);
+
+    fs::remove_file(&log).unwrap();
+    app.setup_placed("agent", "arjuna.md", "offer").unwrap();
+    assert!(fs::read_to_string(&log).unwrap().contains("SETUP desktop-control reason=\"setup id=engine placed kind=agent action=offer\""));
+    assert_eq!(fs::metadata(&log).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
 // ---------------------------------------------------------------- ADR 16.6 at startup

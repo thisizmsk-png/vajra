@@ -6,7 +6,7 @@ use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 fn c(name: &str) -> io::Result<CString> {
@@ -216,6 +216,18 @@ impl Dir {
         // SAFETY: as above.
         let fd = check(unsafe { libc::openat(self.raw(), n.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC) })?;
         read_bounded(File::from(unsafe { OwnedFd::from_raw_fd(fd) }), max)
+    }
+
+    /// Open one private regular file for append without following a link or blocking on a FIFO.
+    pub fn open_append(&self, name: &str) -> io::Result<File> {
+        let name = c(name)?;
+        let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        // SAFETY: the directory fd and C string are valid for the call; the returned fd is owned once below.
+        let fd = check(unsafe { libc::openat(self.raw(), name.as_ptr(), flags, 0o600 as libc::c_uint) })?;
+        let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        regular_size(&file)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        Ok(file)
     }
 
     /// The names in this directory (no `.` or `..`).

@@ -1510,10 +1510,10 @@ impl App {
 
     /// `setup_placed`: the owner's choice on an agent or skill Setup names as changed or removed since an engine
     /// install placed it (bhishma L4, L7, L8). `keep`: it is theirs, Setup stops naming it, and it is never offered
-    /// again. `offer`: forget the name, so the next engine install offers it if it is missing. Writes only the app's
-    /// own record in app data; nothing in Claude Code's folders is touched.
+    /// again. `offer`: allow the next install to offer it if it is missing. Updates the app's record and audits
+    /// the choice when the Vajra audit log is safe to open.
     pub fn setup_placed(&self, kind: &str, name: &str, action: &str) -> Res {
-        use crate::providers::install::engine::placed;
+        use crate::providers::install::engine::{fsat::Dir, place, placed};
         let which = placed::Which::parse(kind).ok_or_else(|| fail("bad_request", "kind is agent or skill"))?;
         let keep = match action {
             "keep" => true,
@@ -1528,7 +1528,12 @@ impl App {
             return Err(fail("not_found", "not an entry Vajra placed"));
         }
         let line = format!("setup id=engine placed kind={kind} action={action}");
-        let _ = crate::control::audit::append_line(&self.claude.join("vajra/audit.log"), "SETUP", &line, std::time::SystemTime::now());
+        let log = Dir::open_path(&self.home, place::uid())
+            .and_then(|home| home.open_dir_path(&[".claude", "vajra"]))
+            .and_then(|state| state.open_append("audit.log"));
+        if let Ok(log) = log {
+            let _ = crate::control::audit::append_line_to(log, "SETUP", &line, std::time::SystemTime::now());
+        }
         Ok(serde_json::json!({ "ok": true }))
     }
 
