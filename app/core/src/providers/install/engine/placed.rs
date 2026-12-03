@@ -10,8 +10,10 @@
 //! flag nothing).
 
 use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +24,7 @@ use super::place::Journal;
 
 /// The record's file name in app data.
 pub const FILE: &str = "engine_placed.json";
+const LOCK: &str = "engine_placed.lock";
 /// A record bigger than this is not read (it reads as empty).
 const MAX_RECORD: u64 = 4 << 20;
 /// The biggest file the Setup check hashes; anything larger reads as changed.
@@ -103,9 +106,6 @@ impl Record {
     }
 }
 
-/// Every write goes through this lock, so an install's note and a Setup button can't lose each other's change.
-static WRITE: Mutex<()> = Mutex::new(());
-
 /// The record, or an empty one when it is missing, too big or unreadable.
 pub fn load(data: &Path) -> Record {
     let p = data.join(FILE);
@@ -115,16 +115,24 @@ pub fn load(data: &Path) -> Record {
     std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-/// Change the record under the write lock: read, apply `f`, write a private temp file and rename it in.
-fn update<T>(data: &Path, f: impl FnOnce(&mut Record) -> T) -> std::io::Result<T> {
-    let _g = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+/// Serialize every writer across app instances. Keep the lock on a separate file with a stable inode while the
+/// record is read, changed and atomically replaced. Closing the descriptor releases the lock on every exit.
+fn update<T>(data: &Path, f: impl FnOnce(&mut Record) -> T) -> io::Result<T> {
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK).open(data.join(LOCK))?;
+    let metadata = lock.metadata()?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.uid() != super::place::uid() || metadata.mode() & 0o022 != 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "placement lock is not a private regular file"));
+    }
+    // SAFETY: the descriptor is valid and stays open through the rename.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
     let mut r = load(data);
     let out = f(&mut r);
     let tmp = data.join(format!("{FILE}.tmp"));
     let _ = std::fs::remove_file(&tmp);
     {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
         file.write_all(&serde_json::to_vec(&r).map_err(std::io::Error::other)?)?;
         file.sync_all()?;

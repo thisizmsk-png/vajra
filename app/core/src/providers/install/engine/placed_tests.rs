@@ -62,6 +62,51 @@ fn an_unchanged_placed_entry_is_not_named() {
 }
 
 #[test]
+fn separate_processes_preserve_both_placement_updates() {
+    use std::os::fd::AsRawFd;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    const CHILD_DATA: &str = "VAJRA_TEST_PLACEMENT_LOCK_DATA";
+    if let Some(data) = std::env::var_os(CHILD_DATA) {
+        let data = PathBuf::from(data);
+        let lock = std::fs::OpenOptions::new().read(true).write(true).open(data.join("engine_placed.lock")).unwrap();
+        // SAFETY: the descriptor stays open for the probe. The other process must hold the lock here.
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, -1);
+        assert_eq!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::WouldBlock);
+        std::fs::write(data.join("child-ready"), []).unwrap();
+        assert!(decide(&data, Which::Skill, "spec", false).unwrap());
+        return;
+    }
+
+    let t = Tmp::new("placement-lock");
+    t.record();
+    let mut child = update(&t.data(), |record| {
+        record.agents.get_mut("arjuna.md").unwrap().mine = true;
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "providers::install::engine::placed::tests::separate_processes_preserve_both_placement_updates"])
+            .env(CHILD_DATA, t.data()).spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !t.data().join("child-ready").exists() {
+            assert!(child.try_wait().unwrap().is_none(), "the child could not verify the held lock");
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("the child did not reach the lock probe");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child
+    }).unwrap();
+    assert!(child.wait().unwrap().success());
+
+    let record = load(&t.data());
+    assert!(record.agents["arjuna.md"].mine);
+    assert!(!record.skills.contains_key("spec"));
+    assert!(record.add_back_skills.contains_key("spec"));
+}
+
+#[test]
 fn linked_parent_directories_are_named_as_changed() {
     let t = Tmp::new("parent-links");
     t.record();
