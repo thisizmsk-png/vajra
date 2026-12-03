@@ -1208,6 +1208,10 @@ pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_m
     let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { guard_only: !prep.include_sandbox, outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
     if prep.plan.changes.is_empty() {
         let d = verdict(home, doctor, !prep.include_sandbox, prep.guard_project.as_deref(), project_enables_hooks);
+        // A guard-only plan attests to the matchers in the consented file, which the doctor does not check.
+        if !prep.include_sandbox && !current(home).is_ok_and(|now| now.map(|(bytes, _)| bytes).as_deref() == prep.before.as_deref()) {
+            return done("broken", Some("settings_changed"), &None, Some(d));
+        }
         let required: &[&str] = if prep.include_sandbox { &[SANDBOX, HOOKS_BLOCK] } else { &[HOOKS_BLOCK] };
         let ok = d.confirms(required) && engine_unchanged(home, &prep.engine);
         return done(if ok { "applied" } else { "not_active" }, Some("nothing_to_change"), &None, Some(d));

@@ -303,6 +303,26 @@ fn a_guard_only_verification_confirms_hooks_with_the_sandbox_off() {
 }
 
 #[test]
+fn guard_only_verify_refuses_a_settings_save_during_the_doctor() {
+    let h = Home::new();
+    let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    let mut changed: Value = serde_json::from_slice(&repair.after).unwrap();
+    h.write_settings(&changed);
+    let Offer::Plan(verify) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("verify plan") };
+    assert!(verify.plan.changes.is_empty());
+
+    changed["hooks"]["PostToolUse"][0]["matcher"] = json!("StaleMatcher");
+    let result = apply(&h.home(), &h.data(), &verify, 2, &|| {
+        h.write_settings(&changed);
+        hooks_only()
+    });
+    assert_eq!((result.outcome, result.reason, result.guard_only), ("broken", Some("settings_changed"), true));
+    assert!(result.backup.is_none());
+    assert_eq!(h.read_settings(), changed);
+    assert!(!h.journal().exists());
+}
+
+#[test]
 fn once_applied_there_is_nothing_left_to_change_in_either_block() {
     let h = Home::new();
     h.write_settings(&json!({"model": "a", "hooks": {"PreToolUse": [{"hooks": [{"command": "mine"}]}]}}));
