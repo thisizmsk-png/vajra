@@ -78,7 +78,7 @@ pub struct Journal {
     /// The record commit wrote for the new copy, saved with the Committed phase so recovery can finish the commit.
     #[serde(default)]
     pub commit: Option<Record>,
-    /// Confirmed placements and their original hashes, saved with the Committed phase.
+    /// Confirmed placements and their original hashes, saved before launching the installer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placements: Option<placed::Record>,
     /// Entries a rollback already decided to keep, even if recording that decision is interrupted.
@@ -396,20 +396,25 @@ impl Place {
         Ok(j)
     }
 
+    /// Save successful placements while the install can still roll back.
+    pub fn save_placements(&self, j: &Journal) -> Result<(), Unsafe> {
+        self.write_data(JOURNAL, j)
+    }
+
     /// After a verified install: record it, and deal with the previous copy. It is deleted only if it is byte for
     /// byte its own manifest (plus the marker); otherwise it is kept as `backup-<UTC>` and its name returned (C5).
     ///
     /// The journal moves to Committed (with the new record) before the record is written, so from then on the install
     /// only rolls forward: a crash or an error in the record write or the cleanup is finished by `recover`, never
     /// undone (bhishma MUST-1 on #213). An error here before that journal write leaves it Swapped, for the caller's undo.
-    pub fn commit(&self, j: &Journal, version: &str, tgz_sha256: &str, placements: placed::Record) -> Result<Option<String>, Unsafe> {
+    pub fn commit(&self, j: &Journal, version: &str, tgz_sha256: &str) -> Result<Option<String>, Unsafe> {
         let (dev, ino) = self.identity(&self.skills, SKILL)?;
         if (dev, ino) != (j.staged.1, j.staged.2) {
             return Err(Unsafe::TargetChanged);
         }
         let manifest_sha256 = self.skills.open_dir(SKILL).ok().and_then(|d| d.read(super::pack::MANIFEST, 16 << 20).ok()).map(|b| sha256_hex(&b));
         let record = Record { version: version.to_string(), tgz_sha256: tgz_sha256.to_string(), dev, ino, manifest_sha256 };
-        let j = Journal { phase: Phase::Committed, commit: Some(record), placements: Some(placements), ..j.clone() };
+        let j = Journal { phase: Phase::Committed, commit: Some(record), ..j.clone() };
         self.write_data(JOURNAL, &j)?;
         self.finish(&j)
     }

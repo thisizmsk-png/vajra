@@ -424,6 +424,13 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
     let remove_extras = |journal: &place::Journal, added: &extras::Added| -> bool {
         let mut retained = journal.kept.clone();
         let removed = extras::remove(&place.claude, &place.skills, &place.work, m.uid, added, &mut retained);
+        if let Some(placements) = &journal.placements {
+            for name in &retained.skills {
+                if placements.skills.contains_key(name) && !retained.placed_skills.contains(name) {
+                    retained.placed_skills.push(name.clone());
+                }
+            }
+        }
         kept.borrow_mut().agents.extend(retained.agents.iter().cloned());
         kept.borrow_mut().skills.extend(retained.skills.iter().cloned());
         let saved = place.save_kept(journal, &retained).is_ok() && placed::note_kept(m.data, &journal.staged.0, added, &retained).is_ok();
@@ -532,13 +539,13 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
             None
         }
     };
-    let undo = |reason: &'static str, exit: Option<u32>| {
+    let undo = |journal: &place::Journal, reason: &'static str, exit: Option<u32>| {
         let key = key_problem();
         // Everything outside the folder goes back first; the journal is cleared only by the folder rollback, after it,
         // and only once the workflows and signature were confirmed (Codex P1 on #213). Otherwise the journal stays,
         // runs stay off and the next consented run restores them again from it.
-        let outside = workflows::restore(&wf, &snap).is_ok() & restore_sig(m.home, &sig) & remove_extras(&journal, &added);
-        let ok = outside && place.roll_back(&journal).is_ok();
+        let outside = workflows::restore(&wf, &snap).is_ok() & restore_sig(m.home, &sig) & remove_extras(journal, &added);
+        let ok = outside && place.roll_back(journal).is_ok();
         if let Some(k) = key {
             let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, k);
             return done(Report::new(Outcome::Broken, Some(k), exit), None);
@@ -556,38 +563,42 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         }
     };
     if workflows::write(&wf, &prep.want, &snap).is_err() {
-        return undo("io", None);
+        return undo(&journal, "io", None);
     }
     // Before the engine's installer runs, so its own check finds the agents its workflows call.
     let placements = match extras::place(&place.claude, &place.skills, &place.work, m.uid, &added) {
         Ok(placements) => placements,
-        Err(_) => return undo("io", None),
+        Err(_) => return undo(&journal, "io", None),
     };
-    let Ok(root) = place.skills.open_dir(SKILL) else { return undo("io", None) };
+    let journal = place::Journal { placements: Some(placements), ..journal };
+    if place.save_placements(&journal).is_err() {
+        return undo(&journal, "io", None);
+    }
+    let Ok(root) = place.skills.open_dir(SKILL) else { return undo(&journal, "io", None) };
     if !tree_matches(&root, &prep.engine) {
-        return undo("tree_changed", None);
+        return undo(&journal, "tree_changed", None);
     }
     let cwd = match tempdir() {
         Ok(d) => d,
-        Err(_) => return undo("io", None),
+        Err(_) => return undo(&journal, "io", None),
     };
     let exit = match spawn_wait(ctx, ID, prep.plan.command.clone(), &cwd) {
         Ok(e) => e,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&cwd);
-            return undo(e, None);
+            return undo(&journal, e, None);
         }
     };
     let _ = std::fs::remove_dir_all(&cwd);
     if exit != Some(0) {
-        return undo(if exit.is_none() { "install_timeout" } else { "install_failed" }, exit);
+        return undo(&journal, if exit.is_none() { "install_timeout" } else { "install_failed" }, exit);
     }
-    let Ok(root) = place.skills.open_dir(SKILL) else { return undo("io", exit) };
+    let Ok(root) = place.skills.open_dir(SKILL) else { return undo(&journal, "io", exit) };
     if !tree_matches(&root, &prep.engine) {
-        return undo("tree_changed", exit);
+        return undo(&journal, "tree_changed", exit);
     }
     if !check(&m.home.join(".claude/skills").join(SKILL)) {
-        return undo("not_signed", exit);
+        return undo(&journal, "not_signed", exit);
     }
     if !key_safe(m.home, m.uid) {
         let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, "key_unsafe");
@@ -598,7 +609,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, "key_rewritten");
         return done(Report::new(Outcome::Broken, Some("key_rewritten"), exit), None);
     }
-    match place.commit(&journal, &prep.engine.version, &m.pin.sha256, placements) {
+    match place.commit(&journal, &prep.engine.version, &m.pin.sha256) {
         Ok(backup) => {
             let _ = ctx.marks.clear(ID);
             done(Report { version: Some(prep.engine.version.clone()), ..Report::new(Outcome::Installed, None, exit) }, backup)
@@ -606,7 +617,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         // Once the journal is Committed the verified install is kept: the next consented run finishes it, and the
         // pending journal keeps runs off meanwhile. Before that, nothing was recorded, so it is undone.
         Err(_) if place.committed() => fail("io"),
-        Err(_) => undo("io", exit),
+        Err(_) => undo(&journal, "io", exit),
     }
 }
 

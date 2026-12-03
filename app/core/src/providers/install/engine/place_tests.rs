@@ -45,7 +45,7 @@ fn installed(w: &World, body: &str) -> Place {
     let p = w.place();
     let staged = p.stage(&engine(body), "aa").unwrap();
     let j = p.swap_in(&staged, &Found::Absent).unwrap();
-    assert_eq!(p.commit(&j, "0.6.2", "aa", Default::default()).unwrap(), None);
+    assert_eq!(p.commit(&j, "0.6.2", "aa").unwrap(), None);
     p
 }
 
@@ -143,7 +143,7 @@ fn an_update_swaps_atomically_so_the_target_always_exists() {
     assert_eq!(probe.join().unwrap(), 0, "vajra was never missing");
     assert_eq!(std::fs::read_to_string(w.skill().join("scripts/a.sh")).unwrap(), "echo new");
     assert!(j.previous.is_some());
-    assert_eq!(p.commit(&j, "0.6.2", "bb", Default::default()).unwrap(), None, "an unmodified previous copy is deleted");
+    assert_eq!(p.commit(&j, "0.6.2", "bb").unwrap(), None, "an unmodified previous copy is deleted");
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn a_modified_previous_copy_is_kept_as_a_backup_never_deleted() {
     let found = p.found();
     let staged = p.stage(&engine("echo new"), "bb").unwrap();
     let j = p.swap_in(&staged, &found).unwrap();
-    let kept = p.commit(&j, "0.6.2", "bb", Default::default()).unwrap().expect("a backup");
+    let kept = p.commit(&j, "0.6.2", "bb").unwrap().expect("a backup");
     let backup = w.home.join(".claude/.vajra-install").join(&kept);
     assert_eq!(std::fs::read_to_string(backup.join("scripts/a.sh")).unwrap(), "my own edit");
     assert_eq!(std::fs::read_to_string(backup.join("notes.txt")).unwrap(), "mine");
