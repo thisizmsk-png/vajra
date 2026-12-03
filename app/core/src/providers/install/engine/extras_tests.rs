@@ -886,11 +886,21 @@ fn rollback_recovery_retries_the_kept_record() {
     std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
     std::fs::remove_dir(&record).unwrap();
 
+    assert_eq!(placed_states(&w), [("agent", "arjuna.md".into(), "changed"), ("skill", "spec".into(), "removed")]);
+    assert_eq!(placed::missing_skills(&w.home, &w.data), ["spec"]);
+    assert!(engine_allows_placement_repair(&w.home, &w.data));
+    assert!(placed::skill_destination_vacant(&w.home, "spec"));
     let p = w.plan();
     assert!(!adds(&p).1.contains(&"spec".to_string()));
-    assert_eq!(w.run(&p).report.outcome, Outcome::Installed);
+    assert!(placed::decide(&w.data, placed::Which::Skill, "spec", false).unwrap());
+    assert!(placed::missing_skills(&w.home, &w.data).is_empty());
+    assert!(!placed::decide(&w.data, placed::Which::Skill, "spec", false).unwrap());
+    let repair = w.plan();
+    assert!(adds(&repair).1.contains(&"spec".to_string()));
+    assert_eq!(w.run(&repair).report.outcome, Outcome::Installed);
     assert!(place.journal().is_none());
-    assert_eq!(placed_states(&w), [("agent", "arjuna.md".to_string(), "changed"), ("skill", "spec".to_string(), "removed")]);
+    assert!(w.skills().join("spec/SKILL.md").is_file());
+    assert_eq!(placed_states(&w), [("agent", "arjuna.md".to_string(), "changed")]);
 }
 
 /// bhishma L8 and L4: a committed install records exactly what it placed (never the user's own entries of the same

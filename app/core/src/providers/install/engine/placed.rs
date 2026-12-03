@@ -9,6 +9,7 @@
 //! The record is advisory: an unreadable record reads as empty, which is the old behaviour (offer what is missing,
 //! flag nothing).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::extras::{self, Added, Agent};
 use super::fsat::{self, Dir, Kind};
 use super::pack::sha256_hex;
-use super::place::Journal;
+use super::place::{Journal, Phase};
 
 /// The record's file name in app data.
 pub const FILE: &str = "engine_placed.json";
@@ -107,16 +108,13 @@ impl Record {
             Which::Skill => &mut self.skills,
         }
     }
+}
 
-    fn pending_entry<'a>(&self, journal: &'a Journal, which: Which, name: &str) -> Option<&'a Entry> {
-        if self.add_back_during(which, name, &journal.staged.0) {
-            return None;
-        }
-        let pending = journal.committed_placements()?;
-        match which {
-            Which::Agent => pending.agents.get(name),
-            Which::Skill => pending.skills.get(name),
-        }
+fn pending_placements(journal: &Journal) -> Option<Cow<'_, Record>> {
+    if journal.phase == Phase::Committed {
+        journal.committed_placements().map(Cow::Borrowed)
+    } else {
+        journal.before.as_ref().map(|before| Cow::Owned(kept_placements(&before.added, &journal.kept)))
     }
 }
 
@@ -127,17 +125,18 @@ pub fn load(data: &Path) -> Record {
         .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
-/// Read the journal first, so if commit clears it before this read, the durable record already has its entries.
+/// Read the journal first, so if recovery clears it before this read, the durable record already has its entries.
 pub fn load_for_setup(data: &Path) -> Record {
     let journal = Journal::read(data);
     let mut record = load(data);
     if let Some(journal) = &journal
-        && let Some(pending) = journal.committed_placements()
+        && let Some(pending) = pending_placements(journal)
     {
-        for (which, names) in [(Which::Agent, pending.agents.keys()), (Which::Skill, pending.skills.keys())] {
-            for name in names {
-                if let Some(entry) = record.pending_entry(journal, which, name) {
-                    record.list(which).entry(name.clone()).or_insert_with(|| entry.clone());
+        for (which, entries) in [(Which::Agent, &pending.agents), (Which::Skill, &pending.skills)] {
+            for (name, entry) in entries {
+                if !record.add_back_during(which, name, &journal.staged.0) {
+                    record.list(which).entry(name.clone()).and_modify(|previous| previous.kept |= entry.kept)
+                        .or_insert_with(|| entry.clone());
                 }
             }
         }
@@ -211,6 +210,10 @@ pub fn note_placed(data: &Path, journal: &str, placed: Record) -> std::io::Resul
 
 /// Record the changed entries that rollback confirmed this install placed, using the journal's original hashes.
 pub fn note_kept(data: &Path, journal: &str, added: &Added, kept: &extras::Kept) -> std::io::Result<()> {
+    note_placed(data, journal, kept_placements(added, kept))
+}
+
+fn kept_placements(added: &Added, kept: &extras::Kept) -> Record {
     let mut found = Record::default();
     for name in &kept.agents {
         if let Some(Agent::Staged { sha256, .. }) = added.agents.get(name) {
@@ -222,7 +225,7 @@ pub fn note_kept(data: &Path, journal: &str, added: &Added, kept: &extras::Kept)
             found.skills.insert(name.clone(), Entry { contents: Some(contents), kept: true, ..Entry::default() });
         }
     }
-    note_placed(data, journal, found)
+    found
 }
 
 /// The owner's choice in Setup. `keep`: the entry is theirs now, so Setup stops naming it (it is still never offered
@@ -235,15 +238,21 @@ pub fn decide(data: &Path, which: Which, name: &str, keep: bool) -> std::io::Res
             return Ok(true);
         }
         let journal = Journal::try_read(data)?;
-        let pending = journal.as_ref().and_then(|j| r.pending_entry(j, which, name));
+        let pending = journal.as_ref()
+            .filter(|j| !r.add_back_during(which, name, &j.staged.0))
+            .and_then(pending_placements);
+        let entry = pending.as_ref().and_then(|p| match which {
+            Which::Agent => p.agents.get(name),
+            Which::Skill => p.skills.get(name),
+        });
         if keep {
-            if let Some(entry) = pending {
+            if let Some(entry) = entry {
                 r.list(which).insert(name.to_string(), Entry { mine: true, ..entry.clone() });
                 return Ok(true);
             }
             return Ok(false);
         }
-        if !r.list(which).contains_key(name) && pending.is_none() {
+        if !r.list(which).contains_key(name) && entry.is_none() {
             return Ok(false);
         }
         r.list(which).remove(name);
