@@ -1121,6 +1121,36 @@ fn managed_guard_policy_uses_alphabetical_drop_ins_and_merges_lists() {
 }
 
 #[test]
+fn empty_managed_files_are_empty_policy_but_malformed_files_fail() {
+    let h = Home::new();
+    let base = h.root.join("managed-settings.json");
+    let drop_ins = h.root.join("managed-settings.d");
+    std::fs::create_dir_all(&drop_ins).unwrap();
+    std::fs::write(&base, "").unwrap();
+    std::fs::write(drop_ins.join("10-empty.json"), "").unwrap();
+    assert_eq!(file_guard_policy(&h.root), Ok(Map::new()));
+    std::fs::write(drop_ins.join("20-lock.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    assert!(managed_policy_restricts_guard(&file_guard_policy(&h.root).unwrap()));
+    std::fs::write(base, "{").unwrap();
+    assert_eq!(file_guard_policy(&h.root), Err(()));
+}
+
+#[test]
+fn only_the_selected_profile_or_file_can_supply_a_policy_helper() {
+    let settings = |v: Value| v.as_object().unwrap().clone();
+    let helper = json!({"path": "/usr/local/bin/claude-policy"});
+    let file = || Ok(settings(json!({"policyHelper": helper})));
+    let remote = settings(json!({"managedSourcesBehavior": "merge", "model": "sonnet"}));
+    let profile = ManagedProfile { guard: settings(json!({"policyHelper": helper})), ..Default::default() };
+    assert_eq!(managed_sources_restrict_guard(&remote, &profile, file), Ok(false));
+    assert_eq!(managed_sources_restrict_guard(&Map::new(), &profile, file), Ok(true));
+    assert_eq!(managed_sources_restrict_guard(&Map::new(), &ManagedProfile::default(), file), Ok(true));
+    let model_only = ManagedProfile { guard: settings(json!({"managedSourcesBehavior": "merge"})), has_other_policy: true };
+    assert_eq!(managed_sources_restrict_guard(&Map::new(), &model_only, file), Ok(false));
+    assert_eq!(managed_sources_restrict_guard(&remote, &profile, || Ok(settings(json!({"disableAllHooks": true})))), Ok(true));
+}
+
+#[test]
 fn selected_managed_source_takes_priority_over_lower_guard_policy() {
     let absent = Map::new();
     let settings = |v: Value| v.as_object().unwrap().clone();
@@ -1168,10 +1198,10 @@ fn only_a_boolean_true_disables_hooks_in_managed_policy() {
 fn managed_customization_locks_only_the_named_surfaces() {
     use serde_json::json;
     let key = "strictPluginOnlyCustomization";
-    for value in [json!(true), json!(["mcp", "hooks"])] {
+    for value in [json!(true), json!(["mcp", "hooks"]), json!("true"), json!({}), json!([1])] {
         assert!(managed_value_restricts_guard(key, &value), "{value}");
     }
-    for value in [json!(false), json!([]), json!(["mcp"])] {
+    for value in [json!(false), json!(null), json!([]), json!(["mcp", "future-surface"])] {
         assert!(!managed_value_restricts_guard(key, &value), "{value}");
     }
     assert!(!managed_value_restricts_guard("disableAllHooks", &json!(false)));

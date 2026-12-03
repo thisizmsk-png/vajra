@@ -654,17 +654,21 @@ pub(crate) fn effective_hooks(home: &Path) -> Result<EffectiveHooks, ()> {
     read_effective_hooks(&home.join(SETTINGS))
 }
 
-const MANAGED_GUARD_KEYS: [&str; 4] = [
-    "allowManagedHooksOnly", "disableAllHooks", "strictPluginOnlyCustomization", "policyHelper",
+const MANAGED_GUARD_KEYS: [&str; 3] = [
+    "allowManagedHooksOnly", "disableAllHooks", "strictPluginOnlyCustomization",
 ];
+const POLICY_HELPER: &str = "policyHelper";
 const MANAGED_SOURCES_BEHAVIOR: &str = "managedSourcesBehavior";
 
 fn managed_value_restricts_guard(key: &str, value: &Value) -> bool {
     match key {
         "disableAllHooks" => value.as_bool() == Some(true),
-        "strictPluginOnlyCustomization" => {
-            value == &Value::Bool(true) || value.as_array().is_some_and(|surfaces| surfaces.iter().any(|surface| surface.as_str() == Some("hooks")))
-        }
+        "strictPluginOnlyCustomization" => match value {
+            Value::Null => false,
+            Value::Bool(active) => *active,
+            Value::Array(surfaces) => surfaces.iter().any(|surface| surface.as_str().is_none_or(|name| name == "hooks")),
+            _ => true,
+        },
         _ => !value.is_null() && value != &Value::Bool(false),
     }
 }
@@ -674,7 +678,7 @@ fn managed_value_restricts_guard(key: &str, value: &Value) -> bool {
 pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<(), String> {
     let system = if cfg!(target_os = "macos") { "/Library/Application Support/ClaudeCode" } else { "/etc/claude-code" };
     let unknown = || "Could not verify Vajra's worker guard under managed Claude Code policy. Ask your administrator to verify the guard policy.".to_string();
-    let remote = read_settings(&home.join(".claude/remote-settings.json")).map_err(|_| unknown())?.unwrap_or_default();
+    let remote = read_settings(&home.join(".claude/remote-settings.json"), None).map_err(|_| unknown())?.unwrap_or_default();
     let profile = managed_guard_preferences().map_err(|_| unknown())?;
     if managed_sources_restrict_guard(&remote, &profile, || file_guard_policy(Path::new(system))).map_err(|_| unknown())? {
         return Err("Managed Claude Code policy may suppress Vajra's worker guard. Ask your administrator to allow Vajra's hooks.".into());
@@ -697,15 +701,21 @@ fn managed_sources_restrict_guard(
     profile: &ManagedProfile,
     file: impl FnOnce() -> Result<Map<String, Value>, ()>,
 ) -> Result<bool, ()> {
-    let sources = [(remote, has_managed_policy(remote)), (&profile.guard, profile.has_other_policy || has_managed_policy(&profile.guard))];
+    let remote_present = has_managed_policy(remote);
+    let profile_present = profile.has_other_policy || has_managed_policy(&profile.guard);
+    let sources = [(remote, remote_present), (&profile.guard, profile_present)];
     let highest = sources.into_iter().find(|(s, present)| *present || s.contains_key(MANAGED_SOURCES_BEHAVIOR)).map(|(s, _)| s);
     let merge = highest.and_then(|s| s.get(MANAGED_SOURCES_BEHAVIOR)).and_then(Value::as_str) == Some("merge");
-    if !merge {
-        if let Some((selected, _)) = sources.into_iter().find(|(_, present)| *present) {
-            return Ok(managed_policy_restricts_guard(selected));
-        }
+    let selected = sources.into_iter().find(|(_, present)| *present).map(|(s, _)| s);
+    let helper = |policy: &Map<String, Value>| policy.get(POLICY_HELPER).is_some_and(|value| managed_value_restricts_guard(POLICY_HELPER, value));
+    if !merge && let Some(selected) = selected {
+        return Ok(managed_policy_restricts_guard(selected) || (!remote_present && helper(selected)));
     }
     let file = file()?;
+    // Only a selected profile or file can supply a helper, including when guard keys merge across sources.
+    if !remote_present && helper(selected.unwrap_or(&file)) {
+        return Ok(true);
+    }
     if !merge {
         return Ok(managed_policy_restricts_guard(&file));
     }
@@ -742,8 +752,8 @@ fn file_guard_policy(system: &Path) -> Result<Map<String, Value>, ()> {
     // Claude Code loads the base first, then alphabetical drop-ins. Only these top-level guard keys affect Setup.
     let mut effective = Map::new();
     for path in std::iter::once(system.join("managed-settings.json")).chain(drop_ins) {
-        let Some(file): Option<Map<String, Value>> = read_settings(&path)? else { continue };
-        for (key, value) in file.into_iter().filter(|(key, _)| MANAGED_GUARD_KEYS.contains(&key.as_str()) || key == MANAGED_SOURCES_BEHAVIOR) {
+        let Some(file) = read_settings(&path, Some(Map::new()))? else { continue };
+        for (key, value) in file.into_iter().filter(|(key, _)| MANAGED_GUARD_KEYS.contains(&key.as_str()) || key == MANAGED_SOURCES_BEHAVIOR || key == POLICY_HELPER) {
             if let (Some(Value::Array(earlier)), Value::Array(later)) = (effective.get_mut(&key), &value) {
                 for item in later {
                     if !earlier.contains(item) {
@@ -775,6 +785,7 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
         fn CFGetTypeID(value: *const c_void) -> usize;
         fn CFBooleanGetTypeID() -> usize;
         fn CFBooleanGetValue(value: *const c_void) -> u8;
+        fn CFStringGetTypeID() -> usize;
         fn CFArrayGetTypeID() -> usize;
         fn CFArrayGetCount(value: *const c_void) -> isize;
         fn CFArrayGetValueAtIndex(value: *const c_void, index: isize) -> *const c_void;
@@ -812,7 +823,7 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
         present?
     };
     let mut guard = Map::new();
-    for key in MANAGED_GUARD_KEYS.into_iter().chain([MANAGED_SOURCES_BEHAVIOR]) {
+    for key in MANAGED_GUARD_KEYS.into_iter().chain([POLICY_HELPER, MANAGED_SOURCES_BEHAVIOR]) {
         let c_name = CString::new(key).expect("managed key is a literal");
         // Core Foundation copies the UTF-8 strings. Release the strings and the copied
         // preference after inspecting it, and type-check before calling a typed accessor.
@@ -841,7 +852,10 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
                     Ok(Value::Null)
                 } else if key == "strictPluginOnlyCustomization" && CFGetTypeID(value) == CFArrayGetTypeID() {
                     let hooks = CFStringCreateWithCString(std::ptr::null(), c"hooks".as_ptr(), 0x0800_0100);
-                    let contains_hooks = hooks.is_null() || (0..CFArrayGetCount(value)).any(|i| CFEqual(CFArrayGetValueAtIndex(value, i), hooks) != 0);
+                    let contains_hooks = hooks.is_null() || (0..CFArrayGetCount(value)).any(|i| {
+                        let surface = CFArrayGetValueAtIndex(value, i);
+                        CFGetTypeID(surface) != CFStringGetTypeID() || CFEqual(surface, hooks) != 0
+                    });
                     if !hooks.is_null() { CFRelease(hooks); }
                     Ok(Value::Bool(contains_hooks))
                 } else {
@@ -871,11 +885,11 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
 }
 
 fn read_effective_hooks(path: &Path) -> Result<EffectiveHooks, ()> {
-    read_settings(path).map(Option::unwrap_or_default)
+    read_settings(path, None).map(Option::unwrap_or_default)
 }
 
-fn read_settings<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, ()> {
-    use std::io::BufReader;
+fn read_settings<T: serde::de::DeserializeOwned>(path: &Path, empty_file: Option<T>) -> Result<Option<T>, ()> {
+    use std::io::{BufRead, BufReader};
     use std::os::unix::fs::OpenOptionsExt;
 
     let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) {
@@ -887,7 +901,11 @@ fn read_settings<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T
         return Err(());
     }
     // The editor cap limits what Vajra will copy or replace. This read ignores unrelated settings while parsing.
-    serde_json::from_reader(BufReader::new(file)).map(Some).map_err(|_| ())
+    let mut reader = BufReader::new(file);
+    if let Some(empty) = empty_file && reader.fill_buf().map_err(|_| ())?.is_empty() {
+        return Ok(Some(empty));
+    }
+    serde_json::from_reader(reader).map(Some).map_err(|_| ())
 }
 
 /// The doctor's verdict, then the settings file's own: with every hook turned off, the hooks verdict is false and a
