@@ -301,6 +301,17 @@ describe("one approval for the sandbox and the guard hooks", () => {
     expect(screen.getByText(C.already)).toBeTruthy();
   });
 
+  it.each([true, undefined])("uses recorded guard scope %s for a recovered apply with both doctor flags set", async (guardOnly) => {
+    sheet({ sandbox_plan: {
+      ...BOTH,
+      plan: { ...BOTH.plan, changes: [], blocks: [], warnings: [] },
+      recovered: { outcome: "applied", reason: "recovered", guard_only: guardOnly, doctor: { active: true, hooks: true, lines: [] } },
+    } });
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    expect(await screen.findByText(guardOnly ? C.guardApplied : C.outcome.applied)).toBeTruthy();
+    expect(screen.queryByText(guardOnly ? C.outcome.applied : C.guardApplied)).toBeNull();
+  });
+
   it("reads the hooks verdict, and a plan with no block names reads as the sandbox's", () => {
     expect(parseSandboxResult({ outcome: "applied", doctor: { active: true, hooks: true, lines: [] } })?.doctor?.hooks).toBe(true);
     expect(parseSandboxResult({ outcome: "applied", doctor: { active: true, lines: [] } })?.doctor?.hooks).toBe(false);

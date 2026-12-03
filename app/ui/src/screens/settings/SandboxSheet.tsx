@@ -199,11 +199,10 @@ export function SandboxWarnings({ warnings }: { warnings: SandboxWarning[] }) {
 /** How an apply a crash cut short was finished, before this plan was read. Welcome and Settings show it from
  *  `useSandboxPlan`'s `recovered`. */
 export function Recovered({ r }: { r: SandboxResult }) {
-  const guardOnly = r.doctor?.hooks === true && !r.doctor.active;
   return (
     <div role="status">
       <Text variant="body-sm" muted>{C.recovered}</Text>
-      <Text variant="body-sm">{resultText(r, guardOnly)}</Text>
+      <Text variant="body-sm">{resultText(r, r.guardOnly === true)}</Text>
       {r.backup && r.outcome !== "applied" && <Text variant="body-sm" muted>{C.backup(r.backup)}</Text>}
     </div>
   );
