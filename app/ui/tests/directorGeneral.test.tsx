@@ -2,9 +2,10 @@
 // and only a human starts them (D4). Start and Dismiss show what happened: pending, done, refused with the reason, or
 // "check before retrying" when the answer was lost (§3.2). Never "done" before the core says so.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { setTransport } from "../src/ipc";
 import type { InboxItem } from "../src/ipc";
+import { PaletteHost } from "../src/palette";
 import { CurrentProject } from "../src/projects/current";
 import type { Current } from "../src/projects/current";
 import { DirectorGeneral, RELAY_POLL_MS } from "../src/screens/orch/DirectorGeneral";
@@ -30,6 +31,10 @@ function mount(replies: Record<string, unknown>, c: Current = cur()) {
 }
 const composer = () => screen.getByRole("textbox", { name: S.dg.ask });
 
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+});
 afterEach(cleanup);
 
 describe("transcript lines", () => {
@@ -79,6 +84,30 @@ describe("Director-General conversation", () => {
     expect(release).toBeTypeOf("function");
     await act(async () => release?.(status()));
     await screen.findByText(/waiting for a question/i);
+  });
+
+  it("offers New conversation in the palette only after the initial readiness check", async () => {
+    let release: ((value: unknown) => void) | undefined;
+    const f = fakeIpc({
+      lead_status: (args?: Record<string, unknown>) => args?.metadataOnly
+        ? { stream: STREAM, generation: 3 }
+        : new Promise((resolve) => { release = resolve; }),
+      stream_window: win([]),
+      new_conversation: { project_id: "p_X", generation: 4, stream: "orchestrator-p_X-g4" },
+    });
+    setTransport(f.transport);
+    render(<PaletteHost commands={[]}><CurrentProject.Provider value={cur()}><DirectorGeneral /></CurrentProject.Provider></PaletteHost>);
+    await waitFor(() => expect(release).toBeTypeOf("function"));
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(screen.getByRole("option", { name: S.dg.ask, hidden: true })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: S.dg.newConversation, hidden: true })).toBeNull();
+    expect(f.calls.some(({ cmd }) => cmd === "new_conversation")).toBe(false);
+
+    await act(async () => release?.(status()));
+    expect(await screen.findByText(/waiting for a question/i)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("option", { name: S.dg.newConversation, hidden: true }));
+    expect(await screen.findByText(S.dg.generation(4))).toBeTruthy();
+    expect(f.calls.filter(({ cmd }) => cmd === "new_conversation")).toHaveLength(1);
   });
 
   it("Given a conversation, When the view opens, Then it shows your turns, its answers, the generation and its state in words", async () => {
@@ -753,7 +782,7 @@ describe("a run drafted by the Director-General", () => {
     const { f } = mount({ stream_window: win(["you\tdark mode", "lead\tI drafted a run for it."]), start_proposal: { action_id: "x", state: "started", run: {} } }, cur({ proposals: [item] }));
     const card = await screen.findByRole("article", { name: S.dg.proposal });
     // The three-word ask the person typed is in the transcript; the card carries the drafted run.
-    expect(screen.getByText("dark mode")).toBeTruthy();
+    expect(await screen.findByText("dark mode")).toBeTruthy();
     expect(within(card).getByRole("heading", { name: `${S.dg.draftTitle}Add a dark mode` })).toBeTruthy();
     const ask = card.querySelector(".v-prop__ask")!;
     expect(ask.textContent).toBe(drafted);

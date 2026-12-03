@@ -298,6 +298,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
 
   const available = st?.available === true;
   const canAsk = available && !busy && !sending;
+  const canStartConversation = available && !busy;
   // A registered project's core id; for an unregistered folder, the core's id once it has answered with one, and the run.
   const target: Target = { projectId: coreProject ?? (runOnly ? st?.project_id ?? null : null), runId: runOnly };
   // Commands go to the project when it is registered, else to the run: never the core's id for a run-only folder, which
@@ -342,7 +343,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
     void readStatus();
   };
   const fresh = async () => {
-    if (!dgKey || busy) return;
+    if (!dgKey || !canStartConversation) return;
     const key = dgKey, at = epoch.current;
     const r = await dg.newConversation(callTarget, envelope(target, actionId(), generation));
     if (!still(key, at)) return;
@@ -358,7 +359,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
 
   useCommands(dgKey && !embedded ? [
     { id: "dg-ask", label: S.dg.ask, run: () => field.current?.focus() },
-    { id: "dg-new", label: S.dg.newConversation, run: () => void fresh() },
+    ...(canStartConversation ? [{ id: "dg-new", label: S.dg.newConversation, run: () => void fresh() }] : []),
   ] : []);
 
   const launch = project ? toHash("launch", {}, project.id) : "#/launch";
@@ -400,7 +401,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
         </div>
         <div className="v-dgv__acts">
           {generation !== null && <span className="v-dgv__gen" title={S.dg.generationHint}>{S.dg.generation(generation)}</span>}
-          <Button size="sm" variant="ghost" disabled={busy || !available} onClick={() => void fresh()}>{S.dg.newConversation}</Button>
+          <Button size="sm" variant="ghost" disabled={!canStartConversation} onClick={() => void fresh()}>{S.dg.newConversation}</Button>
           {/* P-03: only the human stops a run, from here; the Director-General itself never can. */}
           {stoppable.map((r) => <StopRunButton key={r} runId={r} />)}
           {!embedded && <a className="v-dgv__link" href={launch}>{S.dg.startYourself}</a>}
