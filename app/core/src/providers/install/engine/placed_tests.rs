@@ -263,9 +263,9 @@ fn add_back_uses_the_replacement_journal_after_its_open_descriptor_is_unlinked()
     let journal = br#"{"phase":"swapped","previous":null,"staged":["staging-same-install",0,0]}"#;
     std::fs::write(&path, journal).unwrap();
     std::fs::write(path.with_extension("replacement"), journal).unwrap();
-    fsat::AFTER_OPEN_REGULAR.with(|hook| hook.set(Some(|opened| {
-        if opened.file_name() == Some(JOURNAL.as_ref()) {
-            fsat::AFTER_OPEN_REGULAR.with(|hook| hook.set(None));
+    fsat::OPEN_REGULAR_PROBE.with(|hook| hook.set(Some(|opened, verified| {
+        if !verified && opened.file_name() == Some(JOURNAL.as_ref()) {
+            fsat::OPEN_REGULAR_PROBE.with(|hook| hook.set(None));
             std::fs::rename(opened.with_extension("replacement"), opened).unwrap();
         }
     })));

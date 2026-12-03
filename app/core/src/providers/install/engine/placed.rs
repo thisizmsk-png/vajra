@@ -111,7 +111,8 @@ impl Record {
 
 /// The record, or an empty one when it is missing, too big or unreadable.
 pub fn load(data: &Path) -> Record {
-    fsat::open_regular(&data.join(FILE)).and_then(|file| fsat::read_bounded(file, MAX_RECORD))
+    let path = data.join(FILE);
+    fsat::retry_stale(|| fsat::open_regular(&path).and_then(|file| fsat::read_bounded(file, MAX_RECORD)))
         .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 

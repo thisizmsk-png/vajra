@@ -95,14 +95,10 @@ impl Journal {
     /// an unreadable journal distinct from an absent one for decisions saved during recovery.
     pub fn try_read(data: &Path) -> std::io::Result<Option<Self>> {
         let path = data.join(JOURNAL);
-        let mut retries = 2;
-        let file = loop {
-            match fsat::open_regular(&path) {
-                Ok(file) => break file,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(err) if err.raw_os_error() == Some(libc::ESTALE) && retries > 0 => retries -= 1,
-                Err(err) => return Err(err),
-            }
+        let file = match fsat::retry_stale(|| fsat::open_regular(&path)) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
         };
         serde_json::from_reader(std::io::BufReader::new(file)).map(Some).map_err(Into::into)
     }

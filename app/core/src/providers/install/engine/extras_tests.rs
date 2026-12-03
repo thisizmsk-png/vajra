@@ -625,6 +625,39 @@ fn repair_passes_only_intentionally_omitted_agents_to_installer_guidance() {
     assert!(w.agents().join("bhima.md").is_file());
 }
 
+#[test]
+fn repair_plan_survives_replacement_before_either_placement_record_check() {
+    use super::super::{fsat, placed};
+
+    fn replace(path: &std::path::Path) {
+        if path.file_name() == Some(placed::FILE.as_ref()) {
+            fsat::OPEN_REGULAR_PROBE.with(|hook| hook.set(None));
+            std::fs::rename(path.with_extension("replacement"), path).unwrap();
+        }
+    }
+
+    let w = World::new("placement-record-replaced", GOOD);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    let expected = w.plan();
+    assert!(adds(&expected).0.is_empty());
+    let path = w.data.join(placed::FILE);
+    let mut replacement = placed::load(&w.data);
+    for before_validation in [false, true] {
+        replacement.agents.get_mut("bhima.md").unwrap().mine = before_validation;
+        std::fs::write(path.with_extension("replacement"), serde_json::to_vec(&replacement).unwrap()).unwrap();
+        fsat::OPEN_REGULAR_PROBE.with(|hook| hook.set(Some(if before_validation {
+            |path, verified| { if !verified { replace(path); } }
+        } else {
+            |path, verified| { if verified { replace(path); } }
+        })));
+        let retry = w.plan();
+        assert!(!path.with_extension("replacement").exists());
+        assert_eq!(retry.plan.hash, expected.plan.hash);
+        assert!(adds(&retry).0.is_empty());
+    }
+}
+
 fn placed_states(w: &World) -> Vec<(&'static str, String, &'static str)> {
     super::super::placed::status(&w.home, &w.data).into_iter().map(|i| (i.kind, i.name, i.state)).collect()
 }

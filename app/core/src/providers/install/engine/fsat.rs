@@ -24,18 +24,39 @@ fn check(r: libc::c_int) -> io::Result<libc::c_int> {
 pub fn open_regular(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?;
     #[cfg(test)]
-    AFTER_OPEN_REGULAR.with(|hook| {
-        if let Some(run) = hook.get() {
-            run(path);
-        }
-    });
+    notify_open_probe(path, false);
     regular_size(&file)?;
+    #[cfg(test)]
+    notify_open_probe(path, true);
     Ok(file)
 }
 
+/// Reopen after an atomic replacement unlinks the checked descriptor. Other failures keep their original meaning.
+pub fn retry_stale<T>(mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut retries = 2;
+    loop {
+        match read() {
+            Err(err) if err.raw_os_error() == Some(libc::ESTALE) && retries > 0 => retries -= 1,
+            result => return result,
+        }
+    }
+}
+
+#[cfg(test)]
+type OpenProbe = fn(&Path, bool);
+
 #[cfg(test)]
 thread_local! {
-    pub static AFTER_OPEN_REGULAR: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    pub static OPEN_REGULAR_PROBE: std::cell::Cell<Option<OpenProbe>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn notify_open_probe(path: &Path, verified: bool) {
+    OPEN_REGULAR_PROBE.with(|hook| {
+        if let Some(run) = hook.get() {
+            run(path, verified);
+        }
+    });
 }
 
 fn regular_size(file: &File) -> io::Result<u64> {
