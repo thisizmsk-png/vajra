@@ -235,7 +235,7 @@ export function SafetyBody({ sandbox, warnings = [], guardOff, guardCheck, faile
   const [appliedGuardOnly, setAppliedGuardOnly] = useState(false);
   const recoveryNeedsVerify = recovered?.outcome === "broken";
   const guardOnly = guardOff || (last?.guardOnly ?? (recoveryNeedsVerify ? recovered.guardOnly === true : appliedGuardOnly));
-  if (failedHooks?.fix_reason === "managed_hook_policy") {
+  if (failedHooks?.fix_reason === "managed_hook_policy" || failedHooks?.fix_reason === "project_hook_settings") {
     return <><Text variant="body-sm">{failedHooks.detail}</Text><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
   }
   if (guardCheck === "unread") {

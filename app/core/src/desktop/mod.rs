@@ -724,8 +724,8 @@ impl App {
         Ok(out)
     }
 
-    /// Setup also checks the effective user settings. Classic launch and Home keep their existing preflight.
-    pub fn setup_preflight(&self) -> Res {
+    /// Setup also checks user and selected project settings. Classic launch and Home keep their existing preflight.
+    pub fn setup_preflight(&self, project_id: Option<&str>) -> Res {
         use crate::providers::install::sandbox;
         let mut report = self.preflight_for(true)?;
         let Some(row) = report["rows"].as_array_mut().and_then(|rows| rows.iter_mut().find(|row| row["name"] == "hooks registered")) else {
@@ -741,6 +741,17 @@ impl App {
         }
         if row["ok"] != true {
             return Ok(report);
+        }
+        if let Some(id) = project_id {
+            let project_guard = self.projects.get(id).map_err(|_| "Could not read the selected project.".to_string())
+                .and_then(|p| sandbox::check_setup_project_hooks(Path::new(&p.root)));
+            if let Err(detail) = project_guard {
+                row["ok"] = json!(false);
+                row["detail"] = json!(detail);
+                row["fix_reason"] = json!("project_hook_settings");
+                report["start_enabled"] = json!(false);
+                return Ok(report);
+            }
         }
         let settings = || match sandbox::effective_hooks(&self.home) {
             Ok(hooks) if hooks.disabled() => Err("Claude Code has disabled all hooks, including Vajra's guard.".to_string()),

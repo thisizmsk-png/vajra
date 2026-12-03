@@ -22,7 +22,7 @@ const ImportWorktrees = lazy(() => import("./shell/ImportWorktrees").then((m) =>
 
 // Only unfinished setup needs the setup view, so it is its own chunk: the idle shell never loads it.
 const Welcome = lazy(() => import("./welcome/Welcome").then((m) => ({ default: m.Welcome })));
-import { rememberSetupDone, setupWasDone, useFacts, useRefreshOnReturn } from "./welcome/facts";
+import { rememberSetupDone, selectSetupProject, setupWasDone, useFacts, useRefreshOnReturn } from "./welcome/facts";
 import { setupDone, setupModel, setupNeedsYou } from "./welcome/setup";
 import { savedFolder } from "./projects/current";
 import { ViewTabs, inboxBadge } from "./shell/ViewTabs";
@@ -185,6 +185,10 @@ function Frame() {
   // Once setup has finished on this Mac it is not read again at launch; the Start screen names anything that breaks.
   const everDone = useMemo(() => setupWasDone(), []);
   const facts = useFacts(P.state === "ok" && (noProjects || !everDone));
+  const setupProjectId = savedFolder(project)?.id ?? null;
+  useEffect(() => {
+    if (!everDone || route.params.setup === "1") selectSetupProject(setupProjectId);
+  }, [everDone, route.params.setup, setupProjectId]);
   const setup = useMemo(() => setupModel(facts, savedFolder(project)), [facts, project]);
   // A step clearly needs you. Only a settled, clear answer says so: a check that could not be read never sends anyone
   // to setup and never claims setup is unfinished.

@@ -380,7 +380,7 @@ export function newActionId(): string {
 export const api = {
   preferencesRead: (projectId: string | null) => call<PreferenceView>("preferences_read", { projectId }),
   preferencesAct: (envelope: PreferenceEnvelope, patch: PreferencePatch, reset = false) => call<PreferenceActResult>("act_preferences_update", { envelope, patch, reset }),
-  preflight: (mode?: "setup") => call<Preflight>("preflight", mode ? { mode } : undefined),
+  preflight: (mode?: "setup", projectId?: string | null) => call<Preflight>("preflight", mode ? { mode, projectId } : undefined),
   listCampaigns: (refresh = false) => call<{ campaigns: Campaign[] }>("list_campaigns", { refresh }),
   /** The signed delivery report, verified on the bytes the core read; `text` only when integrity is "ok". */
   readReport: (slug: string) => call<Report>("read_report", { slug }),

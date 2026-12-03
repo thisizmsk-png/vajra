@@ -654,6 +654,30 @@ pub(crate) fn effective_hooks(home: &Path) -> Result<EffectiveHooks, ()> {
     read_effective_hooks(&home.join(SETTINGS))
 }
 
+/// Project-local overrides live at the main Git checkout, including launches from a subdirectory or linked worktree.
+/// Shared settings and any older local file come from the starting directory.
+pub(crate) fn check_setup_project_hooks(cwd: &Path) -> Result<(), String> {
+    let root = cwd.ancestors().find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok()).unwrap_or(cwd);
+    let common = crate::projects::identity::git_common_dir(root);
+    let local_root = common.as_deref().filter(|dir| dir.file_name().is_some_and(|name| name == ".git"))
+        .and_then(Path::parent).unwrap_or(root);
+    let mut paths = vec![local_root.join(".claude/settings.local.json")];
+    if local_root != cwd {
+        paths.push(cwd.join(".claude/settings.local.json"));
+    }
+    paths.push(cwd.join(SETTINGS));
+    for path in paths {
+        let policy: Option<Map<String, Value>> = read_settings(&path, None)
+            .map_err(|_| format!("Could not read {} to verify the project guard.", path.display()))?;
+        match policy.as_ref().and_then(|policy| policy.get(HOOKS_OFF)).and_then(Value::as_bool) {
+            Some(true) => return Err(format!("{} sets disableAllHooks to true. Set it to false or remove the setting, then check again.", path.display())),
+            Some(false) => return Ok(()),
+            None => {}
+        }
+    }
+    Ok(())
+}
+
 const MANAGED_GUARD_KEYS: [&str; 3] = [
     "allowManagedHooksOnly", "disableAllHooks", "strictPluginOnlyCustomization",
 ];

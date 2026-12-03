@@ -89,7 +89,9 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   const engine = f.setup?.engine ?? null;
   const agents = agentsOf(f);
   const sandbox = sandboxOf(f);
-  const failedHooks = f.pre?.rows.find((r) => r.name === "hooks registered" && !r.ok && r.checked !== false);
+  const failedHooks = f.preProjectId === (picked?.id ?? null)
+    ? f.pre?.rows.find((r) => r.name === "hooks registered" && !r.ok && r.checked !== false)
+    : undefined;
   const body: Record<StepId, JSX.Element> = {
     folder: <FolderBody repos={f.repos} picked={picked} onUse={(p) => void use(p)} busy={addBusy} error={addErr} onLookAgain={() => scanRepos(true)} />,
     claude: <ClaudeBody agents={agents} tools={toolsOf(f.pre)} error={f.setupError} reload={refreshFacts} onInstallTools={() => api.installDevTools().then(() => C.claude.toolsStarted)} />,

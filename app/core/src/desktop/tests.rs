@@ -6677,7 +6677,7 @@ fn setup_requires_effective_hooks_without_changing_the_classic_launch_gate() {
     fs::write(&target, r#"{"disableAllHooks":true}"#).unwrap();
     std::os::unix::fs::symlink(&target, t.home().join(".claude/settings.json")).unwrap();
 
-    let setup = app.setup_preflight().unwrap();
+    let setup = app.setup_preflight(None).unwrap();
     let hooks = setup["rows"].as_array().unwrap().iter().find(|row| row["name"] == "hooks registered").unwrap();
     assert_eq!(hooks["ok"], false, "{setup}");
     assert!(hooks["detail"].as_str().unwrap().contains("disabled all hooks"), "{setup}");
@@ -6687,12 +6687,37 @@ fn setup_requires_effective_hooks_without_changing_the_classic_launch_gate() {
 }
 
 #[test]
+fn setup_checks_the_selected_projects_local_guard_override() {
+    let t = Tmp::new();
+    let app = t.app();
+    fs::write(t.home().join(".claude/settings.json"), crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
+    let roots = repos(&t, &["guard-off", "guard-on"]);
+    let off = app.launch_project(&roots[0]).unwrap().1.id;
+    let on = app.launch_project(&roots[1]).unwrap().1.id;
+    let settings = roots[0].join(".claude");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(settings.join("settings.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    let check = |id| {
+        let report = app.setup_preflight(Some(id)).unwrap();
+        report["rows"].as_array().unwrap().iter().find(|r| r["name"] == "hooks registered").unwrap().clone()
+    };
+    assert_eq!(check(&on)["ok"], true);
+    assert_eq!(check(&off)["fix_reason"], "project_hook_settings");
+    assert!(check(&off)["detail"].as_str().unwrap().contains("settings.json sets disableAllHooks"));
+    fs::write(settings.join("settings.local.json"), r#"{"disableAllHooks":false}"#).unwrap();
+    assert_eq!(check(&off)["ok"], true);
+    fs::write(settings.join("settings.local.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    assert!(check(&off)["detail"].as_str().unwrap().contains("settings.local.json sets disableAllHooks"));
+    assert_eq!(app.start_gate(GateKind::Classic), Ok(()));
+}
+
+#[test]
 fn setup_hooks_report_administrator_recovery_under_managed_policy() {
     let t = Tmp::new();
     let app = t.app();
     fs::write(t.home().join(".claude/settings.json"), crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
     fs::write(t.home().join(".claude/remote-settings.json"), r#"{"allowManagedHooksOnly":true}"#).unwrap();
-    let setup = app.setup_preflight().unwrap();
+    let setup = app.setup_preflight(None).unwrap();
     let row = setup["rows"].as_array().unwrap().iter().find(|row| row["name"] == "hooks registered").unwrap();
     assert_eq!(row["ok"], false, "{row}");
     assert_eq!(row["fix_reason"], "managed_hook_policy", "{row}");

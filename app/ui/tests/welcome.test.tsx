@@ -522,6 +522,24 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
   });
 
+  it("checks the selected project's hook override and refreshes Safety after a manual fix", async () => {
+    let repaired = false;
+    const detail = "The project's settings.local.json sets disableAllHooks to true.";
+    boot({ ...ALL_READY, extra: {
+      preflight: (args?: Record<string, unknown>) => {
+        const blocked = args?.projectId === P && !repaired;
+        return { rows: blocked ? [...GIT_OK.slice(0, 2), { ...HOOKS_OFF, detail, fix_reason: "project_hook_settings" }] : GIT_OK, start_enabled: !blocked };
+      },
+    } });
+    await pickFirstRepo();
+    expect(await screen.findByText(detail)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    expect(screen.queryByRole("button", { name: S.sandbox.apply })).toBeNull();
+    repaired = true;
+    fireEvent.click(screen.getByRole("button", { name: W.retry }));
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+  });
+
   it("rechecks failed hooks when a concurrent repair leaves the guard-only preview empty", async () => {
     let repaired = false;
     boot({ ...ALL_READY, extra: {

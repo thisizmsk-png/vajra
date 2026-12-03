@@ -50,6 +50,7 @@ export type Setup = Model & {
 };
 
 export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
+  if (f.preProjectId !== (picked?.id ?? null)) f = { ...f, pre: null, preFailed: false };
   const last = f.sandboxLastApply?.result.outcome;
   const m0 = derive({ picked, notGit, tools: toolsOf(f.pre), agents: agentsOf(f), engine: engineOf(f), sandbox: sandboxOf(f), recovered: f.sandboxRecovered?.outcome, lastApply: last && last !== "applied" ? last : null });
   const C = S.welcome;

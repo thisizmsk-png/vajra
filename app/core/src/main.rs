@@ -342,8 +342,8 @@ fn project_migration_confirm(app: State<'_, App>, roots: Vec<String>) -> Res {
 }
 
 #[tauri::command(async)]
-fn preflight(app: State<'_, App>, mode: Option<String>) -> Res {
-    if mode.as_deref() == Some("setup") { app.setup_preflight() } else { app.preflight() }
+fn preflight(app: State<'_, App>, mode: Option<String>, project_id: Option<String>) -> Res {
+    if mode.as_deref() == Some("setup") { app.setup_preflight(project_id.as_deref()) } else { app.preflight() }
 }
 
 /// A verify blocks on a subprocess and on the four verify slots, and the History screen asks for every campaign at
