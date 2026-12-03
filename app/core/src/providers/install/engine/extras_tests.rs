@@ -606,6 +606,25 @@ fn the_setup_list_count_is_unknown_without_an_engine_and_zero_after_an_install()
     assert_eq!(agents_missing(&w.home, &w.data), Some(0));
 }
 
+#[test]
+fn repair_passes_only_intentionally_omitted_agents_to_installer_guidance() {
+    use super::super::placed::{self, Which};
+
+    let installer = format!("{GOOD}\nprintf '%s' \"${{VAJRA_DESKTOP_OMITTED_AGENTS-unset}}\" > \"$HOME/installer-omissions\"\n");
+    let w = World::new("repair-agent-guidance", &installer);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    std::fs::remove_file(w.agents().join("bhima.md")).unwrap();
+    assert!(placed::decide(&w.data, Which::Agent, "bhima.md", false).unwrap());
+
+    let repair = w.plan();
+    assert_eq!(adds(&repair).0, ["bhima.md"]);
+    assert_eq!(w.run(&repair).report.outcome, Outcome::Installed);
+    assert_eq!(std::fs::read_to_string(w.home.join("installer-omissions")).unwrap(), "arjuna.md");
+    assert!(!w.agents().join("arjuna.md").exists());
+    assert!(w.agents().join("bhima.md").is_file());
+}
+
 fn placed_states(w: &World) -> Vec<(&'static str, String, &'static str)> {
     super::super::placed::status(&w.home, &w.data).into_iter().map(|i| (i.kind, i.name, i.state)).collect()
 }

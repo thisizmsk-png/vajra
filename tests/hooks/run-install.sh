@@ -53,6 +53,13 @@ out="$(bash "$SKILL/scripts/install.sh" --dry-run 2>&1)"; rc=$?
 [ ! -e "$VS/.hmac-key" ]; check "dry-run creates no key" $?
 printf '%s' "$out" | grep -q "would"; check "dry-run says what it would do" $?
 
+# Desktop Repair keeps intentional removals and warns about other missing agents without offering a bulk restore.
+out="$(VAJRA_DESKTOP_OMITTED_AGENTS=arjuna.md bash "$SKILL/scripts/install.sh" --dry-run --no-hooks 2>&1)"; rc=$?
+[ "$rc" -eq 0 ]; check "desktop dry-run exits 0" $?
+missing="$(printf '%s\n' "$out" | grep 'WARNING: the workflows need agents')"
+[[ " $missing " == *" vidura "* && " $missing " != *" arjuna "* ]]; check "desktop guidance skips intentional omissions but names other missing agents" $?
+[[ "$out" != *install-skills.sh* && "$out" == *"Install the listed agents individually"* ]]; check "desktop guidance offers individual installs rather than a bulk restore" $?
+
 # --- real install ---
 out="$(bash "$SKILL/scripts/install.sh" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ]; check "install exits 0" $? || printf '%s\n' "$out"

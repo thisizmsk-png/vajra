@@ -61,9 +61,12 @@ required_agents() { # workflows-dir -> one name per line, sorted
       done | LC_ALL=C sort -u
   return 0
 }
-missing_agents() { # workflows-dir agents-dir -> space-separated missing names
-  local a out=""
-  for a in $(required_agents "$1"); do [ -f "$2/$a.md" ] || out="$out $a"; done
+missing_agents() { # workflows-dir agents-dir omitted-agent-files -> space-separated missing names
+  local a out="" omitted=$'\n'"${3-}"$'\n'
+  for a in $(required_agents "$1"); do
+    if [[ "$omitted" == *$'\n'"$a.md"$'\n'* ]] || [ -f "$2/$a.md" ]; then continue; fi
+    out="$out $a"
+  done
   printf '%s' "${out# }"
 }
 AGENTS_FIX="run: bash ~/.claude/skills/vajra/scripts/install-skills.sh (installs the 20 mahabharat agents), or install them from https://github.com/thisizmsk-png/mahabharat-agents"
@@ -203,10 +206,14 @@ for wf in "${VAJRA_SKILL}"/workflows/vajra-*.js; do
   say "  installed ${name} (${how})"
 done
 [ "$WF_COUNT" -gt 0 ] && say "  ${WF_COUNT} workflow(s) in ${WF_DIR}" || say "  no workflows shipped in this checkout"
-MISSING_AGENTS="$(missing_agents "${VAJRA_SKILL}/workflows" "${HOME}/.claude/agents")"
+MISSING_AGENTS="$(missing_agents "${VAJRA_SKILL}/workflows" "${HOME}/.claude/agents" "${VAJRA_DESKTOP_OMITTED_AGENTS-}")"
 if [ -n "$MISSING_AGENTS" ]; then
   say "  WARNING: the workflows need agents that are not in ~/.claude/agents: ${MISSING_AGENTS}"
-  say "  Fix: ${AGENTS_FIX}"
+  if [ "${VAJRA_DESKTOP_OMITTED_AGENTS+x}" = x ]; then
+    say "  Install the listed agents individually. To restore a removed bundled entry, choose Add back on next install in Setup."
+  else
+    say "  Fix: ${AGENTS_FIX}"
+  fi
 fi
 
 # --- 5. Verify and sign the manifest ------------------------------------------

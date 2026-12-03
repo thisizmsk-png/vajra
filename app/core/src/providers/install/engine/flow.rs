@@ -593,7 +593,13 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         Ok(d) => d,
         Err(_) => return undo(&journal, "io", None),
     };
-    let exit = match spawn_wait(ctx, ID, prep.plan.command.clone(), &cwd) {
+    let record = placed::load(m.data);
+    let omitted_agents = prep.shipped.agents.keys()
+        .filter(|name| record.agents.contains_key(*name) && !prep.adds.agents.contains(name))
+        .cloned().collect::<Vec<_>>().join("\n");
+    let env = ctx.env.with_engine_agent_omissions(omitted_agents);
+    let installer_ctx = Ctx { env: &env, ..*ctx };
+    let exit = match spawn_wait(&installer_ctx, ID, prep.plan.command.clone(), &cwd) {
         Ok(e) => e,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&cwd);
