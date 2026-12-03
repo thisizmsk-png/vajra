@@ -147,6 +147,21 @@ describe("Director-General conversation", () => {
     expect(screen.getByText("Two tasks: the limiter and the docs.")).toBeTruthy();
   });
 
+  it("refreshes availability after an ask is refused by the guard", async () => {
+    let broken = false;
+    mount({
+      lead_status: () => broken ? status({ available: false, read_only_reason: "Safety hook is missing", fix: "Repair the guard.", action: "open_setup" }) : status(),
+      ask_lead: () => { broken = true; throw { error: "lead_guard_missing", detail: "Safety hook is missing" }; },
+    });
+    await screen.findByText("Two tasks: the limiter and the docs.");
+    fireEvent.change(composer(), { target: { value: "Keep this draft" } });
+    const send = screen.getByRole("button", { name: S.dg.send });
+    fireEvent.click(send);
+    expect(await screen.findByText("Repair the guard.")).toBeTruthy();
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    expect((composer() as HTMLTextAreaElement).value).toBe("Keep this draft");
+  });
+
   it("New conversation starts the next generation on an empty transcript, and is off while it is thinking", async () => {
     const { f } = mount({ new_conversation: { project_id: "p_X", generation: 4, stream: "orchestrator-p_X-g4" } });
     await screen.findByRole("log", { name: S.dg.transcript });

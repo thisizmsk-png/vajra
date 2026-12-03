@@ -117,6 +117,14 @@ describe("setup: five steps, the one that needs you is open", () => {
     expect(screen.queryByRole("button", { name: S.sandbox.apply })).toBeNull();
   });
 
+  it("requires a planned hook repair even when the doctor sees registered hooks", async () => {
+    const sandbox = { ...SBX_ON, plan: { ...SBX_ON.plan, changes: [{ block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] }] } };
+    boot({ ...ALL_READY, sandbox });
+    await pickFirstRepo();
+    expect(await within(rowHead(W.safety.title)).findByText(W.word.warn)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+  });
+
   it("shows the failed doctor detail while Safety remains advisory", async () => {
     const detail = "FAIL: signing key is missing";
     boot({ ...ALL_READY, sandbox: SBX_OFF, pre: { start_enabled: false, rows: [...GIT_OK, { name: "vajra doctor", ok: false, detail, fix: "" }] } });

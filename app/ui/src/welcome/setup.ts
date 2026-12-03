@@ -58,10 +58,10 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   // That row is the safety step's business, never a second message.
   const sbxRow = f.pre?.rows.find((r) => r.name === "sandbox");
   const m = m0.steps.safety.kind === "pass" && sbxRow && !sbxRow.ok && sbxRow.checked !== false ? reStep(m0, { ...m0.steps.safety, kind: "warn", word: C.safety.offWord, summary: C.safety.doctorOff, ready: true }) : m0;
-  // The guard is required to start a run, whatever the sandbox says. Only a clear "not registered" counts; a check
-  // that was not made never does. Before the engine, the step already waits for it.
+  // The guard is required. The plan can detect a hook repair even when the doctor sees registered commands.
   const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
-  const guardOff = m.steps.engine.ready && m.steps.safety.ready && !!hooks && !hooks.ok && hooks.checked !== false;
+  const hookRepair = f.sandbox?.kind === "plan" && f.sandbox.plan.blocks.includes("hooks");
+  const guardOff = m.steps.engine.ready && m.steps.safety.ready && (hookRepair || (!!hooks && !hooks.ok && hooks.checked !== false));
   const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory &&
     (!COVERED.has(r.name) || (r.name === "vajra doctor" && m.steps.engine.ready && r.checked !== false)));
   if (!guardOff) return { ...m, guardOff, other };

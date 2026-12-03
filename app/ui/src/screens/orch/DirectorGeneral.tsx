@@ -307,7 +307,12 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
     const r = await dg.ask(callTarget, envelope(target, actionId(), generation), text);
     setSending(false);
     if (!still(key, at)) return false;
-    if (!r.ok) { setEcho(null); setAskErr(r.outcome.text); return false; }
+    if (!r.ok) {
+      setEcho(null);
+      setAskErr(r.outcome.text);
+      if (r.code === "lead_guard_missing" || r.code === "claude_not_found") void readStatus();
+      return false;
+    }
     setAskId(r.value.ask_id);
     if (typeof r.value.generation === "number") setGeneration(r.value.generation);
     if (r.value.stream && r.value.stream !== active.current) follow(r.value.stream);
