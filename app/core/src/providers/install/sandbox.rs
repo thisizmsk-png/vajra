@@ -774,6 +774,8 @@ fn managed_guard_from_sources(
     profile: &ManagedProfile,
     file: impl FnOnce() -> Result<Map<String, Value>, ()>,
 ) -> Result<ManagedGuard, ()> {
+    // Claude Code validates managed files even when a higher-priority source supplies the effective values.
+    let file = file()?;
     let remote_present = has_managed_policy(remote);
     let profile_present = profile.has_other_policy || has_managed_policy(&profile.guard);
     let sources = [(remote, remote_present), (&profile.guard, profile_present)];
@@ -787,7 +789,6 @@ fn managed_guard_from_sources(
             selected.get(HOOKS_OFF).and_then(Value::as_bool),
         ));
     }
-    let file = file()?;
     // Only a selected profile or file can supply a helper, including when guard keys merge across sources.
     if !remote_present && helper(selected.unwrap_or(&file)) {
         return Ok(ManagedGuard::Restricted);
