@@ -522,6 +522,28 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
   });
 
+  it("verifies an empty guard-only plan after broken crash recovery with the sandbox off", async () => {
+    let recovered = false;
+    boot({ ...ALL_READY, extra: {
+      sandbox_plan: (args?: Record<string, unknown>) => {
+        if (args?.guardOnly) return SBX_ON;
+        if (recovered) return SBX_OFF;
+        recovered = true;
+        return { ...SBX_OFF, recovered: { outcome: "broken", reason: "not_ours", guard_only: true } };
+      },
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: { outcome: "applied", reason: "nothing_to_change", doctor: { active: false, hooks: true } },
+    } });
+    await pickFirstRepo();
+    await openSafety();
+    const verify = await screen.findByRole("button", { name: S.sandbox.verify });
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    expect(screen.queryByRole("button", { name: S.sandbox.apply })).toBeNull();
+    fireEvent.click(verify);
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(f.calls.find((call) => call.cmd === "sandbox_apply")?.args?.guardOnly).toBe(true);
+  });
+
   it("retries an unread guard check from Safety when the sandbox is already on", async () => {
     let recovered = false;
     boot({ ...ALL_READY, extra: { preflight: () => recovered
@@ -798,6 +820,17 @@ describe("setup: leaving and coming back never starts again", () => {
 });
 
 describe("setup: beside the Director-General's chat, never in place of it", () => {
+  it("keeps seated Start available when managed policy is the only Setup blocker", async () => {
+    const proposal = { id: "proposal:seated", kind: "run_proposal", project_id: P, title: "A seated run", body: "Implement the plan", actions: ["start", "dismiss"],
+      seats_card: { max_in_flight: 1, seats: [{ seat: "w1", harness: "codex" }], evidence: { seat: null, trust: "guarded" } } };
+    boot({ ...ALL_READY, listed: true, pre: { start_enabled: false, rows: [...GIT_OK.slice(0, 2), {
+      ...HOOKS_OFF, fix_reason: "managed_hook_policy",
+    }] }, extra: { inbox: { count: 1, items: [proposal] } } }, `#/p/${P}/orch`);
+    expect(await screen.findByText(S.dg.setup.next.safety)).toBeTruthy();
+    const card = await screen.findByRole("article", { name: S.dg.proposal });
+    expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).not.toBe("true");
+  });
+
   it("the Director-General tab is a working chat before setup is finished, with one line naming the step that needs you", async () => {
     boot({ login: "signed_out" });
     await pickFirstRepo();

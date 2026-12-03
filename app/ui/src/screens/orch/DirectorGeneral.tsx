@@ -425,7 +425,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
             </div>
           )}
           {!embedded && <Relays target={callTarget} tick={tail.length + (busy ? 1 : 0)} />}
-          <Proposals items={proposals} target={target} setupHref={ctx.setup ? setupHref : undefined} setupDoctorOnly={ctx.setupDoctorOnly} />
+          <Proposals items={proposals} target={target} setupHref={ctx.setup ? setupHref : undefined} setupClassicOnly={ctx.setupClassicOnly} />
           <div aria-hidden="true" />
         </div>
       </div>
@@ -606,12 +606,12 @@ function RelayCard({ item, onSettled }: { item: Relay; onSettled: () => void }) 
 }
 
 /** `setupHref`: setup is unfinished, so Start is held and the card links to the step that needs you. */
-function Proposals({ items, target, setupHref, setupDoctorOnly }: { items: InboxItem[]; target: Target; setupHref?: string; setupDoctorOnly?: boolean }) {
+function Proposals({ items, target, setupHref, setupClassicOnly }: { items: InboxItem[]; target: Target; setupHref?: string; setupClassicOnly?: boolean }) {
   if (items.length === 0) return null;
   return (
     <section className="v-props" aria-label={S.dg.proposals}>
       <p className="v-props__lede">{S.dg.proposalLede}</p>
-      {items.map((p) => <ProposalCard key={p.id} item={p} target={target} setupHref={setupDoctorOnly && p.seats_card ? undefined : setupHref} />)}
+      {items.map((p) => <ProposalCard key={p.id} item={p} target={target} setupHref={setupClassicOnly && p.seats_card ? undefined : setupHref} />)}
     </section>
   );
 }

@@ -207,8 +207,9 @@ function Frame() {
   useEffect(() => { if (doneNow) rememberSetupDone(); }, [doneNow]);
   // In a project, the Director-General's chat stays the top view; while a step needs you it carries one line naming it.
   const setupNext = needsYou ? setup.first ?? "other" : null;
-  const setupDoctorOnly = setupNext === "other" && setup.other.every((row) => row.name === "vajra doctor");
-  const view = useMemo(() => ({ ...current, setup: setupNext !== null, setupNext, setupDoctorOnly }), [current, setupNext, setupDoctorOnly]);
+  const setupClassicOnly = setup.other.every((row) => row.name === "vajra doctor") &&
+    (setupNext === "other" || (setupNext === "safety" && setup.guardOff && setup.steps.safety.kind === "warn" && setup.ready === 4));
+  const view = useMemo(() => ({ ...current, setup: setupNext !== null, setupNext, setupClassicOnly }), [current, setupNext, setupClassicOnly]);
   // The steps change while you are elsewhere (a sign-in finishing in its tab): keep reading on the same events.
   useRefreshOnReturn(needsYou && !welcoming);
   // A first launch has no remembered project: until the list answers, show neither screen rather than flash the launcher.

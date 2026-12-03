@@ -233,7 +233,8 @@ export function SafetyBody({ sandbox, warnings = [], guardOff, guardCheck, faile
   // On. An applied change folds itself under "What changed" (G1, vajra-87), so it no longer reads like one to approve.
   const [applied, setApplied] = useState(false);
   const [appliedGuardOnly, setAppliedGuardOnly] = useState(false);
-  const guardOnly = guardOff || (last?.guardOnly ?? appliedGuardOnly);
+  const recoveryNeedsVerify = recovered?.outcome === "broken";
+  const guardOnly = guardOff || (last?.guardOnly ?? (recoveryNeedsVerify ? recovered.guardOnly === true : appliedGuardOnly));
   if (failedHooks?.fix_reason === "managed_hook_policy") {
     return <><Text variant="body-sm">{failedHooks.detail}</Text><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
   }
@@ -263,7 +264,7 @@ export function SafetyBody({ sandbox, warnings = [], guardOff, guardCheck, faile
       <Text variant="body-sm">{why}</Text>
       {guardOff && failedHooks?.detail && <Text variant="body-sm">{failedHooks.detail}</Text>}
       {recovered && <Recovered r={recovered} />}
-      {sandbox !== "needsEngine" && <SandboxSheet key={String(guardOnly)} start reload={reload} autoFocus guardOnly={guardOnly} verify={!guardOff && last !== null} done={(r) => { setApplied(true); setAppliedGuardOnly(guardOnly); onApplied?.(r, guardOnly); }} />}
+      {sandbox !== "needsEngine" && <SandboxSheet key={String(guardOnly)} start reload={reload} autoFocus guardOnly={guardOnly} verify={!guardOff && (last !== null || recoveryNeedsVerify)} done={(r) => { setApplied(true); setAppliedGuardOnly(guardOnly); onApplied?.(r, guardOnly); }} />}
       {!last && appliedGuardOnly && !guardOff && sandbox === "off" && (
         <Button size="sm" onClick={() => setAppliedGuardOnly(false)}>{S.sandbox.review}</Button>
       )}

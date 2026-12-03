@@ -781,9 +781,13 @@ fn crashed(h: &Home, old: Option<&Value>) -> Option<Vec<u8>> {
 fn a_crashed_apply_is_kept_when_the_doctor_now_confirms_it() {
     let h = Home::new();
     crashed(&h, Some(&json!({"model": "a"})));
+    let mut old_journal: Value = serde_json::from_slice(&std::fs::read(h.journal()).unwrap()).unwrap();
+    old_journal.as_object_mut().unwrap().remove("guard_only");
+    std::fs::write(h.journal(), old_journal.to_string()).unwrap();
     let after = std::fs::read(h.settings()).unwrap();
     let r = recover(&h.home(), &h.data(), &both).unwrap();
     assert_eq!((r.outcome, r.reason), ("applied", Some("recovered")));
+    assert!(!r.guard_only);
     assert_eq!(std::fs::read(h.settings()).unwrap(), after);
     assert!(!h.journal().exists());
     assert!(recover(&h.home(), &h.data(), &both).is_none(), "once only");
@@ -1076,6 +1080,25 @@ fn a_recovery_whose_file_is_not_provably_ours_is_broken_not_silent() {
     assert!(r.backup.is_some(), "the backup is named for a manual restore");
     assert_eq!(std::fs::read(h.settings()).unwrap(), after);
     assert!(!h.journal().exists());
+}
+
+#[test]
+fn broken_crash_recovery_retains_guard_only_scope() {
+    let h = Home::new();
+    let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        apply(&h.home(), &h.data(), &repair, 7, &|| panic!("crash after writing the guard"));
+    }));
+    assert!(crashed.is_err());
+    let other = h.root.join("other-link.json");
+    std::fs::hard_link(h.settings(), &other).unwrap();
+    let recovered = recover(&h.home(), &h.data(), &|| panic!("no doctor for a file that isn't ours")).unwrap();
+    assert_eq!((recovered.outcome, recovered.reason, recovered.guard_only), ("broken", Some("not_ours"), true));
+    assert_eq!(std::fs::read(h.settings()).unwrap(), repair.after);
+    let Offer::Plan(verify) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, !recovered.guard_only) else { panic!("verify plan") };
+    assert!(verify.plan.changes.is_empty());
+    assert_eq!(apply(&h.home(), &h.data(), &verify, 8, &hooks_only).outcome, "applied");
+    assert_eq!(std::fs::read(other).unwrap(), repair.after);
 }
 
 #[test]

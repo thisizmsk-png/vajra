@@ -811,6 +811,7 @@ pub fn hooks_registered(stdout: &str) -> bool {
 /// How an apply ended.
 #[derive(Debug, Clone, Serialize)]
 pub struct Applied {
+    pub guard_only: bool,
     /// `applied`, `rolled_back` (the old file is back, byte for byte), `broken` (it could not be confirmed back) or
     /// `not_active` (nothing to change, yet the doctor doesn't confirm both blocks).
     pub outcome: &'static str,
@@ -846,6 +847,8 @@ struct Journal {
     before: Option<String>,
     backup: Option<String>,
     blocks: Vec<String>,
+    #[serde(default)]
+    guard_only: bool,
     /// The pinned engine files (relative to HOME) and their sha256, for the after-doctor re-check (L1b). Missing in a
     /// journal an older build wrote, which then has nothing to re-check.
     #[serde(default)]
@@ -979,7 +982,7 @@ thread_local! {
 /// Apply `prep`, already re-planned by the caller with the consented hash. `doctor` re-runs vajra-doctor.sh after the
 /// write; anything but a verdict confirming every block the plan changed rolls the file back.
 pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor) -> Applied {
-    let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
+    let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { guard_only: !prep.include_sandbox, outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
     if prep.plan.changes.is_empty() {
         let d = verdict(home, doctor);
         let required: &[&str] = if prep.include_sandbox { &[SANDBOX, HOOKS_BLOCK] } else { &[HOOKS_BLOCK] };
@@ -1009,6 +1012,7 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
         before: prep.before.as_deref().map(sha),
         backup: saved.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
         blocks: prep.plan.blocks.iter().map(|b| b.to_string()).collect(),
+        guard_only: !prep.include_sandbox,
         engine: prep.engine.clone(),
     };
     if write_journal(data, &journal).is_err() {
@@ -1086,12 +1090,12 @@ pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<
         // bhishma-332 L10: the bytes are the crashed apply's, but the file can't be shown to be the one it wrote (a
         // hard link, say). It is neither confirmed nor safe to restore: say so, never drop the journal silently.
         clear_journal(data);
-        return Some(Applied { outcome: "broken", reason: Some("not_ours"), backup: shown, doctor: None });
+        return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("not_ours"), backup: shown, doctor: None });
     };
     let d = verdict(home, doctor);
     if d.confirms(&j.blocks) && engine_unchanged(home, &j.engine) {
         clear_journal(data);
-        return Some(Applied { outcome: "applied", reason: Some("recovered"), backup: shown, doctor: Some(d) });
+        return Some(Applied { guard_only: j.guard_only, outcome: "applied", reason: Some("recovered"), backup: shown, doctor: Some(d) });
     }
     let before = match (&j.before, &backup) {
         (None, _) => Ok(None),
@@ -1104,7 +1108,7 @@ pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<
         Err(()) => ("broken", "recovered"),
     };
     clear_journal(data);
-    Some(Applied { outcome, reason: Some(reason), backup: shown, doctor: Some(d) })
+    Some(Applied { guard_only: j.guard_only, outcome, reason: Some(reason), backup: shown, doctor: Some(d) })
 }
 
 #[cfg(test)]

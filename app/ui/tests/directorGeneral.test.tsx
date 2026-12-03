@@ -763,13 +763,13 @@ describe("a run drafted by the Director-General", () => {
     await waitFor(() => expect(f.calls.some((c) => c.cmd === "dismiss_proposal")).toBe(true));
   });
 
-  it("leaves seated Start to its launch gate when only the classic doctor fails", async () => {
+  it.each(["other", "safety"] as const)("leaves seated Start to its launch gate for a classic-only %s blocker", async (setupNext) => {
     const classic = proposal({ id: "proposal:classic" });
     const seated = proposal({ id: "proposal:seated", seats_card: { max_in_flight: 1, seats: [], evidence: { seat: null, trust: "guarded" } } });
     const { f } = mount({ start_proposal: { action_id: "x", state: "started", run: {} } },
-      cur({ proposals: [classic, seated], setup: true, setupNext: "other", setupDoctorOnly: true }));
+      cur({ proposals: [classic, seated], setup: true, setupNext, setupClassicOnly: true }));
     const [classicCard, seatedCard] = await screen.findAllByRole("article", { name: S.dg.proposal });
-    expect(screen.getByText(S.dg.setup.next.other)).toBeTruthy();
+    expect(screen.getByText(S.dg.setup.next[setupNext])).toBeTruthy();
     expect(within(classicCard).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).toBe("true");
     const start = within(seatedCard).getByRole("button", { name: S.dg.start });
     expect(start.getAttribute("aria-disabled")).not.toBe("true");
