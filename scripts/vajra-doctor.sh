@@ -281,6 +281,9 @@ else
   if [ -z "$MISS" ]; then pass "agents: all $(printf '%s\n' $REQ | wc -l | tr -d ' ') agents the workflows use are in ~/.claude/agents"
   else
     fail "agents missing from ~/.claude/agents (the workflows need them): $MISS; $AGENTS_FIX"
+    if [ "$integrity_ok" = 1 ] && [ -z "$agent_digests" ] && ! "$PYTHON3" -I -c 'pass' >/dev/null 2>&1; then
+      printf '%s\n' '      To enable verified restores for the named agents, install Apple Command Line Tools with xcode-select --install. Then rerun this doctor for the targeted restore instructions.'
+    fi
     restore_note=0
     for agent in $MISS; do
       [ "$integrity_ok" = 1 ] && [ -n "$agent_digests" ] || break

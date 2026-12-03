@@ -130,6 +130,23 @@ out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"; rc=$?
 printf '%s' "$out" | grep -q "^FAIL  agents missing from ~/.claude/agents.*arjuna.*Add back on next install"; check "doctor names the missing agents and the targeted fix" $?
 [[ "$out" != *install-skills.sh* ]]; check "doctor does not suggest restoring every bundled entry" $?
 restore="$(printf '%s\n' "$out" | sed -n 's/^      Restore arjuna in Terminal: //p')"
+
+# Simulate an unavailable system Python only in a freshly signed fixture.
+cp "$SKILL/manifest.json" "$TEST_HOME/with-python-manifest.json"
+cp "$VS/manifest.sig" "$TEST_HOME/with-python.sig"
+cp "$SKILL/scripts/vajra-doctor.sh" "$TEST_HOME/with-python-doctor.sh"
+awk '/^PYTHON3=/ { print "PYTHON3=\"$HOME/unavailable-python3\""; next } { print }' \
+  "$TEST_HOME/with-python-doctor.sh" > "$SKILL/scripts/vajra-doctor.sh"
+VAJRA_OPERATOR_SIGN=1 bash "$SKILL/scripts/generate-manifest.sh" >/dev/null 2>&1
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"PASS  integrity:"* && "$out" == *"arjuna"* &&
+  "$out" == *"verified restores for the named agents"*"xcode-select --install"*"rerun this doctor"* &&
+  "$out" != *"Restore arjuna in Terminal:"* && "$out" != *"Restore arjuna manually"* ]];
+check "doctor explains how to enable verified targeted restores without system Python" $?
+mv "$TEST_HOME/with-python-doctor.sh" "$SKILL/scripts/vajra-doctor.sh"
+mv "$TEST_HOME/with-python-manifest.json" "$SKILL/manifest.json"
+mv "$TEST_HOME/with-python.sig" "$VS/manifest.sig"
+
 mv "$VS/manifest.sig" "$TEST_HOME/saved.sig"
 out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
 [[ "$out" == *"FAIL  integrity:"* && "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor suppresses terminal repair when integrity verification fails" $?
