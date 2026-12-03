@@ -89,14 +89,15 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   const engine = f.setup?.engine ?? null;
   const agents = agentsOf(f);
   const sandbox = sandboxOf(f);
-  const failedHooks = f.preProjectId === (picked?.id ?? null)
-    ? f.pre?.rows.find((r) => r.name === "hooks registered" && !r.ok && r.checked !== false)
-    : undefined;
+  const rows = f.preProjectId === (picked?.id ?? null) ? f.pre?.rows : undefined;
+  const failedHooks = rows?.find((r) => r.name === "hooks registered" && !r.ok && r.checked !== false);
+  const doctorError = rows?.find((r) => r.name === "vajra doctor" && !r.ok && r.checked !== false)?.detail;
+  const manualRepair = f.sandbox?.kind === "manual" ? S.sandbox.manual[f.sandbox.code] : undefined;
   const body: Record<StepId, JSX.Element> = {
     folder: <FolderBody repos={f.repos} picked={picked} onUse={(p) => void use(p)} busy={addBusy} error={addErr} onLookAgain={() => scanRepos(true)} />,
     claude: <ClaudeBody agents={agents} tools={toolsOf(f.pre)} error={f.setupError} reload={refreshFacts} onInstallTools={() => api.installDevTools().then(() => C.claude.toolsStarted)} />,
     engine: <EngineBody engine={engine} reload={refreshFacts} />,
-    safety: <SafetyBody sandbox={sandbox} warnings={f.sandbox?.kind === "plan" ? f.sandbox.plan.warnings : undefined} guardOff={m.guardOff} guardCheck={m.guardCheck} failedHooks={failedHooks} recovered={f.sandboxRecovered} last={f.sandboxLastApply} reload={refreshFacts} onApplied={(r, guardOnly) => { noteSandboxApply(r, guardOnly); setHeld("safety"); }} />,
+    safety: <SafetyBody sandbox={sandbox} warnings={f.sandbox?.kind === "plan" ? f.sandbox.plan.warnings : undefined} guardOff={m.guardOff} guardCheck={m.guardCheck} guardCheckDetail={manualRepair || doctorError} failedHooks={failedHooks} recovered={f.sandboxRecovered} last={f.sandboxLastApply} reload={refreshFacts} onApplied={(r, guardOnly) => { noteSandboxApply(r, guardOnly); setHeld("safety"); }} />,
     agents: <AgentsBody engine={engine} reload={refreshFacts} />,
   };
   return (

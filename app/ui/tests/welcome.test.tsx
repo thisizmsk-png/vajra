@@ -610,6 +610,24 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(f.calls.find((call) => call.cmd === "sandbox_apply")?.args?.guardOnly).toBe(true);
   });
 
+  it.each([true, false])("shows a repair detail for unread hooks with a manual plan %s", async (manual) => {
+    const detail = "FAIL: Claude Code settings contain invalid JSON";
+    let repaired = false;
+    boot({ ...ALL_READY, extra: {
+      preflight: () => repaired ? { rows: GIT_OK, start_enabled: true } : {
+        rows: [...GIT_OK.slice(0, 2), { ...HOOKS_OFF, checked: false }, { name: "vajra doctor", ok: false, detail, fix: "" }],
+        start_enabled: false,
+      },
+      sandbox_plan: () => manual && !repaired ? { schema: "vajra.sandbox_plan/1", manual: "settings_unreadable" } : SBX_ON,
+    } });
+    await pickFirstRepo();
+    expect(await screen.findByText(manual ? S.sandbox.manual.settings_unreadable : detail)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    repaired = true;
+    fireEvent.click(screen.getByRole("button", { name: W.retry }));
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+  });
+
   it.each(["IPC failure", "doctor timeout"])("retries an unread guard check from Safety after %s with the sandbox on", async (failure) => {
     let recovered = false;
     boot({ ...ALL_READY, extra: { preflight: () => recovered
