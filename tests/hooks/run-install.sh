@@ -244,6 +244,16 @@ check "doctor gives a named manual restore from a verified linked checkout witho
 rm "$SKILL"
 mv "$TEST_HOME/linked-checkout" "$SKILL"
 
+skills_dir="${SKILL%/*}"
+mv "$skills_dir" "$TEST_HOME/linked-skills"
+ln -s "$TEST_HOME/linked-skills" "$skills_dir"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"PASS  integrity:"* && "$out" == *"Restore arjuna manually from the verified checkout."* &&
+  "$out" == *"linked-skills/vajra/bundled-agents/arjuna.md"* && "$out" != *"Restore arjuna in Terminal:"* ]]
+check "doctor names the physical verified source when the skills folder is linked" $?
+rm "$skills_dir"
+mv "$TEST_HOME/linked-skills" "$skills_dir"
+
 [ -n "$restore" ] && bash -c "$restore" && cmp -s "$SKILL/bundled-agents/arjuna.md" "$HOME/.claude/agents/arjuna.md" &&
   [ ! -e "$HOME/.claude/agents/bhishma.md" ]; check "doctor terminal repair restores only the named bundled agent" $?
 mkdir -p "$HOME/.claude/agents"

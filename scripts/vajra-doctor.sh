@@ -239,7 +239,7 @@ agent_digests=""
 restore_python=0
 if [ -n "$MISS" ] && [ "$key_mode_ok" = 1 ] && system_python_configured && "$PYTHON3" -I -c 'pass' >/dev/null 2>&1; then
   restore_python=1
-  if [ -L "$SKILL" ]; then
+  if [ -L "$SKILL" ] || [ -L "${SKILL%/*}" ]; then
     linked_checkout="$(cd -P -- "$SKILL" 2>/dev/null && pwd -P)" || linked_checkout=""
   fi
   agent_digests="$(authenticated_agent_digests "$linked_checkout")" || agent_digests=""
