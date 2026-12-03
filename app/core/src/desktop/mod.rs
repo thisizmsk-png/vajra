@@ -1477,6 +1477,7 @@ impl App {
         let pin = self.restore_bundle_pin.as_ref().unwrap_or(pin);
         let engine = bundle::load(&resources, pin).ok()?;
         let repair_block = flow::state_safe(&self.home, uid)
+            .and_then(|()| destination.check_staging())
             .and_then(|()| destination.workflows_snapshot(uid, &workflows::shipped(&engine)).map(|_| ()))
             .err();
         Some((extras::shipped(&engine), repair_block))
@@ -1599,6 +1600,7 @@ impl App {
             if let Some((_, Some(reason))) = repair {
                 let detail = match reason {
                     "engine_state_unsafe" => "Check that the Vajra signing state is a private directory before choosing Add back.",
+                    "engine_staging_not_writable" => "Make sure the Vajra staging folder or its existing parent is writable before choosing Add back.",
                     "workflows_link" => "Clear the linked or non-regular Vajra workflow before choosing Add back.",
                     "workflows_not_writable" => "Make sure the workflows folder or its existing parent is writable before choosing Add back.",
                     _ => "Make sure the installed Vajra workflows are accessible before choosing Add back.",

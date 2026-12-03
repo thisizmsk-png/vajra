@@ -547,6 +547,12 @@ pub struct PlanView {
 }
 
 impl PlanView {
+    /// A missing staging directory must be creatable in the nearest existing parent.
+    pub fn check_staging(&self) -> Result<(), &'static str> {
+        self.work.as_ref().or(self.claude.as_ref()).unwrap_or(&self.home)
+            .can_create_entries().then_some(()).ok_or("engine_staging_not_writable")
+    }
+
     /// Whose copy it is, as the run will see it: when a journal is pending, the run recovers first, so the plan
     /// classifies what will be there after recovery (the journal's previous copy, or nothing) instead of the
     /// half-installed copy at the target. Only a target whose identity is the journal's staged copy counts.

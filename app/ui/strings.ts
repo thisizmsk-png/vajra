@@ -1606,6 +1606,7 @@ export const S = {
       const fix = reason === "workflows_link" ? "Clear the linked or non-regular Vajra workflow from ~/.claude/workflows"
         : reason === "workflows_not_writable" ? "Make sure ~/.claude/workflows or its existing parent is writable"
         : reason === "engine_state_unsafe" ? "Check that ~/.claude/vajra is a private directory with safe signing files"
+        : reason === "engine_staging_not_writable" ? "Make sure ~/.claude/.vajra-install or its existing parent is writable"
         : "Make sure ~/.claude/workflows is accessible and its Vajra workflows are readable regular files";
       return `Repair can't restore ${path} yet. ${fix}, then check again.`;
     },
@@ -1637,6 +1638,7 @@ export const S = {
       engine_needs_openssl: "macOS is missing /usr/bin/openssl. Run the command above in a terminal.",
       engine_user_copy: "This is your own copy of the engine (for example a git checkout), so Vajra won't replace it.",
       engine_state_unsafe: "Something in ~/.claude/vajra isn't as the engine left it, so Vajra won't install over it. Check that folder, then plan again.",
+      engine_staging_not_writable: "Repair needs to stage the engine. Make sure ~/.claude/.vajra-install or its existing parent is writable, then check again.",
       workflows_link: "A Vajra workflow in ~/.claude/workflows is a link or has extra links, so Vajra won't overwrite it.",
       workflows_not_writable: "Repair needs to update Vajra workflows. Make sure ~/.claude/workflows or its existing parent is writable, then check again.",
       no_space: "Not enough free disk space for the engine and its rollback copy.",

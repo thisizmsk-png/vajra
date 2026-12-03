@@ -367,6 +367,20 @@ fn a_hard_linked_workflow_is_refused_and_its_target_keeps_its_bytes() {
 }
 
 #[test]
+fn a_read_only_staging_directory_prevents_a_repair_plan() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new("readonly-staging", GOOD, "0.6.2");
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    let staging = w.home.join(".claude").join(place::WORK);
+    let writable = std::fs::metadata(&staging).unwrap().permissions();
+    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refusal = w.manual();
+    std::fs::set_permissions(&staging, writable).unwrap();
+    assert_eq!(refusal, "engine_staging_not_writable");
+    assert!(matches!(w.plan().plan.pin, Pin::Engine { case: "repair", .. }));
+}
+
+#[test]
 fn read_only_workflow_destinations_allow_a_plan_only_when_the_files_match() {
     use std::os::unix::fs::PermissionsExt;
     let w = World::new("wfreadonly", GOOD, "0.6.2");

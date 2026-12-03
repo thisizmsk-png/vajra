@@ -427,6 +427,7 @@ describe("engine row", () => {
     ["workflows_link", "linked or non-regular Vajra workflow"],
     ["workflows_not_writable", "Make sure ~/.claude/workflows or its existing parent is writable"],
     ["engine_state_unsafe", "Check that ~/.claude/vajra is a private directory with safe signing files"],
+    ["engine_staging_not_writable", "Make sure ~/.claude/.vajra-install or its existing parent is writable"],
   ])("names a blocked skill and explains %s before Add back", async (reason, guidance) => {
     panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: true, placement_repair_block: reason, skills_occupied: ["spec"], placed: [] } });
     expect(await screen.findByText((text) => text.includes("can't restore ~/.claude/skills/spec") && text.includes(guidance))).toBeTruthy();

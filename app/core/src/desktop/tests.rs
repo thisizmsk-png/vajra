@@ -6612,6 +6612,19 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     fs::rename(&physical_state, &state).unwrap();
     assert_eq!(app.setup_list().unwrap()["engine"]["skills_to_restore"], json!(["spec"]));
 
+    let staging = t.home().join(".claude").join(place::WORK);
+    let writable = fs::metadata(&staging).unwrap().permissions();
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o500)).unwrap();
+    let read_only = app.setup_list().unwrap()["engine"].clone();
+    let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
+    fs::set_permissions(&staging, writable).unwrap();
+    assert_eq!(read_only["placement_repair_block"], json!("engine_staging_not_writable"));
+    assert_eq!(read_only["skills_occupied"], json!(["spec"]));
+    assert_eq!(read_only["skills_to_restore"], json!([]));
+    assert_eq!(code(&error), "engine_staging_not_writable");
+    assert!(placed::load(&data).skills["spec"].mine);
+    assert_eq!(app.setup_list().unwrap()["engine"]["skills_to_restore"], json!(["spec"]));
+
     fs::rename(skills, &physical).unwrap();
     let claude = skills.parent().unwrap();
     let writable = fs::metadata(claude).unwrap().permissions();

@@ -116,6 +116,9 @@ pub fn plan(m: &Machine) -> Offer {
         Found::Ours { version, dev, ino } => (if *version == engine.version { "repair" } else if newer(version, &engine.version) { "downgrade" } else { "update" }, Some(version.clone()), Some((*dev, *ino))),
         Found::UserCopy => return Offer::Manual("engine_user_copy"),
     };
+    if let Err(reason) = place.check_staging() {
+        return Offer::Manual(reason);
+    }
     if !place.has_space(m.pin.unpacked) {
         return Offer::Manual("no_space");
     }
