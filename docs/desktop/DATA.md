@@ -146,8 +146,10 @@ verdict (keep, or restore from the backup checked against the journal's hash) an
 that recovery runs only while nothing is live and with the engine exclusion held; a busy moment leaves the journal for
 later. When the file holds the crashed apply's bytes but can't be shown to be its write (a hard link, say), recovery
 reports `broken` with reason `not_ours` and writes nothing. Setup's Safety step and the Settings chip keep an apply that
-did not land (rolled back or broken) over a later plan that reads On. Setup waits for the required hooks check. An off
-sandbox is advisory in Setup, while the Director-General retains its sandbox-required ask gate. One audit line records
+did not land (rolled back or broken) over a later plan that reads On. Setup requires the hooks check and the sandbox configuration. Completing Setup with the sandbox off is deferred until
+Claude Code provides a supported settings acceptance verdict or protection can be verified independently. The Setup
+configuration check does not establish continuous protection for a running Claude session. The Director-General retains
+its sandbox-required ask gate. One audit line records
 the outcome, the blocks and the number of changes. The three
 commands (`sandbox_plan`, `sandbox_consent`, `sandbox_apply`) are main-window only; no MCP tool or control message
 reaches them (`app/core/src/providers/install/sandbox.rs`, `app/core/src/desktop/sandbox.rs`).

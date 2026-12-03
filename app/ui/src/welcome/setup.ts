@@ -33,7 +33,10 @@ export const engineOf = (f: Facts): Read<EngineRow> => (f.setupError ? "failed" 
 export function sandboxOf(f: Facts): Read<Sandbox> {
   const a = f.sandbox;
   if (!a) return f.settled ? "unknown" : "loading";
-  if (a.kind === "manual") return a.code === "engine_missing" ? "needsEngine" : "off";
+  if (a.kind === "manual") {
+    if (a.code !== "engine_missing") return "off";
+    return f.setup?.engine.installed ? "unknown" : "needsEngine";
+  }
   const hooksEnabledOverride = f.pre?.rows.some((row) => row.name === "hooks registered" && row.hooks_enabled_override === true);
   if (a.plan.changes.some((change) => change.path !== "disableAllHooks" || !hooksEnabledOverride)) return "off";
   return a.plan.warnings.some((w) => !isHookNote(w)) ? "weakened" : "on";
@@ -46,6 +49,7 @@ export type Setup = Model & {
   /** Setup requires Vajra's guard even when the sandbox is off. */
   guardOff: boolean;
   guardCheck?: "pending" | "unread";
+  sandboxCheck?: "off" | "unread";
   /** Failing Start checks that are no step's business (a refused projects folder, a missing tool). */
   other: Preflight["rows"];
 };
@@ -54,37 +58,35 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   if (f.preProjectId !== (picked?.id ?? null)) f = { ...f, pre: null, preFailed: false };
   const last = f.sandboxLastApply?.result.outcome;
   const sandbox = sandboxOf(f);
-  const model = derive({ picked, notGit, tools: toolsOf(f.pre), agents: agentsOf(f), engine: engineOf(f), sandbox, recovered: f.sandboxRecovered?.outcome, lastApply: last && last !== "applied" ? last : null });
+  const model = derive({ picked, notGit, tools: toolsOf(f.pre), agents: agentsOf(f), engine: engineOf(f), sandbox, recovered: f.sandboxRecovered?.reason === "settings_changed" ? null : f.sandboxRecovered?.outcome, lastApply: last && last !== "applied" ? last : null });
   const C = S.welcome;
-  const safety = model.steps.safety;
-  // Only the sandbox preview is advisory. A retained failed change and the guard verdict still determine readiness.
-  const previewUnavailable = sandbox === "unknown" || sandbox === "needsEngine";
-  const m0 = previewUnavailable && model.steps.engine.ready && safety.kind === "todo"
-    ? reStep(model, { ...safety, kind: "warn", word: C.word.warn, summary: C.safety.previewUnread, ready: true })
-    : model;
-  // L9: the safety step reads On from the plan, so a clear "off" from the doctor's sandbox row (checked, not just
-  // unread) overrides it. M1 (owner, 2 Dec): the sandbox is advisory, so that is a warning that never holds setup back.
-  // That row is the safety step's business, never a second message.
   const sbxRow = f.pre?.rows.find((r) => r.name === "sandbox");
-  const m = m0.steps.safety.kind === "pass" && sbxRow && !sbxRow.ok && sbxRow.checked !== false ? reStep(m0, { ...m0.steps.safety, kind: "warn", word: C.safety.offWord, summary: C.safety.doctorOff, ready: true }) : m0;
+  const sandboxCheck = sandbox === "unknown" ? "unread"
+    : model.steps.safety.ready && sbxRow?.checked === false ? "unread"
+    : model.steps.safety.ready && sbxRow && !sbxRow.ok ? "off"
+    : undefined;
+  const m = sandboxCheck && (model.steps.safety.ready || model.steps.safety.kind === "todo")
+    ? reStep(model, { ...model.steps.safety, kind: sandboxCheck === "off" ? "warn" : "todo", word: sandboxCheck === "off" ? C.word.warn : C.word.todo,
+      summary: sandboxCheck === "off" ? C.safety.doctorOff : C.safety.previewUnread, ready: false })
+    : model;
   // The guard is required. The plan can detect a hook repair even when the doctor sees registered commands.
   const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
   const guardOff = m.steps.engine.ready && (f.hookRepairPending || (!!hooks && !hooks.ok && hooks.checked !== false));
   const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory &&
     (!COVERED.has(r.name) || (r.name === "vajra doctor" && m.steps.engine.ready && r.checked !== false)));
-  if (m.steps.engine.ready && m.steps.safety.ready && (!hooks || hooks.checked === false) && !guardOff) {
+  if (m.steps.engine.ready && m.steps.safety.kind !== "fail" && (!hooks || hooks.checked === false) && !guardOff) {
     const guardCheck = f.pre || f.preFailed ? "unread" : "pending";
     const summary = guardCheck === "unread" ? C.unread : C.checking;
     return { ...reStep(m, { ...m.steps.safety, kind: "todo", word: C.word.todo, summary, ready: false }), guardOff, guardCheck, other };
   }
-  if (m.steps.safety.ready && !guardOff && f.hookPreviewPending) {
+  if (!guardOff && f.hookPreviewPending && m.steps.safety.kind !== "fail") {
     return {
       ...reStep(m, { ...m.steps.safety, kind: "todo", word: C.word.todo, summary: C.checking, ready: false }),
       guardOff, other,
     };
   }
-  if (!guardOff || !m.steps.safety.ready) return { ...m, guardOff, other };
-  const summary = m.steps.safety.kind === "pass" ? C.safety.guardSummary : C.safety.guardOffSummary;
+  if (!guardOff || m.steps.safety.kind === "fail") return { ...m, guardOff, sandboxCheck, other };
+  const summary = sandbox === "on" && !sandboxCheck ? C.safety.guardSummary : C.safety.guardOffSummary;
   return { ...reStep(m, { ...m.steps.safety, kind: "warn", word: C.word.warn, summary, ready: false }), guardOff, other };
 }
 

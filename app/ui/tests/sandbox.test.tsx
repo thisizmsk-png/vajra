@@ -93,18 +93,16 @@ describe("state of the sandbox", () => {
     expect(sandboxState(off.ok ? off.value : null)).toBe("off");
     expect(sandboxState({ kind: "manual", code: "engine_missing" })).toBe("needsEngine");
     expect(sandboxState(null)).toBe("unknown");
-    // Setup's safety step (M1, owner 2 Dec): the sandbox is advisory, so off is a warning that is ready (it never holds
-    // setup back) and is never shown as On; on is ready; before the engine is in it waits for the engine.
+    // Setup needs the sandbox configuration and waits for the engine that supplies it.
     const engine = { installed: true, command: "", state: "installed" as const, one_click: true, reason: null, line: null, agents_missing: 0 };
     const claude = { row: { id: "claude", name: "Claude Code", state: "installed" as const, version: "2.1", path: null, reason_code: null, commands: [], docs_url: "https://x.y", can_sign_in: true, one_click: false }, login: "signed_in" as const, startable: true };
     const at = (sandbox: "on" | "off" | "needsEngine", recovered?: "broken" | "rolled_back" | "applied") => derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [claude], engine, sandbox, recovered }).steps.safety;
-    expect([at("off").kind, at("off").ready, at("off").word, at("off").summary]).toEqual(["warn", true, S.welcome.safety.offWord, S.welcome.safety.offSummary]);
+    expect([at("off").kind, at("off").ready, at("off").word, at("off").summary]).toEqual(["warn", false, S.welcome.word.warn, S.welcome.safety.offSummary]);
     expect([at("on").kind, at("on").ready]).toEqual(["pass", true]);
     expect([at("needsEngine").kind, at("needsEngine").ready]).toEqual(["todo", false]);
-    // An interrupted change the core couldn't keep never reads as On. One that was undone is a warning (the sandbox is
-    // advisory; a guard it left off still blocks through the hooks row); one that is in an unknown state still fails.
+    // An interrupted change the core could not keep never reads as ready.
     expect(at("on", "broken")).toMatchObject({ kind: "fail", ready: false });
-    expect(at("on", "rolled_back")).toMatchObject({ kind: "warn", ready: true });
+    expect(at("on", "rolled_back")).toMatchObject({ kind: "warn", ready: false });
     expect(at("on", "applied")).toMatchObject({ kind: "pass", ready: true });
   });
 
@@ -130,8 +128,8 @@ describe("state of the sandbox", () => {
     const claude = { row: { id: "claude", name: "Claude Code", state: "installed" as const, version: "2.1", path: null, reason_code: null, commands: [], docs_url: "https://x.y", can_sign_in: true, one_click: false }, login: "signed_in" as const, startable: true };
     const at = (lastApply: "broken" | "rolled_back" | "not_active" | null) => derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [claude], engine, sandbox: "on", lastApply }).steps.safety;
     expect(at("broken")).toMatchObject({ kind: "fail", ready: false, summary: S.welcome.safety.applyBroken });
-    expect(at("rolled_back")).toMatchObject({ kind: "warn", ready: true, summary: S.welcome.safety.applyUndone });
-    expect(at("not_active")).toMatchObject({ kind: "warn", ready: true });
+    expect(at("rolled_back")).toMatchObject({ kind: "warn", ready: false, summary: S.welcome.safety.applyUndone });
+    expect(at("not_active")).toMatchObject({ kind: "warn", ready: false });
     expect(at(null)).toMatchObject({ kind: "pass", ready: true });
   });
 });

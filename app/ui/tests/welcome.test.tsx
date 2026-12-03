@@ -81,7 +81,7 @@ const focusWindow = () => act(() => { window.dispatchEvent(new Event("focus")); 
 const goto = (hash: string) => act(() => { window.location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")); });
 const pickFirstRepo = async () => { fireEvent.click((await screen.findAllByRole("radio"))[0]); await screen.findByRole("link", { name: new RegExp(project.name) }); };
 const count = (cmd: string) => f.calls.filter((c) => c.cmd === cmd).length;
-/** M1: the sandbox is advisory, so with it off the Safety step is a warning that doesn't open by itself. Open it. */
+/** Open Safety when it is not already the current step. */
 const openSafety = async () => {
   await waitFor(() => expect(within(rowHead(W.safety.title)).queryByText(W.word.todo)).toBeNull());
   if (!isOpen(W.safety.title)) fireEvent.click(rowHead(W.safety.title));
@@ -127,12 +127,12 @@ describe("setup: five steps, the one that needs you is open", () => {
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
   });
 
-  it("shows the failed doctor detail while Safety remains advisory", async () => {
+  it("shows a failed doctor detail when the sandbox is configured", async () => {
     const detail = "FAIL: signing key is missing";
-    boot({ ...ALL_READY, sandbox: SBX_OFF, pre: { start_enabled: false, rows: [...GIT_OK, { name: "vajra doctor", ok: false, detail, fix: "" }] } });
+    boot({ ...ALL_READY, pre: { start_enabled: false, rows: [...GIT_OK, { name: "vajra doctor", ok: false, detail, fix: "" }] } });
     await pickFirstRepo();
     expect(await screen.findByText(detail)).toBeTruthy();
-    expect(within(rowHead(W.safety.title)).getByText(W.safety.offWord)).toBeTruthy();
+    expect(within(rowHead(W.safety.title)).getByText(W.safety.onSummary)).toBeTruthy();
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
     expect(screen.getByRole("button", { name: W.retry })).toBeTruthy();
   });
@@ -308,11 +308,10 @@ describe("setup: the engine, safety and agents steps", () => {
     await waitFor(() => expect(count("setup_run")).toBe(1));
     // The consent is for exactly the plan that was shown.
     expect(f.calls.find((c) => c.cmd === "setup_consent")?.args).toEqual({ id: "engine", hash: "cd".repeat(32) });
-    // The step turns Ready by itself. The sandbox is off, which is advisory (M1): Safety reads Off as a warning, and
-    // with nothing else left setup is done.
+    // The engine turns Ready by itself. Safety still requires the sandbox.
     await waitFor(() => expect(within(rowHead(W.engine.title)).getByText(W.word.pass)).toBeTruthy());
     await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.offSummary)).toBeTruthy());
-    expect(await screen.findByText(W.readyLine)).toBeTruthy();
+    expect(screen.queryByText(W.readyLine)).toBeNull();
   });
 
   it("engine, a build that cannot install it: says so, and the Terminal way is behind Details, never a step to follow", async () => {
@@ -348,16 +347,15 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(r.ok && r.value.engine).toMatchObject({ command: "", line: null });
   });
 
-  it("safety (M1): with the sandbox off setup is done, and the step is a warning that says it is recommended, not required", async () => {
+  it("requires the sandbox for Setup even when the guard passes", async () => {
     boot({ engine: engineRow(true), sandbox: SBX_OFF });
     await pickFirstRepo();
     const head = rowHead(W.safety.title);
     await waitFor(() => expect(within(head).getByText(W.safety.offSummary)).toBeTruthy());
-    expect(within(head).getByText(W.safety.offWord)).toBeTruthy();
-    expect(within(head).queryByText(W.word.warn)).toBeNull();
-    expect(screen.getByText(W.progress(5))).toBeTruthy();
-    expect(await screen.findByText(W.readyLine)).toBeTruthy();
-    expect(screen.getByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(within(head).getByText(W.word.warn)).toBeTruthy();
+    expect(screen.getByText(W.progress(4))).toBeTruthy();
+    expect(screen.queryByText(W.readyLine)).toBeNull();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
     // Open, it says what it adds and the honest proof wording until it is on.
     await openSafety();
     expect(screen.getByText(W.safety.offWhy)).toBeTruthy();
@@ -522,13 +520,14 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
   });
 
-  it.each([true, false])("keeps an unread sandbox preview advisory with guard readiness %s", async (guardReady) => {
+  it.each([true, false])("blocks Setup on an unread sandbox preview with guard readiness %s", async (guardReady) => {
     boot({ ...ALL_READY, pre: { rows: guardReady ? GIT_OK : [...GIT_OK.slice(0, 2), { ...HOOKS_OFF, checked: false }], start_enabled: guardReady },
       extra: { sandbox_plan: () => Promise.reject(new Error("preview unavailable")) } });
     await pickFirstRepo();
     if (guardReady) {
       expect(await within(rowHead(W.safety.title)).findByText(W.safety.previewUnread)).toBeTruthy();
-      expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+      expect(screen.getByRole("button", { name: W.retry })).toBeTruthy();
     } else {
       expect(await screen.findByText(W.safety.guardUnread)).toBeTruthy();
       expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
@@ -561,7 +560,7 @@ describe("setup: the engine, safety and agents steps", () => {
       expect(f.calls.some((call) => call.cmd === "sandbox_plan" && call.args?.guardOnly && call.args?.projectId === P)).toBe(true);
     }
     expect(await within(rowHead(W.safety.title)).findByText(W.safety.previewUnread)).toBeTruthy();
-    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
     if (!guardReady) expect(f.calls.find((call) => call.cmd === "sandbox_apply")?.args?.projectId).toBe(P);
   });
 
@@ -644,7 +643,9 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(await within(rowHead(W.safety.title)).findByText(W.safety.guardOffSummary)).toBeTruthy();
     linked = true;
     await focusWindow();
-    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(await screen.findByText(S.sandbox.manual.settings_link)).toBeTruthy();
+    expect(within(rowHead(W.safety.title)).queryByText(W.safety.guardOffSummary)).toBeNull();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
     expect(count("sandbox_apply")).toBe(0);
   });
 
@@ -734,8 +735,11 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
     expect(screen.queryByRole("button", { name: S.sandbox.apply })).toBeNull();
     fireEvent.click(verify);
-    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: W.safety.reviewSandbox })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
     expect(f.calls.find((call) => call.cmd === "sandbox_apply")?.args?.guardOnly).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: W.safety.reviewSandbox }));
+    expect(await screen.findByRole("button", { name: S.sandbox.apply })).toBeTruthy();
   });
 
   it.each([true, false])("shows a repair detail for unread hooks with a manual plan %s", async (manual) => {
@@ -820,7 +824,8 @@ describe("setup: the engine, safety and agents steps", () => {
     const verify = await screen.findByRole("button", { name: S.sandbox.verify });
     expect(screen.queryByRole("button", { name: S.sandbox.apply })).toBeNull();
     fireEvent.click(verify);
-    expect(await screen.findByText(W.readyLine)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: W.safety.reviewSandbox })).toBeTruthy();
+    expect(screen.queryByText(W.readyLine)).toBeNull();
     const applies = f.calls.filter(({ cmd }) => cmd === "sandbox_apply");
     expect(applies.map(({ args }) => args?.guardOnly)).toEqual([true, true]);
     expect(within(rowHead(W.safety.title)).queryByText(W.safety.onSummary)).toBeNull();
@@ -839,13 +844,13 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(screen.queryByRole("button", { name: S.sandbox.review })).toBeNull();
   });
 
-  it("safety (L9, M1): a plan that reads On never shows On when the doctor's sandbox row says off, but it doesn't hold setup back", async () => {
+  it("blocks when the doctor says off despite a matching sandbox plan", async () => {
     const SBX_ROW_OFF = { name: "sandbox", ok: false, checked: true, advisory: true, detail: "Off.", fix: "/sandbox" };
     boot({ engine: engineRow(true), sandbox: SBX_ON, pre: { rows: [...GIT_OK, SBX_ROW_OFF], start_enabled: true } });
     await pickFirstRepo();
     await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.doctorOff)).toBeTruthy());
     expect(within(rowHead(W.safety.title)).queryByText(W.safety.onSummary)).toBeNull();
-    expect(await screen.findByText(W.readyLine)).toBeTruthy();
+    expect(screen.queryByText(W.readyLine)).toBeNull();
   });
 
   it("safety (M1): with the sandbox off, a guard that isn't registered is still the one blocker", async () => {
@@ -857,11 +862,15 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(screen.queryByText(W.readyLine)).toBeNull();
   });
 
-  it("safety (L9): a sandbox row the doctor didn't report on is not a clear off and doesn't block", async () => {
+  it("waits for a readable sandbox check before finishing Setup", async () => {
     const unread = { name: "sandbox", ok: false, checked: false, advisory: true, detail: "Not checked", fix: "/sandbox" };
     boot({ engine: engineRow(true), sandbox: SBX_ON, pre: { rows: [...GIT_OK, unread], start_enabled: true } });
     await pickFirstRepo();
-    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.onSummary)).toBeTruthy());
+    expect(await within(rowHead(W.safety.title)).findByText(W.safety.previewUnread)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    world.pre = { rows: [...GIT_OK, { ...unread, checked: true, ok: true }], start_enabled: true };
+    fireEvent.click(screen.getByRole("button", { name: W.retry }));
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
   });
 
   it("safety (L4): the owner's own weakening settings read Weakened, never On", async () => {
@@ -1210,8 +1219,7 @@ describe("setup: what each step means (pure)", () => {
     expect(derive({ ...done, tools: "missing" }).first).toBe("claude");
     expect(derive({ ...done, engine: eng({ installed: false, state: "missing" }) }).first).toBe("engine");
     expect(derive({ ...done, engine: eng({ installed: false, state: "broken" }) }).steps.engine.summary).toBe(W.engine.brokenSummary);
-    // M1 (owner, 2 Dec): the sandbox is advisory, so off is never the blocker; a broken change still is.
-    expect(derive({ ...done, sandbox: "off" }).first).toBeNull();
+    expect(derive({ ...done, sandbox: "off" }).first).toBe("safety");
     expect(derive({ ...done, sandbox: "off" }).steps.safety.kind).toBe("warn");
     expect(derive({ ...done, sandbox: "on", lastApply: "broken" }).first).toBe("safety");
     expect(derive({ ...done, engine: eng({ agents_missing: 4 }) }).first).toBe("agents");

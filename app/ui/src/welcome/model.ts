@@ -108,25 +108,22 @@ export function derive(i: Inputs): Model {
     : eng.state === "installing" ? todo("engine", C.engine.installingSummary)
     : need("engine", eng.state === "broken" ? C.engine.brokenSummary : C.engine.missingSummary);
 
-  // M1 (owner, 2 Dec): the sandbox is advisory. Off, or a change that didn't take, is a warning that counts as ready:
-  // it never holds setup back, and it is never shown as On.
-  const advise = (summary: string, word: string = C.word.warn) => step("safety", "warn", word, summary, true);
   // The sandbox's rules and the agents both come with the engine, so before it they wait for it; they are not blockers of their own.
   const safety = eng && !eng.installed ? todo("safety", C.afterEngine)
     // A kept external save can hold Vajra's rules, so the plan reads On though the apply never landed: its own
     // outcome comes first. A change that could be neither confirmed nor undone leaves the agent settings file in an
     // unknown state (its hooks too), so that one still needs you.
     : i.lastApply === "broken" ? step("safety", "fail", C.word.fail, C.safety.applyBroken, false)
-    : i.lastApply ? advise(C.safety.applyUndone)
+    : i.lastApply ? need("safety", C.safety.applyUndone)
     : i.recovered === "broken" ? step("safety", "fail", C.word.fail, C.safety.recoveredBroken, false)
-    : i.recovered && i.recovered !== "applied" ? advise(C.safety.recoveredUndone)
+    : i.recovered && i.recovered !== "applied" ? need("safety", C.safety.recoveredUndone)
     : i.sandbox === "loading" || i.sandbox === "failed" ? wait("safety", i.sandbox)
     : i.sandbox === "on" ? pass("safety", C.safety.onSummary)
     // The owner's own choice: it doesn't hold setup back, but it is never shown as On (bhishma-327 L4).
-    : i.sandbox === "weakened" ? advise(C.safety.weakenedSummary, C.safety.weakenedWord)
+    : i.sandbox === "weakened" ? step("safety", "warn", C.safety.weakenedWord, C.safety.weakenedSummary, true)
     : i.sandbox === "needsEngine" ? todo("safety", C.afterEngine)
     : i.sandbox === "unknown" ? todo("safety", C.unread)
-    : advise(C.safety.offSummary, C.safety.offWord);
+    : need("safety", C.safety.offSummary);
 
   const agents = !eng ? wait("agents", i.engine as "loading" | "failed")
     : !eng.installed ? todo("agents", C.afterEngine)

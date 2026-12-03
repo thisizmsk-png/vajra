@@ -342,21 +342,20 @@ export const S = {
     safety: {
       title: "Safety",
       onSummary: "On",
-      // Sandbox protection is advisory for Setup and classic runs.
-      offWord: "Off",
-      offSummary: "Recommended, not required",
-      offWhy: "Setup and classic runs can continue with the sandbox off. Director-General asks still require sandbox protection. Until it is on, run records say the signing key is guarded, not yet sandboxed.",
+      offSummary: "Sandbox required",
+      offWhy: "Turn on the sandbox to finish Setup. Until it is on, run records say the signing key is guarded, not yet sandboxed.",
+      reviewSandbox: "Review sandbox changes",
       guardSummary: "Sandbox on, guard off",
       guardOffSummary: "Guard off",
-      guardOffWhy: "Vajra's guard checks agent actions before they run. Repair it to finish Setup. This repair keeps your sandbox setting.",
+      guardOffWhy: "Vajra's guard checks agent actions before they run. Repair it to continue Setup. This repair keeps your sandbox setting.",
       // G1 (vajra-87): after an apply the step reads On; the change and its check fold behind Details.
       appliedDetails: "What changed",
-      why: "Keeps agents inside your project folder, so they can't read or change your other files.",
-      onWhy: "Agents are kept inside your project folder.",
+      why: "Review the sandbox settings required for Setup.",
+      onWhy: "The required sandbox settings match the Setup check.",
       // The sandbox is the boundary; the guard is the second line. Said plainly, with its Terminal way behind Details.
       guardWhy: "The sandbox is on. Repair Vajra's guard to finish Setup.",
       guardUnread: "Couldn't verify Vajra's guard. Check again to finish Setup.",
-      previewUnread: "Couldn't read the optional sandbox preview",
+      previewUnread: "Couldn't verify the sandbox settings",
       recoveredBroken: "An interrupted change couldn't be confirmed or undone. Open to see what to do",
       recoveredUndone: "An interrupted change was undone. Open to turn it on again",
       weakenedWord: "Weakened",
@@ -1651,7 +1650,7 @@ export const S = {
     verify: "Run the check again",
     verifyHint: "Your settings already have Vajra's rules, but the last change wasn't confirmed. This writes nothing; it only checks again.",
     outcome: {
-      applied: "The safety sandbox and guard are on. Vajra's check confirms agents can't write this app's data and every agent action is checked.",
+      applied: "Vajra checked the saved sandbox rules and guard registrations.",
       not_active: "Your settings already have Vajra's rules, but the check doesn't confirm the sandbox and guard are on. See the lines below.",
       rolled_back: "The check didn't pass, so your old settings file was put back. Nothing else changed.",
       broken: "The change couldn't be confirmed or undone. Restore your settings file from the copy below.",
