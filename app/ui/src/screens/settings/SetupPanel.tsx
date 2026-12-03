@@ -79,16 +79,17 @@ function useOutput(stream: string, on: boolean) {
   const [lines, setLines] = useState<string[]>([]);
   const after = useRef(0);
   const pull = useCallback(() => api.tail(stream, after.current).then((t) => {
-    if (!t?.lines?.length) return;
-    after.current = t.lines[t.lines.length - 1].seq;
-    setLines((l) => [...l, ...t.lines.map((x) => x.text)].slice(-MAX_OUTPUT));
+    const unread = t?.lines?.filter((line) => line.seq > after.current);
+    if (!unread?.length) return;
+    after.current = unread[unread.length - 1].seq;
+    setLines((l) => [...l, ...unread.map((line) => line.text)].slice(-MAX_OUTPUT));
   }, () => undefined), [stream]);
   useEffect(() => {
     if (!on) return;
     const t = setInterval(pull, 400);
     return () => clearInterval(t);
   }, [on, pull]);
-  return { lines, pull };
+  return { lines, pull, clear: () => setLines([]) };
 }
 
 /** What a one-click sheet installs: a catalog harness row, or the engine scripts (id `engine`, D7). */
@@ -158,6 +159,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
   const install = async (p: SetupPlan) => {
     onInstallRunning?.(true);
     setCompleted(null);
+    out.clear();
     setS({ at: "running", plan: p });
     try {
       const { token } = await api.setupConsent(row.id, p.hash);

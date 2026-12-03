@@ -421,11 +421,14 @@ describe("engine row", () => {
   it("keeps the rollback report and output while the completion reload fetches a new Repair plan", async () => {
     let cleared = false;
     let finishRun!: () => void;
+    let finishRetry!: () => void;
     let finishPlan!: () => void;
     const run = new Promise<void>((resolve) => { finishRun = resolve; });
+    const retry = new Promise<void>((resolve) => { finishRetry = resolve; });
     const refreshed = new Promise<void>((resolve) => { finishPlan = resolve; });
     const hash = "b".repeat(64);
     const backup = "backup-20261112T201500Z";
+    let runs = 0;
     const repairPlan = (planHash: string) => ({
       ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash: planHash, pin: { ...ENGINE_PLAN.plan.pin, case: "repair" } },
     });
@@ -434,10 +437,14 @@ describe("engine row", () => {
       setup_plan: () => cleared ? refreshed.then(() => repairPlan(hash)) : repairPlan(ENGINE_HASH),
       setup_consent: { token: "token" },
       setup_run: async () => {
+        if (++runs === 2) {
+          await retry;
+          return { report: { outcome: "failed", reason: "no_space", exit: null } };
+        }
         await run;
         return { report: { outcome: "rolled_back", exit: 1 }, backup, kept_skills: ["spec"] };
       },
-      tail: { lines: [{ seq: 1, text: "Installer rolled back" }] },
+      tail: (args?: Record<string, unknown>) => ({ lines: args?.afterSeq === 0 ? [{ seq: 1, text: "Installer rolled back" }] : [] }),
     });
     setTransport(ipc.transport);
     render(<SetupPanel />);
@@ -456,7 +463,12 @@ describe("engine row", () => {
     const repair = await screen.findByRole("button", { name: C.engineVerb.repair });
     expect(screen.getByText(C.outcome.rolled_back)).toBe(result);
     fireEvent.click(repair);
+    expect(screen.queryByLabelText(C.output(C.engine))).toBeNull();
     await waitFor(() => expect(ipc.calls.filter((call) => call.cmd === "setup_consent").at(-1)?.args).toEqual({ id: "engine", hash }));
+    finishRetry();
+    expect(await screen.findByText(C.outcome.failed)).toBeTruthy();
+    expect(screen.queryByLabelText(C.output(C.engine))).toBeNull();
+    expect(ipc.calls.filter((call) => call.cmd === "tail").at(-1)?.args?.afterSeq).toBe(1);
   });
 
   it("refreshes an open Repair plan when Check again finds a cleared agent destination", async () => {
