@@ -431,6 +431,36 @@ fn a_linked_checkout_is_not_held_to_the_main_checkouts_worktree_setting() {
 }
 
 #[test]
+fn an_active_worktree_root_overrides_the_common_root_for_validation() {
+    let t = T::new();
+    let repo = t.root.join("repo");
+    let wt = t.root.join("linked");
+    fs::create_dir(&repo).unwrap();
+    t.git(&repo, &["init", "-q"]);
+    t.git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    t.git(&repo, &["worktree", "add", "-q", "--detach", wt.to_str().unwrap()]);
+    t.git(&repo, &["config", "extensions.worktreeConfig", "true"]);
+    let common = repo.join(".git/config");
+    let active = repo.join(".git/worktrees/linked/config.worktree");
+    let set_root = |config: &Path, root: &Path| {
+        t.git(&repo, &["config", "--file", config.to_str().unwrap(), "core.worktree", root.to_str().unwrap()]);
+    };
+    let b = t.bridge();
+    let head = || run(&b, &wt, &["rev-parse", "HEAD"]);
+    set_root(&common, &wt);
+    set_root(&active, &repo);
+    let refused = head();
+    assert_eq!(refused.exit(), Some(128), "{refused:?}");
+    assert!(refused.stderr.contains("the repository's work tree is not the folder asked about"), "{refused:?}");
+
+    set_root(&common, &repo);
+    set_root(&active, &wt);
+    assert_eq!(head().exit(), Some(0));
+    fs::remove_file(active).unwrap();
+    assert_eq!(head().exit(), Some(128));
+}
+
+#[test]
 fn active_worktree_config_overrides_common_settings_without_following_includes() {
     let t = T::new();
     let repo = t.root.join("repo");
