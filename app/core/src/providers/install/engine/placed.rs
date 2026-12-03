@@ -317,10 +317,18 @@ pub fn missing_skills(home: &Path, data: &Path) -> Vec<String> {
 }
 
 pub fn skill_destination_vacant(home: &Path, name: &str) -> bool {
-    match Dir::open_path(home, super::place::uid()).and_then(|home| home.open_dir_path(&[".claude", "skills"])) {
-        Ok(skills) => skills.can_create_entries() && skills.stat_at(name).is_ok_and(|entry| entry.is_none()),
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    let uid = super::place::uid();
+    let Ok(mut parent) = Dir::open_path(home, uid) else { return false };
+    for component in [".claude", "skills"] {
+        match parent.open_dir(component) {
+            Ok(dir) if dir.stat().is_ok_and(|stat| stat.private_dir(uid)) => parent = dir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return parent.stat_at(component).is_ok_and(|entry| entry.is_none()) && parent.can_create_entries();
+            }
+            _ => return false,
+        }
     }
+    parent.can_create_entries() && parent.stat_at(name).is_ok_and(|entry| entry.is_none())
 }
 
 fn entry_state(parent: &Result<Dir, std::io::ErrorKind>, name: &str, matches: impl FnOnce(&Dir) -> bool) -> Option<&'static str> {

@@ -6486,6 +6486,22 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     let writable = app.setup_list().unwrap()["engine"].clone();
     assert_eq!(writable["skills_to_restore"], json!(["spec"]));
     assert_eq!(writable["skills_occupied"], json!([]));
+
+    fs::rename(skills, &physical).unwrap();
+    let claude = skills.parent().unwrap();
+    let writable = fs::metadata(claude).unwrap().permissions();
+    fs::set_permissions(claude, fs::Permissions::from_mode(0o500)).unwrap();
+    let blocked = app.setup_list().unwrap()["engine"].clone();
+    let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
+    fs::set_permissions(claude, writable).unwrap();
+    assert_eq!(blocked["skills_to_restore"], json!([]));
+    assert_eq!(blocked["skills_occupied"], json!(["spec"]));
+    assert_eq!(code(&error), "skill_destination_occupied");
+    assert!(placed::load(&data).skills["spec"].mine);
+    let ready = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(ready["skills_to_restore"], json!(["spec"]));
+    assert_eq!(ready["skills_occupied"], json!([]));
+
     app.setup_placed("skill", "spec", "offer").unwrap();
     assert!(!placed::load(&data).skills.contains_key("spec"));
 }
