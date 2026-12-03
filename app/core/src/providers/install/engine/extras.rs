@@ -608,8 +608,11 @@ pub fn agents_missing(home: &std::path::Path, data: &std::path::Path, shipped: O
     let placed = super::placed::load_for_setup(data);
     let mut names: BTreeSet<_> = std::fs::read_dir(bundled).ok()?.flatten()
         .filter_map(|entry| entry.file_name().into_string().ok()).filter(|n| plain(n) && n.ends_with(".md")).collect();
+    let scheduled = |name: &str| shipped.is_some_and(|bundle| bundle.agents.contains_key(name))
+        && placed.agent_add_back_scheduled(name);
     if let Some(shipped) = shipped {
         names.extend(recorded_shipped_agents(&placed, shipped));
+        names.extend(shipped.agents.keys().filter(|name| scheduled(name)).cloned());
     }
     let missing = agents_absent(home, names);
     if missing.is_empty() {
@@ -623,7 +626,10 @@ pub fn agents_missing(home: &std::path::Path, data: &std::path::Path, shipped: O
     let workflows = workflow_directory(home);
     let manual = linked_agents || workflows.as_ref().is_some_and(|(_, linked)| *linked)
         || !engine_allows_placement_repair(home, data);
-    let candidates = if manual { &missing } else { &restore };
+    // A scheduled restore still matters to Welcome, but no longer needs an Add back action.
+    let workflow_candidates: Vec<_> = missing.iter()
+        .filter(|name| placed.agents.contains_key(*name) || scheduled(name)).cloned().collect();
+    let candidates = if manual { &missing } else { &workflow_candidates };
     let mut required_restore = workflows.as_ref()
         .and_then(|(dir, _)| required_restores(dir, candidates))
         .unwrap_or_else(|| {
@@ -644,14 +650,13 @@ pub fn agents_missing(home: &std::path::Path, data: &std::path::Path, shipped: O
             ..MissingAgents::default()
         });
     }
-    let mut count = missing.len();
+    let count = missing.len() - candidates.len() + required_restore.len();
     restore.sort();
-    count = count - restore.len() + required_restore.len();
     let dir = restore_dir(home);
     let mut occupied: Vec<_> = missing.into_iter().filter(|name| !dir.vacant(name)).collect();
     occupied.sort();
     restore.retain(|name| occupied.binary_search(name).is_err());
-    required_restore.retain(|name| occupied.binary_search(name).is_err());
+    required_restore.retain(|name| restore.binary_search(name).is_ok());
     Some(MissingAgents { count, restore, required_restore, occupied, ..MissingAgents::default() })
 }
 

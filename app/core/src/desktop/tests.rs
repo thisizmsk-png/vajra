@@ -6362,6 +6362,15 @@ fn setup_preserves_restore_for_a_missing_required_agent_with_an_occupied_destina
     assert_eq!(incomplete["required_agents_to_restore"], json!(["arjuna.md"]));
     app.setup_placed("agent", "arjuna.md", "offer").unwrap();
     assert!(!placed::load(&data).agents.contains_key("arjuna.md"));
+    let scheduled = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(scheduled["agents_missing"], 1, "Welcome still needs the scheduled agent");
+    assert_eq!(scheduled["required_agents_to_restore"], json!([]), "Add back was already chosen");
+    assert_eq!(scheduled["agents_to_restore"], json!(["bhima.md"]));
+    app.setup_placed("agent", "bhima.md", "offer").unwrap();
+    assert_eq!(app.setup_list().unwrap()["engine"]["agents_missing"], 1, "the optional scheduled agent does not block Welcome");
+    fs::write(&destination, "restored").unwrap();
+    assert_eq!(app.setup_list().unwrap()["engine"]["agents_missing"], 0);
+    fs::remove_file(&destination).unwrap();
     fs::write(&source, "bundled").unwrap();
     fs::write(data.join(placed::FILE), r#"{"agents":{"arjuna.md":{"mine":true}}}"#).unwrap();
 

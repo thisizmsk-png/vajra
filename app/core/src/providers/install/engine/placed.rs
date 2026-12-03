@@ -87,6 +87,10 @@ impl Which {
 }
 
 impl Record {
+    pub fn agent_add_back_scheduled(&self, name: &str) -> bool {
+        self.add_back_agents.contains_key(name)
+    }
+
     pub fn add_back_during(&self, which: Which, name: &str, journal: &str) -> bool {
         let choices = match which {
             Which::Agent => &self.add_back_agents,
