@@ -674,30 +674,50 @@ pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<(), String> {
     if managed_preferences_restrict_guard() {
         return Err(unknown());
     }
-    let system = Path::new(system);
-    let mut paths = vec![home.join(".claude/remote-settings.json"), system.join("managed-settings.json")];
+    let remote: Option<Map<String, Value>> = read_settings(&home.join(".claude/remote-settings.json")).map_err(|_| unknown())?;
+    if remote.as_ref().is_some_and(managed_policy_restricts_guard) || file_policy_restricts_guard(Path::new(system)).map_err(|_| unknown())? {
+        return Err("Managed Claude Code policy may suppress Vajra's worker guard. Ask your administrator to allow Vajra's hooks.".into());
+    }
+    Ok(())
+}
+
+fn managed_policy_restricts_guard(policy: &Map<String, Value>) -> bool {
+    MANAGED_GUARD_KEYS.into_iter().any(|key| policy.get(key).is_some_and(|value| managed_value_restricts_guard(key, value)))
+}
+
+fn file_policy_restricts_guard(system: &Path) -> Result<bool, ()> {
+    let mut drop_ins = Vec::new();
     match std::fs::read_dir(system.join("managed-settings.d")) {
         Ok(entries) => {
             for entry in entries {
-                let entry = entry.map_err(|_| unknown())?;
+                let entry = entry.map_err(|_| ())?;
                 let name = entry.file_name();
                 if !name.as_encoded_bytes().starts_with(b".") && entry.path().extension().is_some_and(|ext| ext == "json") {
-                    paths.push(entry.path());
+                    drop_ins.push(entry.path());
                 }
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(unknown()),
+        Err(_) => return Err(()),
     }
-    for path in paths {
-        let Some(policy) = read_settings(&path).map_err(|_| unknown())? else { continue };
-        let policy: Map<String, Value> = policy;
-        let restricts = |key: &str| policy.get(key).is_some_and(|value| managed_value_restricts_guard(key, value));
-        if MANAGED_GUARD_KEYS.into_iter().any(restricts) {
-            return Err("Managed Claude Code policy may suppress Vajra's worker guard. Ask your administrator to allow Vajra's hooks.".into());
+    drop_ins.sort();
+    // Claude Code loads the base first, then alphabetical drop-ins. Only these top-level guard keys affect Setup.
+    let mut effective = Map::new();
+    for path in std::iter::once(system.join("managed-settings.json")).chain(drop_ins) {
+        let Some(file): Option<Map<String, Value>> = read_settings(&path)? else { continue };
+        for (key, value) in file.into_iter().filter(|(key, _)| MANAGED_GUARD_KEYS.contains(&key.as_str())) {
+            if let (Some(Value::Array(earlier)), Value::Array(later)) = (effective.get_mut(&key), &value) {
+                for item in later {
+                    if !earlier.contains(item) {
+                        earlier.push(item.clone());
+                    }
+                }
+            } else {
+                effective.insert(key, value);
+            }
         }
     }
-    Ok(())
+    Ok(managed_policy_restricts_guard(&effective))
 }
 
 #[cfg(target_os = "macos")]

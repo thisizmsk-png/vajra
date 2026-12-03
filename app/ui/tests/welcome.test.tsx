@@ -544,11 +544,15 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(f.calls.find((call) => call.cmd === "sandbox_apply")?.args?.guardOnly).toBe(true);
   });
 
-  it("retries an unread guard check from Safety when the sandbox is already on", async () => {
+  it.each(["IPC failure", "doctor timeout"])("retries an unread guard check from Safety after %s with the sandbox on", async (failure) => {
     let recovered = false;
     boot({ ...ALL_READY, extra: { preflight: () => recovered
       ? { rows: GIT_OK, start_enabled: true }
-      : Promise.reject(new Error("preflight unavailable")) } });
+      : failure === "IPC failure"
+        ? Promise.reject(new Error("preflight unavailable"))
+        : { rows: [...GIT_OK.slice(0, 2), { ...HOOKS_OFF, checked: false }, {
+          name: "vajra doctor", ok: false, checked: true, detail: "timed out", fix: "/vajra doctor",
+        }], start_enabled: false } } });
     await pickFirstRepo();
     expect(await screen.findByText(W.safety.guardUnread)).toBeTruthy();
     expect(screen.queryByText(W.safety.onWhy)).toBeNull();

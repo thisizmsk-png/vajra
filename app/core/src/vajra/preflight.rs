@@ -68,6 +68,10 @@ pub fn run(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf]) -> Vec<Row> {
 /// `run`, with `install` as the engine's install line: the app passes the one that installs from its bundled engine
 /// (`providers::install::engine::manual`), so a clean Mac is never told to run a copy it doesn't have.
 pub fn run_with(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf], install: &str) -> Vec<Row> {
+    run_for(allow, bridge, dirs, install, false)
+}
+
+pub(crate) fn run_for(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf], install: &str, setup: bool) -> Vec<Row> {
     let mut rows = Vec::new();
 
     rows.push(match find_on_path("claude", dirs) {
@@ -99,6 +103,8 @@ pub fn run_with(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf], install: &
     let missing = hooks.iter().filter(|l| !l.starts_with("PASS")).count();
     rows.push(if !hooks.is_empty() && missing == 0 {
         row("hooks registered", true, format!("yes ({} events)", hooks.len()), "")
+    } else if setup && hooks.is_empty() {
+        Row { checked: false, ..row("hooks registered", false, "The engine self-check did not report hook registration.", "") }
     } else {
         row("hooks registered", false, "The Vajra safety hooks are not registered with Claude Code.", install)
     });
@@ -131,6 +137,27 @@ mod tests {
     fn exe(p: &Path, body: &str) {
         std::fs::write(p, body).unwrap();
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn setup_marks_a_doctor_timeout_unread_but_keeps_a_reported_hook_failure_checked() {
+        let dir = std::env::temp_dir().join(format!("vajra-preflight-hooks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let doctor = dir.join("vajra-doctor.sh");
+        exe(&doctor, "#!/bin/sh\nexec /bin/sleep 5\n");
+        let allow = Allowlist::new(&dir, &dir).unwrap();
+        let mut bridge = Bridge::new(dir.clone());
+        bridge.timeout = std::time::Duration::from_millis(100);
+        let hooks = |setup| run_for(&allow, &bridge, &[], INSTALL_CMD, setup).into_iter().find(|r| r.name == "hooks registered").unwrap();
+        let unread = hooks(true);
+        assert!(!unread.ok && !unread.checked, "{unread:?}");
+        let classic = hooks(false);
+        assert!(!classic.ok && classic.checked, "{classic:?}");
+        exe(&doctor, "#!/bin/sh\necho 'FAIL  hook registered: PreToolUse'\nexit 1\n");
+        let failed = hooks(true);
+        assert!(!failed.ok && failed.checked, "{failed:?}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A claude and a doctor that each print a passing answer, exit 0, and then flood stderr past the output cap.

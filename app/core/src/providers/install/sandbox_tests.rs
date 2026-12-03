@@ -1102,6 +1102,24 @@ fn broken_crash_recovery_retains_guard_only_scope() {
 }
 
 #[test]
+fn managed_guard_policy_uses_alphabetical_drop_ins_and_merges_lists() {
+    let h = Home::new();
+    let system = h.root.join("managed");
+    let drop_ins = system.join("managed-settings.d");
+    std::fs::create_dir_all(&drop_ins).unwrap();
+    std::fs::write(system.join("managed-settings.json"), r#"{"disableAllHooks":true,"strictPluginOnlyCustomization":["mcp"]}"#).unwrap();
+    std::fs::write(drop_ins.join("20-allow.json"), r#"{"disableAllHooks":false}"#).unwrap();
+    std::fs::write(drop_ins.join("10-block.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    std::fs::write(drop_ins.join(".ignored.json"), r#"{"allowManagedHooksOnly":true}"#).unwrap();
+    assert_eq!(file_policy_restricts_guard(&system), Ok(false));
+    std::fs::write(drop_ins.join("15-surfaces.json"), r#"{"strictPluginOnlyCustomization":["hooks"]}"#).unwrap();
+    std::fs::write(drop_ins.join("30-surfaces.json"), r#"{"strictPluginOnlyCustomization":["mcp"]}"#).unwrap();
+    assert_eq!(file_policy_restricts_guard(&system), Ok(true));
+    std::fs::write(drop_ins.join("40-invalid.json"), "{").unwrap();
+    assert_eq!(file_policy_restricts_guard(&system), Err(()));
+}
+
+#[test]
 fn managed_customization_locks_only_the_named_surfaces() {
     use serde_json::json;
     let key = "strictPluginOnlyCustomization";

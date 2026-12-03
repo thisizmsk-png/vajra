@@ -685,12 +685,12 @@ impl App {
     }
 
     /// The engine and tool rows of the Start checks (`preflight::run_with`).
-    fn check_rows(&self, allow: &Allowlist, install: &str) -> Vec<preflight::Row> {
+    fn check_rows(&self, allow: &Allowlist, install: &str, setup: bool) -> Vec<preflight::Row> {
         #[cfg(any(test, feature = "bench"))]
         if let Some(rows) = lock(&self.test_check_rows).clone() {
             return rows;
         }
-        preflight::run_with(allow, &self.bridge, &preflight::path_dirs(), install)
+        preflight::run_for(allow, &self.bridge, &preflight::path_dirs(), install, setup)
     }
 
     /// Bench only (the `bench` feature, never in a release build): the profile harness runs a stand-in agent in a temp
@@ -701,10 +701,14 @@ impl App {
     }
 
     pub fn preflight(&self) -> Res {
+        self.preflight_for(false)
+    }
+
+    fn preflight_for(&self, setup: bool) -> Res {
         use crate::providers::install::engine::manual::Source;
         let allow = self.allow()?;
         let line = self.engine_line();
-        let rows = self.check_rows(&allow, &line.command);
+        let rows = self.check_rows(&allow, &line.command, setup);
         let mut out = preflight_json(&rows, self.projects_row());
         // With no line to paste (walkthrough F2), a failed engine row says what to do instead, in plain words the
         // screen picks by this code; an empty fix alone would leave the user stuck (review on #302).
@@ -723,12 +727,13 @@ impl App {
     /// Setup also checks the effective user settings. Classic launch and Home keep their existing preflight.
     pub fn setup_preflight(&self) -> Res {
         use crate::providers::install::sandbox;
-        let mut report = self.preflight()?;
+        let mut report = self.preflight_for(true)?;
         let Some(row) = report["rows"].as_array_mut().and_then(|rows| rows.iter_mut().find(|row| row["name"] == "hooks registered")) else {
             return Ok(report);
         };
         if let Err(detail) = sandbox::check_managed_worker_guard(&self.home) {
             row["ok"] = json!(false);
+            row["checked"] = json!(true);
             row["detail"] = json!(detail);
             row["fix_reason"] = json!("managed_hook_policy");
             report["start_enabled"] = json!(false);
