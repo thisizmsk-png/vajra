@@ -1149,6 +1149,22 @@ fn a_profile_with_only_an_unrelated_forced_key_still_selects_the_profile() {
 }
 
 #[test]
+fn only_a_boolean_true_disables_hooks_in_managed_policy() {
+    let h = Home::new();
+    let base = h.root.join("managed-settings.json");
+    for value in [json!("false"), json!("true"), json!(1), json!([]), json!(false), json!(null), json!(true)] {
+        let document = json!({"disableAllHooks": value});
+        std::fs::write(&base, document.to_string()).unwrap();
+        let file = file_guard_policy(&h.root).unwrap();
+        assert_eq!(managed_policy_restricts_guard(&file), value == json!(true), "{value}");
+    }
+    let remote = json!({"managedSourcesBehavior": "merge", "disableAllHooks": "false"}).as_object().unwrap().clone();
+    assert_eq!(managed_sources_restrict_guard(&remote, &ManagedProfile::default(), || file_guard_policy(&h.root)), Ok(true));
+    let profile = ManagedProfile { guard: Map::new(), has_other_policy: true };
+    assert_eq!(managed_sources_restrict_guard(&Map::new(), &profile, || file_guard_policy(&h.root)), Ok(false));
+}
+
+#[test]
 fn managed_customization_locks_only_the_named_surfaces() {
     use serde_json::json;
     let key = "strictPluginOnlyCustomization";

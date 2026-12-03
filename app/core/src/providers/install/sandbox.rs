@@ -660,10 +660,12 @@ const MANAGED_GUARD_KEYS: [&str; 4] = [
 const MANAGED_SOURCES_BEHAVIOR: &str = "managedSourcesBehavior";
 
 fn managed_value_restricts_guard(key: &str, value: &Value) -> bool {
-    if key == "strictPluginOnlyCustomization" {
-        value == &Value::Bool(true) || value.as_array().is_some_and(|surfaces| surfaces.iter().any(|surface| surface.as_str() == Some("hooks")))
-    } else {
-        !value.is_null() && value != &Value::Bool(false)
+    match key {
+        "disableAllHooks" => value.as_bool() == Some(true),
+        "strictPluginOnlyCustomization" => {
+            value == &Value::Bool(true) || value.as_array().is_some_and(|surfaces| surfaces.iter().any(|surface| surface.as_str() == Some("hooks")))
+        }
+        _ => !value.is_null() && value != &Value::Bool(false),
     }
 }
 
@@ -711,7 +713,7 @@ fn managed_sources_restrict_guard(
     Ok(MANAGED_GUARD_KEYS.into_iter().any(|key| {
         let mut values = sources.iter().filter_map(|source| source.get(key)).filter(|value| !value.is_null());
         match key {
-            "disableAllHooks" => values.next().is_some_and(|value| managed_value_restricts_guard(key, value)),
+            "disableAllHooks" => values.find_map(Value::as_bool) == Some(true),
             _ => values.any(|value| managed_value_restricts_guard(key, value)),
         }
     }))
@@ -782,7 +784,7 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
 
     // A forced preference outside the guard keys can still select the profile. Enumerate the app's domains
     // and ask Core Foundation whether each key is forced so ordinary user preferences never select the profile.
-    let has_other_policy = unsafe {
+    let mut has_other_policy = unsafe {
         let domain = CFStringCreateWithCString(std::ptr::null(), c"com.anthropic.claudecode".as_ptr(), 0x0800_0100);
         let mode = CFStringCreateWithCString(std::ptr::null(), c"managedSourcesBehavior".as_ptr(), 0x0800_0100);
         let wsl = CFStringCreateWithCString(std::ptr::null(), c"wslInheritsWindowsSettings".as_ptr(), 0x0800_0100);
@@ -834,6 +836,9 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
                     }
                 } else if CFGetTypeID(value) == CFBooleanGetTypeID() {
                     Ok(Value::Bool(CFBooleanGetValue(value) != 0))
+                } else if key == "disableAllHooks" {
+                    // Claude Code drops an invalid hook-disable value, but the forced key still counts as policy.
+                    Ok(Value::Null)
                 } else if key == "strictPluginOnlyCustomization" && CFGetTypeID(value) == CFArrayGetTypeID() {
                     let hooks = CFStringCreateWithCString(std::ptr::null(), c"hooks".as_ptr(), 0x0800_0100);
                     let contains_hooks = hooks.is_null() || (0..CFArrayGetCount(value)).any(|i| CFEqual(CFArrayGetValueAtIndex(value, i), hooks) != 0);
@@ -850,7 +855,11 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
             entry
         };
         if let Some(value) = entry? {
-            guard.insert(key.into(), value);
+            if key == "disableAllHooks" && value.is_null() {
+                has_other_policy = true;
+            } else {
+                guard.insert(key.into(), value);
+            }
         }
     }
     Ok(ManagedProfile { guard, has_other_policy })
