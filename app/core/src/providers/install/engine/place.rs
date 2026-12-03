@@ -25,6 +25,7 @@ pub const WORK: &str = ".vajra-install";
 pub const MARKER: &str = ".vajra-desktop.json";
 /// The app's own record of what it installed, in app data.
 pub const RECORD: &str = "engine_install.json";
+const MAX_OWNERSHIP_RECORD: u64 = 4096;
 /// The journal of an install in progress, in app data.
 pub const JOURNAL: &str = "engine_journal.json";
 
@@ -215,7 +216,7 @@ impl Place {
     }
 
     pub fn record(&self) -> Option<Record> {
-        std::fs::read(self.data.join(RECORD)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+        read_record(&self.data)
     }
 
     pub fn journal(&self) -> Option<Journal> {
@@ -576,7 +577,7 @@ impl PlanView {
     }
 
     pub fn record(&self) -> Option<Record> {
-        std::fs::read(self.data.join(RECORD)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+        read_record(&self.data)
     }
 
     pub fn journal(&self) -> Option<Journal> {
@@ -610,6 +611,14 @@ impl PlanView {
             }
         }
     }
+}
+
+fn read_record(data: &Path) -> Option<Record> {
+    let path = data.join(RECORD);
+    let bytes = fsat::retry_stale(|| {
+        fsat::open_regular(&path).and_then(|file| fsat::read_bounded(file, MAX_OWNERSHIP_RECORD))
+    }).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Whose copy is at `skills/vajra`: shared by the plan's view and the run's place.

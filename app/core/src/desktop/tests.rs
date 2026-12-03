@@ -6322,6 +6322,23 @@ fn setup_placed_audit_refuses_linked_directories_and_logs() {
 }
 
 #[test]
+fn setup_does_not_wait_for_an_ownership_record_fifo() {
+    use crate::providers::install::engine::place;
+
+    let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
+    let app = t.app();
+    fs::create_dir_all(t.home().join(".claude/skills/vajra")).unwrap();
+    let fifo = t.0.join("data").join(place::RECORD);
+    let path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: the path is terminated and points into the test directory.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(app.setup_list()); });
+    let setup = rx.recv_timeout(Duration::from_secs(20)).expect("Setup waited for a FIFO writer").unwrap();
+    assert_eq!(setup["engine"]["placement_repair_allowed"], false);
+}
+
+#[test]
 fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     use crate::providers::install::engine::placed;
     let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
