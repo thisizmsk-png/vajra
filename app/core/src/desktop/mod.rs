@@ -1387,12 +1387,12 @@ impl App {
         let engine = self.allow().ok().is_some_and(|a| a.resolve(&a.workflow_path()).is_ok()) && self.bridge.scripts_dir.join("vajra-doctor.sh").is_file();
         let marks = crate::providers::install::marks::Marks::at(&self.data);
         let mut l = crate::providers::setup::list_marked(&self.provider_probe(), engine, &marks);
-        use crate::providers::install::engine::flow;
+        use crate::providers::install::engine::{extras, flow, placed};
         l.engine = crate::providers::setup::engine_row(engine, flow::installing(&self.home), flow::interrupted(&self.data), &marks);
         use crate::providers::install::engine::manual::Source;
         let line = self.engine_line();
         l.engine.command = line.command;
-        if let Some(missing) = crate::providers::install::engine::extras::agents_missing(&self.home, &self.data) {
+        if let Some(missing) = extras::agents_missing(&self.home, &self.data) {
             l.engine.agents_missing = Some(missing.count);
             l.engine.agents_to_restore = missing.restore;
             l.engine.required_agents_to_restore = missing.required_restore;
@@ -1400,7 +1400,11 @@ impl App {
             l.engine.agents_manual_restore = missing.manual_restore;
             l.engine.required_agents_manual_restore = missing.required_manual_restore;
         }
-        l.engine.placed = crate::providers::install::engine::placed::status(&self.home, &self.data);
+        l.engine.placement_repair_allowed = extras::engine_allows_placement_repair(&self.home, &self.data);
+        if !l.engine.placement_repair_allowed {
+            l.engine.skills_manual_restore = placed::missing_skills(&self.home, &self.data);
+        }
+        l.engine.placed = placed::status(&self.home, &self.data);
         (l.engine.line, l.engine.reason) = match line.source {
             Source::Bundled | Source::SkillsCopy => (Some(line.source.wire()), None),
             Source::Leftover | Source::Unavailable => (None, (!l.engine.installed).then_some(line.source.wire())),
@@ -1530,10 +1534,13 @@ impl App {
         if name.is_empty() || name.len() > 256 || name.starts_with('.') || name.contains(['/', '\0']) {
             return Err(fail("bad_request", "not an entry name"));
         }
+        if !keep && !extras::engine_allows_placement_repair(&self.home, &self.data) {
+            return Err(match which {
+                placed::Which::Agent => fail("engine_agent_restore_manual", "Restore this agent manually from your verified engine copy."),
+                placed::Which::Skill => fail("engine_skill_restore_manual", "Restore this skill manually from your verified engine copy."),
+            });
+        }
         if !keep && which == placed::Which::Agent {
-            if !extras::engine_allows_agent_repair(&self.home, &self.data) {
-                return Err(fail("engine_agent_restore_manual", "Restore this agent manually from your verified engine copy."));
-            }
             if !extras::agent_destination_vacant(&self.home, name) {
                 return Err(fail("agent_destination_occupied", "Make sure the agent path is clear and its folder is writable before choosing Add back."));
             }

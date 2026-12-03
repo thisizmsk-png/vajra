@@ -418,6 +418,14 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
 });
 
 describe("engine row", () => {
+  it("names a manual restore for a removed skill on a user-owned engine", async () => {
+    panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: false, skills_manual_restore: ["spec"], placed: [{ kind: "skill", name: "spec", state: "removed" }] } });
+    expect(await screen.findByText(C.skillsManualRestore("spec"))).toBeTruthy();
+    expect(screen.getByText(C.agentDoctorCommand)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
+    expect(screen.getByRole("button", { name: C.placedKeepLabel("spec") })).toBeTruthy();
+  });
+
   it("names optional agent restores for a user-owned engine even when no placement notice remains", async () => {
     panel({ ...engineOn, engine: { ...engineOn.engine, one_click: false, agents_missing: 0, agents_manual_restore: ["krishna.md"], required_agents_manual_restore: [], placed: [] } });
     expect(await screen.findByText(C.agentsManualRestore("krishna.md"))).toBeTruthy();
@@ -517,7 +525,7 @@ describe("engine row", () => {
     expect(r.getByText(C.engineBroken)).toBeTruthy();
     expect(r.getByText(LIST.engine.command)).toBeTruthy();
     const odd = parseSetupList({ ...LIST, engine: { installed: true, command: "x", state: "magic", one_click: true, line: "skills_copy" } });
-    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null, agents_to_restore: [], required_agents_to_restore: [], agents_occupied: [], agents_manual_restore: [], required_agents_manual_restore: [], placed: [] });
+    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null, agents_to_restore: [], required_agents_to_restore: [], agents_occupied: [], agents_manual_restore: [], required_agents_manual_restore: [], placement_repair_allowed: true, skills_manual_restore: [], placed: [] });
   });
 
   it("says to remove a leftover folder with no line, keeps only the known reason, and fits the bundled line", async () => {

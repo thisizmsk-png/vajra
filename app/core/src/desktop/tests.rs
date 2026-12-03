@@ -6321,6 +6321,28 @@ fn setup_placed_audit_refuses_linked_directories_and_logs() {
     assert_eq!(fs::metadata(&log).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
+#[test]
+fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
+    use crate::providers::install::engine::placed;
+    let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
+    let app = t.app();
+    let data = t.0.join("data");
+    let checkout = t.home().join(".claude/skills/vajra");
+    fs::create_dir_all(checkout.join(".git")).unwrap();
+    fs::create_dir_all(checkout.join("bundled-skills/spec")).unwrap();
+    fs::write(data.join(placed::FILE), r#"{"skills":{"spec":{}}}"#).unwrap();
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["placement_repair_allowed"], false);
+    assert_eq!(engine["skills_manual_restore"], json!(["spec"]));
+    let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
+    assert_eq!(code(&error), "engine_skill_restore_manual");
+    assert!(placed::load(&data).skills.contains_key("spec"));
+    app.setup_placed("skill", "spec", "keep").unwrap();
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["placed"], json!([]));
+    assert_eq!(engine["skills_manual_restore"], json!(["spec"]));
+}
+
 // ---------------------------------------------------------------- ADR 16.6 at startup
 
 /// A stored baseline copy with no anchor: `take_or_load` calls it tampered, so the app opens with agents off.

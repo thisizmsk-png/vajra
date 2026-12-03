@@ -354,9 +354,10 @@ export function OccupiedAgents({ names }: { names: string[] }) {
   return <>{names.map((name) => <Text key={name} variant="body-sm">{C.agentDestinationOccupied(C.placedPath("agent", name))}</Text>)}</>;
 }
 
-export function ManualAgentRestore({ names }: { names: string[] }) {
+export function ManualRestore({ names, kind = "agent" }: { names: string[]; kind?: "agent" | "skill" }) {
   if (names.length === 0) return null;
-  return <><Text variant="body-sm">{C.agentsManualRestore(names.join(", "))}</Text><code className="v-prov__path">{C.agentDoctorCommand}</code></>;
+  const guidance = kind === "skill" ? C.skillsManualRestore : C.agentsManualRestore;
+  return <><Text variant="body-sm">{guidance(names.join(", "))}</Text><code className="v-prov__path">{C.agentDoctorCommand}</code></>;
 }
 
 function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () => Promise<void> }) {
@@ -370,8 +371,9 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
   const placed = engine.placed ?? [];
   const occupied = engine.agents_occupied ?? [];
   const manualRestore = engine.agents_manual_restore ?? [];
+  const repairAllowed = engine.placement_repair_allowed !== false;
   // Unacknowledged removals already have an Add back button in the placement list.
-  const agentsToRestore = engine.agents_to_restore?.filter((name) => !placed.some((item) => item.kind === "agent" && item.name === name && item.state === "removed"));
+  const agentsToRestore = repairAllowed ? engine.agents_to_restore?.filter((name) => !placed.some((item) => item.kind === "agent" && item.name === name && item.state === "removed")) : [];
   return (
     <section className="v-prov v-setup__row" aria-labelledby={id}>
       <h3 id={id} className="v-prov__title">{C.engine}</h3>
@@ -394,9 +396,10 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
         </div>
       )}
       <OccupiedAgents names={occupied} />
-      <ManualAgentRestore names={manualRestore} />
+      <ManualRestore names={manualRestore} />
+      <ManualRestore kind="skill" names={engine.skills_manual_restore ?? []} />
       {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} planRevision={JSON.stringify([placementRevision, occupied])} placementPending={placementPending} onPlacementPending={setPlacementPending} onInstallRunning={setInstallRunning} />}
-      {placed.length > 0 && <Placed items={placed} reload={reload} offered={() => setPlacementRevision((revision) => revision + 1)} pending={placementPending} onPending={setPlacementPending} occupied={[...occupied, ...manualRestore]} installRunning={installRunning} />}
+      {placed.length > 0 && <Placed items={placed} reload={reload} offered={() => setPlacementRevision((revision) => revision + 1)} pending={placementPending} onPending={setPlacementPending} occupied={[...occupied, ...manualRestore]} installRunning={installRunning} repairAllowed={repairAllowed} />}
     </section>
   );
 }
@@ -404,7 +407,7 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
 /** bhishma L4, L7, L8 on PR 332: what an engine install placed that changed or went since. A changed one can be kept as
  * the owner's (no longer listed); a removed one can be added back by the next engine install. Neither button touches
  * the folder or file itself. */
-function Placed({ items, reload, offered, pending, onPending, occupied, installRunning }: { items: PlacedItem[]; reload: () => Promise<void>; offered: () => void; pending: boolean; onPending: (pending: boolean) => void; occupied: string[]; installRunning: boolean }) {
+function Placed({ items, reload, offered, pending, onPending, occupied, installRunning, repairAllowed }: { items: PlacedItem[]; reload: () => Promise<void>; offered: () => void; pending: boolean; onPending: (pending: boolean) => void; occupied: string[]; installRunning: boolean; repairAllowed: boolean }) {
   const id = useId();
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -430,7 +433,7 @@ function Placed({ items, reload, offered, pending, onPending, occupied, installR
             <span className="v-setup__tool">{C.placedState[i.state]}</span>
             <code className="v-prov__path">{C.placedPath(i.kind, i.name)}</code>
             <span className="v-setup__actions">
-              {i.state === "removed" && !(i.kind === "agent" && occupied.includes(i.name)) && <Button size="sm" variant="ghost" disabled={installRunning || pending || busy !== ""} aria-label={C.placedOfferLabel(i.name)} onClick={() => decide(i, "offer")}>{C.placedOffer}</Button>}
+              {repairAllowed && i.state === "removed" && !(i.kind === "agent" && occupied.includes(i.name)) && <Button size="sm" variant="ghost" disabled={installRunning || pending || busy !== ""} aria-label={C.placedOfferLabel(i.name)} onClick={() => decide(i, "offer")}>{C.placedOffer}</Button>}
               <Button size="sm" variant="ghost" disabled={pending || busy !== ""} aria-label={C.placedKeepLabel(i.name)} onClick={() => decide(i, "keep")}>{C.placedKeep}</Button>
             </span>
           </li>

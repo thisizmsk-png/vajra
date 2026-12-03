@@ -86,6 +86,10 @@ pub struct EngineRow {
     pub agents_manual_restore: Vec<String>,
     /// Missing agents needing manual restore before Welcome can continue.
     pub required_agents_manual_restore: Vec<String>,
+    /// Whether the engine ownership check allows placement repair.
+    pub placement_repair_allowed: bool,
+    /// Missing recorded skills with manual restore guidance in Settings.
+    pub skills_manual_restore: Vec<String>,
     /// The agents and skills an engine install placed that are changed or gone since, and that the owner has not kept
     /// as theirs (bhishma L4, L8): each `{ kind, name, state }`. A removed one is never offered again.
     pub placed: Vec<crate::providers::install::engine::placed::Item>,
@@ -117,6 +121,8 @@ pub fn engine_row(installed: bool, installing: bool, interrupted: bool, marks: &
         agents_occupied: Vec::new(),
         agents_manual_restore: Vec::new(),
         required_agents_manual_restore: Vec::new(),
+        placement_repair_allowed: true,
+        skills_manual_restore: Vec::new(),
         placed: Vec::new(),
     }
 }

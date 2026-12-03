@@ -7,7 +7,7 @@ import { Button, Input, Text } from "../../components/ui/base";
 import { S } from "../../strings";
 import { api } from "../ipc";
 import type { PreflightRow } from "../ipc";
-import { ManualAgentRestore, OccupiedAgents, OneClick, Steps } from "../screens/settings/SetupPanel";
+import { ManualRestore, OccupiedAgents, OneClick, Steps } from "../screens/settings/SetupPanel";
 import { Recovered, SandboxSheet, SandboxWarnings } from "../screens/settings/SandboxSheet";
 import type { SandboxResult, SandboxWarning } from "../sandboxContract";
 import { Problem } from "../screens/states";
@@ -298,7 +298,7 @@ export function SafetyBody({ sandbox, hasSandboxChanges, missingSafetyAssets, wa
 export function AgentsBody({ engine, reload }: { engine: EngineRow | null; reload: () => Promise<void> }) {
   if (!engine) return <Text variant="body-sm" muted>{C.checking}</Text>;
   const manualRestore = engine.required_agents_manual_restore ?? engine.agents_manual_restore;
-  if (manualRestore?.length) return <ManualAgentRestore names={manualRestore} />;
+  if (manualRestore?.length) return <ManualRestore names={manualRestore} />;
   const missing = engine.installed && (engine.agents_missing ?? 0) > 0;
   if (!missing) return <Text variant="body-sm" muted>{C.agents.why}</Text>;
   // The same consented install as the engine step: it adds what is absent and replaces nothing.

@@ -233,20 +233,33 @@ pub fn status(home: &Path, data: &Path) -> Vec<Item> {
     let skills = claude.as_ref().map_err(std::io::Error::kind).and_then(|dir| dir.open_dir("skills").map_err(|err| err.kind()));
     let mut out = Vec::new();
     // Only a single plain entry name is ever looked up (a hand-edited record can't point the check elsewhere).
-    let plain = |n: &str| !n.is_empty() && !n.starts_with('.') && !n.contains(['/', '\0']);
-    for (name, e) in r.agents.iter().filter(|(n, e)| !e.mine && plain(n)) {
+    for (name, e) in r.agents.iter().filter(|(n, e)| !e.mine && plain_name(n)) {
         let state = entry_state(&agents, name, |dir| {
             !e.kept && e.sha256.as_ref().is_some_and(|hash| dir.read(name, MAX_FILE).is_ok_and(|bytes| sha256_hex(&bytes) == *hash))
         });
         out.extend(state.map(|state| Item { kind: Which::Agent.word(), name: name.clone(), state }));
     }
-    for (name, e) in r.skills.iter().filter(|(n, e)| !e.mine && plain(n)) {
+    for (name, e) in r.skills.iter().filter(|(n, e)| !e.mine && plain_name(n)) {
         let state = entry_state(&skills, name, |dir| {
             !e.kept && e.contents.as_ref().is_some_and(|contents| dir.open_dir(name).is_ok_and(|root| tree_same(&root, contents)))
         });
         out.extend(state.map(|state| Item { kind: Which::Skill.word(), name: name.clone(), state }));
     }
     out
+}
+
+fn plain_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\0'])
+}
+
+/// Include acknowledged removals when there is no consented repair path.
+pub fn missing_skills(home: &Path, data: &Path) -> Vec<String> {
+    let skills = Dir::open_path(home, super::place::uid())
+        .and_then(|home| home.open_dir_path(&[".claude", "skills"]))
+        .map_err(|e| e.kind());
+    load(data).skills.into_keys()
+        .filter(|name| plain_name(name) && entry_state(&skills, name, |_| false) == Some("removed"))
+        .collect()
 }
 
 fn entry_state(parent: &Result<Dir, std::io::ErrorKind>, name: &str, matches: impl FnOnce(&Dir) -> bool) -> Option<&'static str> {

@@ -142,7 +142,7 @@ pub(crate) fn agent_destination_vacant(home: &std::path::Path, name: &str) -> bo
     restore_dir(home).vacant(name)
 }
 
-pub(crate) fn engine_allows_agent_repair(home: &std::path::Path, data: &std::path::Path) -> bool {
+pub(crate) fn engine_allows_placement_repair(home: &std::path::Path, data: &std::path::Path) -> bool {
     super::place::Place::open_existing(home, data, super::place::uid())
         .is_ok_and(|view| !matches!(view.found(), super::place::Found::UserCopy))
 }
@@ -604,7 +604,7 @@ pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<
     }
     let mut restore: Vec<_> = missing.iter().filter(|name| placed.agents.contains_key(*name)).cloned().collect();
     let scan = workflow_directory(home).and_then(|(workflows, linked)| {
-        let manual = linked || !engine_allows_agent_repair(home, data);
+        let manual = linked || !engine_allows_placement_repair(home, data);
         required_restores(&workflows, if manual { &missing } else { &restore }).map(|required| (required, manual))
     });
     let Some((mut required_restore, manual)) = scan else {
