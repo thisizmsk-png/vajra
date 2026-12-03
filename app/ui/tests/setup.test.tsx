@@ -426,8 +426,9 @@ describe("engine row", () => {
   it.each([
     ["workflows_link", "linked or non-regular Vajra workflow"],
     ["workflows_not_writable", "Make sure ~/.claude/workflows or its existing parent is writable"],
+    ["engine_state_unsafe", "Check that ~/.claude/vajra is a private directory with safe signing files"],
   ])("names a blocked skill and explains %s before Add back", async (reason, guidance) => {
-    panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: true, placement_workflow_block: reason, skills_occupied: ["spec"], placed: [] } });
+    panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: true, placement_repair_block: reason, skills_occupied: ["spec"], placed: [] } });
     expect(await screen.findByText((text) => text.includes("can't restore ~/.claude/skills/spec") && text.includes(guidance))).toBeTruthy();
     expect(screen.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
   });

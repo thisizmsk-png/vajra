@@ -88,8 +88,8 @@ pub struct EngineRow {
     pub required_agents_manual_restore: Vec<String>,
     /// Whether the engine ownership check allows placement repair.
     pub placement_repair_allowed: bool,
-    /// The planner's refusal when the installed workflow destinations cannot be read safely.
-    pub placement_workflow_block: Option<&'static str>,
+    /// A planner refusal that prevents scheduled placement restores.
+    pub placement_repair_block: Option<&'static str>,
     /// Missing managed skills that can be offered again, including acknowledged removals.
     pub skills_to_restore: Vec<String>,
     /// Missing shipped skills whose destination is currently blocked.
@@ -128,7 +128,7 @@ pub fn engine_row(installed: bool, installing: bool, interrupted: bool, marks: &
         agents_manual_restore: Vec::new(),
         required_agents_manual_restore: Vec::new(),
         placement_repair_allowed: true,
-        placement_workflow_block: None,
+        placement_repair_block: None,
         skills_to_restore: Vec::new(),
         skills_occupied: Vec::new(),
         skills_manual_restore: Vec::new(),

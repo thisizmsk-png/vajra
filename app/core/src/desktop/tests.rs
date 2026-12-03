@@ -6201,6 +6201,8 @@ fn the_terminal_line_installs_from_the_bundled_engine_on_a_clean_mac() {
 
 fn app_with_placement_bundle(t: &Tmp) -> App {
     use crate::providers::install::engine::{bundle, pack, Pin};
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(t.home().join(".claude/vajra"), fs::Permissions::from_mode(0o700)).unwrap();
     let mut app = t.app();
     let root = t.0.join("restore-bundle-source");
     let mut files = std::collections::BTreeMap::new();
@@ -6417,6 +6419,7 @@ fn setup_placed_audit_refuses_linked_directories_and_logs() {
 
     fs::remove_file(&state).unwrap();
     fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
     let log = state.join("audit.log");
     fs::hard_link(&outside_log, &log).unwrap();
     app.setup_placed("agent", "bhima.md", "keep").unwrap();
@@ -6541,7 +6544,7 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     fs::write(&dotfiles_workflow, "agentType: 'arjuna'").unwrap();
     std::os::unix::fs::symlink(&dotfiles_workflow, &workflow).unwrap();
     let linked = app.setup_list().unwrap()["engine"].clone();
-    assert_eq!(linked["placement_workflow_block"], json!("workflows_link"));
+    assert_eq!(linked["placement_repair_block"], json!("workflows_link"));
     assert_eq!(linked["skills_to_restore"], json!([]));
     assert_eq!(linked["skills_occupied"], json!(["spec"]));
     assert_eq!(code(&app.setup_placed("skill", "spec", "offer").unwrap_err()), "workflows_link");
@@ -6557,7 +6560,7 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     let stale = app.setup_list().unwrap()["engine"].clone();
     let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
     fs::set_permissions(workflows, writable.clone()).unwrap();
-    assert_eq!(stale["placement_workflow_block"], json!("workflows_not_writable"));
+    assert_eq!(stale["placement_repair_block"], json!("workflows_not_writable"));
     assert_eq!(stale["skills_occupied"], json!(["spec"]));
     assert_eq!(stale["skills_to_restore"], json!([]));
     assert_eq!(code(&error), "workflows_not_writable");
@@ -6568,7 +6571,7 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     fs::set_permissions(workflows, fs::Permissions::from_mode(0o500)).unwrap();
     let matching = app.setup_list().unwrap()["engine"].clone();
     fs::set_permissions(workflows, writable).unwrap();
-    assert_eq!(matching["placement_workflow_block"], Value::Null);
+    assert_eq!(matching["placement_repair_block"], Value::Null);
     assert_eq!(matching["skills_occupied"], json!([]));
     assert_eq!(matching["skills_to_restore"], json!(["spec"]));
 
@@ -6587,13 +6590,27 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     let pending = app.setup_list().unwrap()["engine"].clone();
     let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
     fs::set_permissions(workflows, writable).unwrap();
-    assert_eq!(pending["placement_workflow_block"], json!("workflows_not_writable"));
+    assert_eq!(pending["placement_repair_block"], json!("workflows_not_writable"));
     assert_eq!(pending["skills_occupied"], json!(["spec"]));
     assert_eq!(pending["skills_to_restore"], json!([]));
     assert_eq!(code(&error), "workflows_not_writable");
     assert!(placed::load(&data).skills["spec"].mine);
     assert_eq!(app.setup_list().unwrap()["engine"]["skills_to_restore"], json!(["spec"]));
     destination.roll_back(&journal).unwrap();
+
+    let state = t.home().join(".claude/vajra");
+    let physical_state = t.home().join("real-vajra-state");
+    fs::rename(&state, &physical_state).unwrap();
+    std::os::unix::fs::symlink(&physical_state, &state).unwrap();
+    let unsafe_state = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(unsafe_state["placement_repair_block"], json!("engine_state_unsafe"));
+    assert_eq!(unsafe_state["skills_to_restore"], json!([]));
+    assert_eq!(unsafe_state["skills_occupied"], json!(["spec"]));
+    assert_eq!(code(&app.setup_placed("skill", "spec", "offer").unwrap_err()), "engine_state_unsafe");
+    assert!(placed::load(&data).skills["spec"].mine);
+    fs::remove_file(&state).unwrap();
+    fs::rename(&physical_state, &state).unwrap();
+    assert_eq!(app.setup_list().unwrap()["engine"]["skills_to_restore"], json!(["spec"]));
 
     fs::rename(skills, &physical).unwrap();
     let claude = skills.parent().unwrap();

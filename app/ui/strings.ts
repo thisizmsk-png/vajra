@@ -1602,9 +1602,10 @@ export const S = {
     restoreSkills: "Removed bundled skills",
     agentDestinationOccupied: (path: string) => `Repair can't add the agent at ${path}. Make sure the agent path is clear and the agents and skills folders are writable. If either folder is missing, check that its parent is writable, then check again.`,
     skillDestinationOccupied: (path: string) => `Repair can't add the skill at ${path}. Make sure the path is clear and the skills folder is writable. If that folder is missing, make sure its parent is writable, then check again.`,
-    restoreWorkflowBlocked: (path: string, reason: string) => {
+    restoreRepairBlocked: (path: string, reason: string) => {
       const fix = reason === "workflows_link" ? "Clear the linked or non-regular Vajra workflow from ~/.claude/workflows"
         : reason === "workflows_not_writable" ? "Make sure ~/.claude/workflows or its existing parent is writable"
+        : reason === "engine_state_unsafe" ? "Check that ~/.claude/vajra is a private directory with safe signing files"
         : "Make sure ~/.claude/workflows is accessible and its Vajra workflows are readable regular files";
       return `Repair can't restore ${path} yet. ${fix}, then check again.`;
     },

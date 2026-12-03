@@ -355,10 +355,10 @@ function Row({ row, reload }: { row: SetupRow; reload: () => Promise<void> }) {
 
 /** The engine-scripts row. Its state chip reuses the harness states' colours: broken is broken, installing and missing
  * read as manual. Once the security review turns the gate on (`one_click`), the same one-click sheet as a harness. */
-export function OccupiedAgents({ names, workflowBlock }: { names: string[]; workflowBlock?: string }) {
+export function OccupiedAgents({ names, repairBlock }: { names: string[]; repairBlock?: string }) {
   return <>{names.map((name) => {
     const path = C.placedPath("agent", name);
-    return <Text key={name} variant="body-sm">{workflowBlock ? C.restoreWorkflowBlocked(path, workflowBlock) : C.agentDestinationOccupied(path)}</Text>;
+    return <Text key={name} variant="body-sm">{repairBlock ? C.restoreRepairBlocked(path, repairBlock) : C.agentDestinationOccupied(path)}</Text>;
   })}</>;
 }
 
@@ -408,14 +408,14 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
           )}
         </div>
       )}
-      <OccupiedAgents names={occupied} workflowBlock={engine.placement_workflow_block} />
+      <OccupiedAgents names={occupied} repairBlock={engine.placement_repair_block} />
       {occupiedSkills.map((name) => {
         const path = C.placedPath("skill", name);
-        return <Text key={name} variant="body-sm">{engine.placement_workflow_block ? C.restoreWorkflowBlocked(path, engine.placement_workflow_block) : C.skillDestinationOccupied(path)}</Text>;
+        return <Text key={name} variant="body-sm">{engine.placement_repair_block ? C.restoreRepairBlocked(path, engine.placement_repair_block) : C.skillDestinationOccupied(path)}</Text>;
       })}
       <ManualRestore names={manualRestore} />
       <ManualRestore kind="skill" names={engine.skills_manual_restore ?? []} />
-      {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} skillsToRestore={skillsToRestore} planRevision={JSON.stringify([placementRevision, occupied, occupiedSkills, engine.placement_workflow_block])} placementPending={placementPending} onPlacementPending={setPlacementPending} onInstallRunning={setInstallRunning} />}
+      {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} skillsToRestore={skillsToRestore} planRevision={JSON.stringify([placementRevision, occupied, occupiedSkills, engine.placement_repair_block])} placementPending={placementPending} onPlacementPending={setPlacementPending} onInstallRunning={setInstallRunning} />}
       {placed.length > 0 && <Placed items={placed} reload={reload} offered={() => setPlacementRevision((revision) => revision + 1)} pending={placementPending} onPending={setPlacementPending} eligibleAgents={eligibleAgents} eligibleSkills={eligibleSkills} installRunning={installRunning} />}
     </section>
   );

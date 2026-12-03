@@ -196,7 +196,7 @@ fn key_exists(home: &Path) -> bool {
 /// the key is never opened. A planted temp key (which the installer would follow), a key that isn't a single regular
 /// file of 64 or 65 bytes (which the installer would replace), or a state folder that isn't the user's own 0700 folder
 /// are each refused.
-fn state_safe(home: &Path, uid: u32) -> Result<(), &'static str> {
+pub(crate) fn state_safe(home: &Path, uid: u32) -> Result<(), &'static str> {
     let vajra = home.join(".claude/vajra");
     use std::os::unix::fs::MetadataExt;
     match std::fs::symlink_metadata(&vajra) {

@@ -1398,7 +1398,7 @@ impl App {
         l.engine.command = line.command;
         let repair = self.placement_restore_bundle();
         let shipped = repair.as_ref().map(|(shipped, _)| shipped);
-        let workflow_block = repair.as_ref().and_then(|(_, block)| *block);
+        let repair_block = repair.as_ref().and_then(|(_, block)| *block);
         if let Some(missing) = extras::agents_missing(&self.home, &self.data, shipped) {
             l.engine.agents_missing = Some(missing.count);
             l.engine.agents_to_restore = missing.restore;
@@ -1411,7 +1411,7 @@ impl App {
                 extras::recorded_agent_restores(&self.home, &self.data, bundle);
         }
         l.engine.placement_repair_allowed = shipped.is_some();
-        l.engine.placement_workflow_block = workflow_block;
+        l.engine.placement_repair_block = repair_block;
         for (restore, manual) in [
             (&mut l.engine.agents_to_restore, &mut l.engine.agents_manual_restore),
             (&mut l.engine.required_agents_to_restore, &mut l.engine.required_agents_manual_restore),
@@ -1421,7 +1421,7 @@ impl App {
             *restore = available;
             manual.extend(unavailable);
         }
-        if !l.engine.agents_to_restore.is_empty() && (workflow_block.is_some() || !placed::engine_destination_writable(&self.home)) {
+        if !l.engine.agents_to_restore.is_empty() && (repair_block.is_some() || !placed::engine_destination_writable(&self.home)) {
             l.engine.agents_occupied.append(&mut l.engine.agents_to_restore);
             l.engine.agents_occupied.sort();
             l.engine.agents_occupied.dedup();
@@ -1430,7 +1430,7 @@ impl App {
         let (available, unavailable) = placed::missing_skills(&self.home, &self.data).into_iter()
             .partition::<Vec<_>, _>(|name| shipped.is_some_and(|bundle| bundle.skills.contains_key(name)));
         (l.engine.skills_to_restore, l.engine.skills_occupied) = available.into_iter()
-            .partition(|name| workflow_block.is_none() && placed::skill_destination_vacant(&self.home, name));
+            .partition(|name| repair_block.is_none() && placed::skill_destination_vacant(&self.home, name));
         l.engine.skills_manual_restore = unavailable;
         l.engine.placed = placed::status(&self.home, &self.data);
         (l.engine.line, l.engine.reason) = match line.source {
@@ -1461,7 +1461,7 @@ impl App {
     }
 
     fn placement_restore_bundle(&self) -> Option<(crate::providers::install::engine::extras::Shipped, Option<&'static str>)> {
-        use crate::providers::install::engine::{bundle, extras, place, workflows, Pin};
+        use crate::providers::install::engine::{bundle, extras, flow, place, workflows, Pin};
         if !Self::engine_gate() {
             return None;
         }
@@ -1476,8 +1476,10 @@ impl App {
         #[cfg(test)]
         let pin = self.restore_bundle_pin.as_ref().unwrap_or(pin);
         let engine = bundle::load(&resources, pin).ok()?;
-        let workflow_block = destination.workflows_snapshot(uid, &workflows::shipped(&engine)).err();
-        Some((extras::shipped(&engine), workflow_block))
+        let repair_block = flow::state_safe(&self.home, uid)
+            .and_then(|()| destination.workflows_snapshot(uid, &workflows::shipped(&engine)).map(|_| ()))
+            .err();
+        Some((extras::shipped(&engine), repair_block))
     }
 
     /// The terminal registry's liveness check (main.rs owns the registry). D7: the engine install counts a live user
@@ -1596,6 +1598,7 @@ impl App {
             }
             if let Some((_, Some(reason))) = repair {
                 let detail = match reason {
+                    "engine_state_unsafe" => "Check that the Vajra signing state is a private directory before choosing Add back.",
                     "workflows_link" => "Clear the linked or non-regular Vajra workflow before choosing Add back.",
                     "workflows_not_writable" => "Make sure the workflows folder or its existing parent is writable before choosing Add back.",
                     _ => "Make sure the installed Vajra workflows are accessible before choosing Add back.",
