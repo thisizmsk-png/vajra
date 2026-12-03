@@ -401,7 +401,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
           {embedded?.intro}
           {!embedded && ctx.setup && <SetupStep href={setupHref} next={ctx.setupNext ?? "other"} />}
 
-          {st && !available && st.fix && <OffFix fix={st.fix} href={st.action === "open_setup" ? recoveryHref : undefined} />}
+          {st && !available && st.fix && <OffFix fix={st.fix} href={st.action === "open_setup" ? recoveryHref : undefined} recheck={readStatus} error={loadErr} />}
           {agents && <SubAgentList agents={agents} />}
           <div role="log" aria-label={S.dg.transcript} aria-live="polite" className="v-dgv__log">
             {shown.length === 0 && !showEcho && st && (
@@ -480,11 +480,21 @@ function SetupStep({ href, next }: { href: string; next: string }) {
 
 /** M1: the Director-General can't answer now. The status says why (in the header) and what to do, read before anyone
  *  types; `href` opens the setup step that fixes it. */
-function OffFix({ fix, href }: { fix: string; href?: string }) {
+function OffFix({ fix, href, recheck, error }: { fix: string; href?: string; recheck: () => Promise<void>; error: string }) {
+  const [checking, setChecking] = useState(false);
+  const retry = async () => {
+    setChecking(true);
+    try { await recheck(); }
+    finally { setChecking(false); }
+  };
   return (
     <p className="v-dgv__setup" role="status">
       <span>{fix}</span>
       {href && <a className="v-dgv__link" href={href}>{S.dg.setup.open}</a>}
+      <Button size="sm" variant="ghost" disabled={checking} onClick={() => void retry()}>
+        {checking ? S.welcome.checking : S.home.preflightRetry}
+      </Button>
+      {error && <span>{error}</span>}
     </p>
   );
 }

@@ -246,7 +246,7 @@ mod tests {
         let hooks = rows.iter().find(|r| r.name == "hooks registered").unwrap();
         assert!(!hooks.ok && !hooks.advisory && hooks.detail.contains("disabled all hooks"), "{hooks:?}");
 
-        std::fs::write(&settings, r#"{"disableAllHooks":false}"#).unwrap();
+        std::fs::write(&settings, format!(r#"{{"extra":"{}","disableAllHooks":false}}"#, "x".repeat(1024 * 1024))).unwrap();
         let rows = run(&allow, &bridge, std::slice::from_ref(&home));
         assert!(probed.exists());
         assert!(rows.iter().any(|r| r.name == "codex" && r.ok && r.advisory));

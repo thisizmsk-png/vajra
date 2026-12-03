@@ -588,8 +588,14 @@ pub fn hooks_disabled(home: &Path) -> bool {
 
 /// Read the effective settings for preflight. Claude Code can use a linked file; the editor still refuses to replace it.
 pub(crate) fn effective_hooks_disabled(home: &Path) -> Result<bool, ()> {
-    use std::io::Read;
+    use std::io::BufReader;
     use std::os::unix::fs::OpenOptionsExt;
+
+    #[derive(Deserialize)]
+    struct HookSettings {
+        #[serde(rename = "disableAllHooks", default)]
+        disabled: Value,
+    }
 
     let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(home.join(SETTINGS)) {
         Ok(file) => file,
@@ -599,13 +605,9 @@ pub(crate) fn effective_hooks_disabled(home: &Path) -> Result<bool, ()> {
     if !file.metadata().map_err(|_| ())?.is_file() {
         return Err(());
     }
-    let mut bytes = Vec::new();
-    file.take(SETTINGS_CAP + 1).read_to_end(&mut bytes).map_err(|_| ())?;
-    if bytes.len() as u64 > SETTINGS_CAP {
-        return Err(());
-    }
-    let settings: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|_| ())?;
-    Ok(settings.get(HOOKS_OFF).is_some_and(|v| v != &Value::Bool(false) && !v.is_null()))
+    // The editor cap limits what Vajra will copy or replace. This read ignores unrelated settings while parsing.
+    let settings: HookSettings = serde_json::from_reader(BufReader::new(file)).map_err(|_| ())?;
+    Ok(settings.disabled != Value::Bool(false) && !settings.disabled.is_null())
 }
 
 /// The doctor's verdict, then the settings file's own: with every hook turned off, the hooks verdict is false and a

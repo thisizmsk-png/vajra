@@ -135,6 +135,18 @@ describe("Director-General conversation", () => {
     expect(screen.queryByRole("button", { name: S.sandbox.turnOn })).toBeNull();
   });
 
+  it("rechecks availability without losing an existing draft or transcript", async () => {
+    let ready = false;
+    mount({ lead_status: () => ready ? status() : status({ available: false, read_only_reason: "Engine self-check failed", fix: "Repair the engine self-check.", action: "open_setup" }) });
+    expect(await screen.findByText("Two tasks: the limiter and the docs.")).toBeTruthy();
+    fireEvent.change(composer(), { target: { value: "Is it ready?" } });
+    ready = true;
+    fireEvent.click(screen.getByRole("button", { name: S.home.preflightRetry }));
+    await waitFor(() => expect(screen.getByRole("button", { name: S.dg.send }).getAttribute("aria-disabled")).not.toBe("true"));
+    expect((composer() as HTMLTextAreaElement).value).toBe("Is it ready?");
+    expect(screen.getByText("Two tasks: the limiter and the docs.")).toBeTruthy();
+  });
+
   it("New conversation starts the next generation on an empty transcript, and is off while it is thinking", async () => {
     const { f } = mount({ new_conversation: { project_id: "p_X", generation: 4, stream: "orchestrator-p_X-g4" } });
     await screen.findByRole("log", { name: S.dg.transcript });
