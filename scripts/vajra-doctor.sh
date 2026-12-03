@@ -61,7 +61,7 @@ system_python_configured() {
 # check. Keep only bundled-agent entries for later restore guidance.
 authenticated_agent_digests() {
   [ -x "$PYTHON3" ] || return 1
-  "$PYTHON3" -I - "$HOME" "$1" <<'PY'
+  "$PYTHON3" -I - "$HOME" "$1" "$2" <<'PY'
 import hashlib
 import hmac
 import json
@@ -71,6 +71,18 @@ import stat
 import sys
 
 dirs = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+def open_config(home, physical):
+    if not physical:
+        return os.open(".claude", dirs, dir_fd=os.open(home, dirs))
+    fd = os.open("/", dirs)
+    for name in filter(None, physical.split("/")):
+        try:
+            child = os.open(name, dirs, dir_fd=fd)
+        finally:
+            os.close(fd)
+        fd = child
+    return fd
 
 def read_at(directory, name, cap, *, allowed_modes=None):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
@@ -86,7 +98,7 @@ def read_at(directory, name, cap, *, allowed_modes=None):
         return data
 
 try:
-    claude = os.open(".claude", dirs, dir_fd=os.open(sys.argv[1], dirs))
+    claude = open_config(sys.argv[1], sys.argv[3])
     state = os.open("vajra", dirs, dir_fd=claude)
     checkout = sys.argv[2]
     if checkout:
@@ -116,16 +128,29 @@ PY
 # through links, or onto any existing destination entry.
 safe_agent_restore() {
   [ -x "$PYTHON3" ] || return 1
-  "$PYTHON3" -I - "$HOME" "$1" "$2" "$3" "$4" <<'PY'
+  "$PYTHON3" -I - "$HOME" "$1" "$2" "$3" "$4" "$5" <<'PY'
 import hashlib
 import os
 import stat
 import sys
 
-home, name, expected, checkout, destination = sys.argv[1:]
+home, name, expected, checkout, destination, configuration = sys.argv[1:]
 dirs = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+def open_config(home, physical):
+    if not physical:
+        return os.open(".claude", dirs, dir_fd=os.open(home, dirs))
+    fd = os.open("/", dirs)
+    for name in filter(None, physical.split("/")):
+        try:
+            child = os.open(name, dirs, dir_fd=fd)
+        finally:
+            os.close(fd)
+        fd = child
+    return fd
+
 try:
-    claude = os.open(".claude", dirs, dir_fd=os.open(home, dirs))
+    claude = open_config(home, configuration)
     if destination:
         agents = os.open(destination, dirs)
     else:
@@ -235,6 +260,7 @@ AGENTS_DIR="${HOME}/.claude/agents"
 REQ="$(required_agents "$SKILL/workflows" | tr '\n' ' ')"; REQ="${REQ% }"
 MISS="$(missing_agents "$REQ" "$AGENTS_DIR")"
 linked_checkout=""
+linked_config=""
 agent_digests=""
 restore_python=0
 if [ -n "$MISS" ] && [ "$key_mode_ok" = 1 ] && system_python_configured && "$PYTHON3" -I -c 'pass' >/dev/null 2>&1; then
@@ -242,7 +268,12 @@ if [ -n "$MISS" ] && [ "$key_mode_ok" = 1 ] && system_python_configured && "$PYT
   if [ -L "$SKILL" ] || [ -L "${SKILL%/*}" ]; then
     linked_checkout="$(cd -P -- "$SKILL" 2>/dev/null && pwd -P)" || linked_checkout=""
   fi
-  agent_digests="$(authenticated_agent_digests "$linked_checkout")" || agent_digests=""
+  if [ -L "$HOME/.claude" ]; then
+    linked_config="$(cd -P -- "$HOME/.claude" 2>/dev/null && pwd -P)" || linked_config=""
+  fi
+  if [ ! -L "$HOME/.claude" ] || [ -n "$linked_config" ]; then
+    agent_digests="$(authenticated_agent_digests "$linked_checkout" "$linked_config")" || agent_digests=""
+  fi
 fi
 if [ -f "$SKILL/hooks/session-start.sh" ]; then
   if problems="$(bash "$SKILL/hooks/session-start.sh" --check 2>&1)" && [ -z "$problems" ]; then
@@ -322,16 +353,18 @@ else
     if [ -L "$AGENTS_DIR" ]; then
       linked_agents="$(cd -P -- "$AGENTS_DIR" 2>/dev/null && pwd -P)" || linked_agents=""
     fi
+    restore_source="${linked_checkout:-${linked_config:-$HOME/.claude}/skills/vajra}/bundled-agents"
+    restore_destination="${linked_config:-$HOME/.claude}/agents"
     for agent in $MISS; do
       [ "$integrity_ok" = 1 ] && [ -n "$agent_digests" ] || break
       expected="$(printf '%s\n' "$agent_digests" | jq -er --arg p "bundled-agents/$agent.md" '.[$p] | strings')" || continue
-      safe_agent_restore "$agent.md" "$expected" "$linked_checkout" "$linked_agents" || continue
+      safe_agent_restore "$agent.md" "$expected" "$linked_checkout" "$linked_agents" "$linked_config" || continue
       if [ -n "$linked_agents" ]; then
-        printf '      Restore %s manually from the verified source. Check that the agents link still points to the real folder %q and that the destination is clear, then copy only %q to %q.\n' "$agent" "$linked_agents" "${linked_checkout:-$SKILL}/bundled-agents/$agent.md" "$linked_agents/$agent.md"
+        printf '      Restore %s manually from the verified source. Check that the agents link still points to the real folder %q and that the destination is clear, then copy only %q to %q.\n' "$agent" "$linked_agents" "$restore_source/$agent.md" "$linked_agents/$agent.md"
         continue
       fi
-      if [ -n "$linked_checkout" ]; then
-        printf '      Restore %s manually from the verified checkout. Check that the source and destination have not changed, then copy only %q to %q. Create the agents folder if needed.\n' "$agent" "$linked_checkout/bundled-agents/$agent.md" "$AGENTS_DIR/$agent.md"
+      if [ -n "$linked_checkout" ] || [ -n "$linked_config" ]; then
+        printf '      Restore %s manually from the verified checkout. Check that the source and destination have not changed, then copy only %q to %q. Create the agents folder if needed.\n' "$agent" "$restore_source/$agent.md" "$restore_destination/$agent.md"
         continue
       fi
       source="$SKILL/bundled-agents/$agent.md"

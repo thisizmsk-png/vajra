@@ -267,6 +267,23 @@ check "doctor names the physical verified source when the skills folder is linke
 rm "$skills_dir"
 mv "$TEST_HOME/linked-skills" "$skills_dir"
 
+mv "$HOME/.claude" "$TEST_HOME/linked-config"
+ln -s "$TEST_HOME/linked-config" "$HOME/.claude"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"PASS  integrity:"* && "$out" == *"Restore arjuna manually from the verified checkout."* &&
+  "$out" == *"linked-config/skills/vajra/bundled-agents/arjuna.md"*"/linked-config/agents/arjuna.md"* &&
+  "$out" != *"Restore arjuna in Terminal:"* ]]
+check "doctor names the verified physical paths when the Claude configuration is linked" $?
+mv "$SKILL/bundled-agents/arjuna.md" "$TEST_HOME/linked-config-arjuna.md"
+ln -s "$TEST_HOME/linked-config-arjuna.md" "$SKILL/bundled-agents/arjuna.md"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" != *"Restore arjuna manually"* && "$out" != *"Restore arjuna in Terminal:"* ]]
+check "doctor refuses a linked bundled source inside a linked configuration" $?
+rm "$SKILL/bundled-agents/arjuna.md"
+mv "$TEST_HOME/linked-config-arjuna.md" "$SKILL/bundled-agents/arjuna.md"
+rm "$HOME/.claude"
+mv "$TEST_HOME/linked-config" "$HOME/.claude"
+
 [ -n "$restore" ] && bash -c "$restore" && cmp -s "$SKILL/bundled-agents/arjuna.md" "$HOME/.claude/agents/arjuna.md" &&
   [ ! -e "$HOME/.claude/agents/bhishma.md" ]; check "doctor terminal repair restores only the named bundled agent" $?
 mkdir -p "$HOME/.claude/agents"
