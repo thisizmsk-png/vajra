@@ -181,6 +181,15 @@ out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
 [[ "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor refuses a dangling destination link" $?
 rm "$HOME/.claude/agents/arjuna.md"
 
+mv "$SKILL" "$TEST_HOME/linked-checkout"
+ln -s "$TEST_HOME/linked-checkout" "$SKILL"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"PASS  integrity:"* && "$out" == *"Restore arjuna manually from the verified checkout."* &&
+  "$out" == *"linked-checkout/bundled-agents/arjuna.md"* && "$out" != *"Restore arjuna in Terminal:"* ]];
+check "doctor gives a named manual restore from a verified linked checkout without a copy command" $?
+rm "$SKILL"
+mv "$TEST_HOME/linked-checkout" "$SKILL"
+
 [ -n "$restore" ] && bash -c "$restore" && cmp -s "$SKILL/bundled-agents/arjuna.md" "$HOME/.claude/agents/arjuna.md" &&
   [ ! -e "$HOME/.claude/agents/bhishma.md" ]; check "doctor terminal repair restores only the named bundled agent" $?
 mkdir -p "$HOME/.claude/agents"

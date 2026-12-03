@@ -1270,11 +1270,20 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(isOpen(W.agents.title)).toBe(false);
   });
 
-  it("names the occupied agent destination without offering an empty repair", async () => {
+  it("refreshes consent after an occupied agent destination is cleared", async () => {
+    const refreshHash = "ab".repeat(32);
+    const repairPlan = (hash: string, agents: string[]) => ({
+      ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents, skills: [] } },
+    });
+    let cleared = false;
+    let finishPlan!: () => void;
+    const refreshed = new Promise<void>((resolve) => { finishPlan = resolve; });
     boot({
       engine: engineRow(true, { agents_missing: 1, agents_occupied: ["arjuna.md"] }), sandbox: SBX_ON,
       extra: {
-        setup_plan: { ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents: [], skills: [] } } },
+        setup_plan: () => cleared ? refreshed.then(() => repairPlan(refreshHash, ["arjuna.md"])) : repairPlan(ENGINE_PLAN.plan.hash, []),
+        setup_consent: { token: "token" },
+        setup_run: { report: { outcome: "installed", exit: 0 } },
       },
     });
     await pickFirstRepo();
@@ -1282,6 +1291,16 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(within(rowHead(W.agents.title)).getByText(W.agents.missingSummary(1))).toBeTruthy();
     expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
     expect(screen.queryByRole("button", { name: S.setup.placedOfferLabel("arjuna.md") })).toBeNull();
+    await waitFor(() => expect(count("setup_plan")).toBe(1));
+    cleared = true;
+    world.engine = engineRow(true, { agents_missing: 1, agents_occupied: [] });
+    await focusWindow();
+    await waitFor(() => expect(count("setup_plan")).toBe(2));
+    expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+    expect(count("setup_consent")).toBe(0);
+    finishPlan();
+    fireEvent.click(await screen.findByRole("button", { name: W.agents.add }));
+    await waitFor(() => expect(f.calls.find((call) => call.cmd === "setup_consent")?.args).toEqual({ id: "engine", hash: refreshHash }));
   });
 
   it("all five ready: every step is closed, one line says so, and the way on is the Director-General", async () => {

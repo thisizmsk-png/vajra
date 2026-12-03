@@ -46,7 +46,7 @@ AGENTS_FIX="in Vajra Desktop, open Settings > Providers > Set up. For a removed 
 # check. Keep only bundled-agent entries for later restore guidance.
 authenticated_agent_digests() {
   [ -x "$PYTHON3" ] || return 1
-  "$PYTHON3" -I - "$HOME" <<'PY'
+  "$PYTHON3" -I - "$HOME" "$1" <<'PY'
 import hashlib
 import hmac
 import json
@@ -71,8 +71,12 @@ def read_at(directory, name, cap):
 try:
     claude = os.open(".claude", dirs, dir_fd=os.open(sys.argv[1], dirs))
     state = os.open("vajra", dirs, dir_fd=claude)
-    skills = os.open("skills", dirs, dir_fd=claude)
-    skill = os.open("vajra", dirs, dir_fd=skills)
+    checkout = sys.argv[2]
+    if checkout:
+        skill = os.open(checkout, dirs)
+    else:
+        skills = os.open("skills", dirs, dir_fd=claude)
+        skill = os.open("vajra", dirs, dir_fd=skills)
     key = b"".join(read_at(state, ".hmac-key", 256).split())
     signature = b"".join(read_at(state, "manifest.sig", 256).split())
     manifest = read_at(skill, "manifest.json", 8 << 20)
@@ -95,13 +99,13 @@ PY
 # through links, or onto any existing destination entry.
 safe_agent_restore() {
   [ -x "$PYTHON3" ] || return 1
-  "$PYTHON3" -I - "$HOME" "$1" "$2" <<'PY'
+  "$PYTHON3" -I - "$HOME" "$1" "$2" "$3" <<'PY'
 import hashlib
 import os
 import stat
 import sys
 
-home, name, expected = sys.argv[1:]
+home, name, expected, checkout = sys.argv[1:]
 dirs = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 try:
     claude = os.open(".claude", dirs, dir_fd=os.open(home, dirs))
@@ -116,9 +120,12 @@ try:
             pass
         else:
             sys.exit(1)
-    source_dir = claude
-    for part in ("skills", "vajra", "bundled-agents"):
-        source_dir = os.open(part, dirs, dir_fd=source_dir)
+    if checkout:
+        skill = os.open(checkout, dirs)
+    else:
+        skills = os.open("skills", dirs, dir_fd=claude)
+        skill = os.open("vajra", dirs, dir_fd=skills)
+    source_dir = os.open("bundled-agents", dirs, dir_fd=skill)
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source_dir)
     with os.fdopen(fd, "rb") as source:
         info = os.fstat(fd)
@@ -198,7 +205,11 @@ else
 fi
 if [ -f "$SKILL/manifest.json.sig" ]; then warn "legacy shipped manifest.json.sig present; it is ignored (signatures live in ~/.claude/vajra/manifest.sig)"; fi
 integrity_ok=0
-agent_digests="$(authenticated_agent_digests)" || agent_digests=""
+linked_checkout=""
+if [ -L "$SKILL" ]; then
+  linked_checkout="$(cd -P -- "$SKILL" 2>/dev/null && pwd -P)" || linked_checkout=""
+fi
+agent_digests="$(authenticated_agent_digests "$linked_checkout")" || agent_digests=""
 if [ -f "$SKILL/hooks/session-start.sh" ]; then
   if problems="$(bash "$SKILL/hooks/session-start.sh" --check 2>&1)" && [ -z "$problems" ]; then
     integrity_ok=1
@@ -274,7 +285,11 @@ else
     for agent in $MISS; do
       [ "$integrity_ok" = 1 ] && [ -n "$agent_digests" ] || break
       expected="$(printf '%s\n' "$agent_digests" | jq -er --arg p "bundled-agents/$agent.md" '.[$p] | strings')" || continue
-      safe_agent_restore "$agent.md" "$expected" || continue
+      safe_agent_restore "$agent.md" "$expected" "$linked_checkout" || continue
+      if [ -n "$linked_checkout" ]; then
+        printf '      Restore %s manually from the verified checkout. Check that the source and destination have not changed, then copy only %q to %q. Create the agents folder if needed.\n' "$agent" "$linked_checkout/bundled-agents/$agent.md" "$AGENTS_DIR/$agent.md"
+        continue
+      fi
       source="$SKILL/bundled-agents/$agent.md"
       if [ "$restore_note" = 0 ]; then
         printf '%s\n' '      The paths below passed checks when this doctor ran. The copy opens them again. Run the doctor again if the paths or files change.'

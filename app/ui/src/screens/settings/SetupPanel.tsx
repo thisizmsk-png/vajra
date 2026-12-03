@@ -117,7 +117,7 @@ function EngineFacts({ p }: { p: SetupPlan }) {
 /** `guided` (the setup flow): the plan is read as soon as the sheet shows (reading it changes nothing), so installing is
  * one click; the sheet says in a sentence what will be added, and the exact command, hash and file lists are under
  * Details, there before the click. `label` names the button. Settings leaves both out and shows everything. */
-export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], chooseAgentFirst = false, placementRevision = 0, placementPending = false, onPlacementPending, onInstallRunning }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; chooseAgentFirst?: boolean; placementRevision?: number; placementPending?: boolean; onPlacementPending?: (pending: boolean) => void; onInstallRunning?: (running: boolean) => void }) {
+export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], chooseAgentFirst = false, planRevision = 0, placementPending = false, onPlacementPending, onInstallRunning }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; chooseAgentFirst?: boolean; planRevision?: number | string; placementPending?: boolean; onPlacementPending?: (pending: boolean) => void; onInstallRunning?: (running: boolean) => void }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const [restoring, setRestoring] = useState(false);
   const [restoreError, setRestoreError] = useState("");
@@ -125,7 +125,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
   const out = useOutput(`setup-${row.id}`, s.at === "running");
   const eng = row.engine === true;
   const auto = useRef(false);
-  const seenPlacement = useRef(placementRevision);
+  const seenRevision = useRef(planRevision);
   const planRequest = useRef(0);
   useEffect(() => {
     if (!guided || auto.current) return;
@@ -148,12 +148,12 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
     });
   };
   useEffect(() => {
-    if (seenPlacement.current === placementRevision || s.at === "running") return;
-    seenPlacement.current = placementRevision;
+    if (seenRevision.current === planRevision || s.at === "running" || (guided && s.at === "done")) return;
+    seenRevision.current = planRevision;
     if (s.at !== "idle") plan();
-    // Refresh once per saved Add back choice.
+    // Refresh when a saved choice or a changed destination invalidates the plan.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [placementRevision, s.at]);
+  }, [guided, planRevision, s.at]);
   const install = async (p: SetupPlan) => {
     onInstallRunning?.(true);
     setS({ at: "running", plan: p });
@@ -257,7 +257,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
       <div className="v-setup__guided">
         {s.at === "plan" && !p.needs_admin && (!chooseAgentFirst || (e?.agents.length ?? 0) > 0) && (
           <div className="v-setup__actions">
-            <Button size="sm" variant="primary" disabled={restoring} onClick={() => install(p)} data-autofocus>{label ?? verb}</Button>
+            <Button size="sm" variant="primary" disabled={restoring || seenRevision.current !== planRevision} onClick={() => install(p)} data-autofocus>{label ?? verb}</Button>
             {e && <Text as="span" variant="body-sm" muted>{C.guidedAdds(e.agents.length, e.skills.length)}</Text>}
           </div>
         )}
@@ -288,7 +288,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
       {p.needs_admin && <Text variant="body-sm">{C.admin[p.needs_admin.reason] ?? C.admin.not_writable}</Text>}
       {s.at === "plan" && !p.needs_admin && (
         <div className="v-setup__actions">
-          <Button size="sm" disabled={restoring || placementPending || seenPlacement.current !== placementRevision} onClick={() => install(p)}>{verb}</Button>
+          <Button size="sm" disabled={restoring || placementPending || seenRevision.current !== planRevision} onClick={() => install(p)}>{verb}</Button>
           <Text as="span" variant="body-sm" muted>{C.consentHint}</Text>
         </div>
       )}
@@ -374,7 +374,7 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
         </div>
       )}
       <OccupiedAgents names={occupied} />
-      {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} placementRevision={placementRevision} placementPending={placementPending} onPlacementPending={setPlacementPending} onInstallRunning={setInstallRunning} />}
+      {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} planRevision={placementRevision} placementPending={placementPending} onPlacementPending={setPlacementPending} onInstallRunning={setInstallRunning} />}
       {placed.length > 0 && <Placed items={placed} reload={reload} offered={() => setPlacementRevision((revision) => revision + 1)} pending={placementPending} onPending={setPlacementPending} occupied={occupied} installRunning={installRunning} />}
     </section>
   );
