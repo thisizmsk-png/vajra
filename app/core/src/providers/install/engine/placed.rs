@@ -18,7 +18,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::extras::{self, Added, Agent};
-use super::fsat::{Dir, Kind};
+use super::fsat::{self, Dir, Kind};
 use super::pack::sha256_hex;
 use super::place::Journal;
 
@@ -111,11 +111,8 @@ impl Record {
 
 /// The record, or an empty one when it is missing, too big or unreadable.
 pub fn load(data: &Path) -> Record {
-    let p = data.join(FILE);
-    if std::fs::symlink_metadata(&p).map_or(true, |m| !m.is_file() || m.len() > MAX_RECORD) {
-        return Record::default();
-    }
-    std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    fsat::open_regular(&data.join(FILE)).and_then(|file| fsat::read_bounded(file, MAX_RECORD))
+        .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
 /// Serialize every writer across app instances. Keep the lock on a separate file with a stable inode while the

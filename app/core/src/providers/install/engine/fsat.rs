@@ -3,8 +3,11 @@
 //! by a same-uid process anywhere on the way makes the call fail instead of writing somewhere else.
 
 use std::ffi::CString;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 
 fn c(name: &str) -> io::Result<CString> {
     if name.is_empty() || name.contains('/') || name == "." || name == ".." {
@@ -15,6 +18,35 @@ fn c(name: &str) -> io::Result<CString> {
 
 fn check(r: libc::c_int) -> io::Result<libc::c_int> {
     if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
+}
+
+/// Open an app data file without following a final symlink or waiting for a writer on a FIFO.
+pub fn open_regular(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?;
+    regular_size(&file)?;
+    Ok(file)
+}
+
+fn regular_size(file: &File) -> io::Result<u64> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a single regular file"));
+    }
+    Ok(metadata.len())
+}
+
+/// Check the opened descriptor and cap the read even if the file grows while being read.
+pub fn read_bounded(file: File, max: u64) -> io::Result<Vec<u8>> {
+    let size = regular_size(&file)?;
+    if size > max {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "file exceeds the read limit"));
+    }
+    let mut out = Vec::with_capacity(size as usize);
+    io::Read::read_to_end(&mut io::Read::take(file, max + 1), &mut out)?;
+    if out.len() as u64 > max {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "file grew beyond the read limit"));
+    }
+    Ok(out)
 }
 
 /// What `fstatat(..., AT_SYMLINK_NOFOLLOW)` says about an entry.
@@ -169,18 +201,7 @@ impl Dir {
         let n = c(name)?;
         // SAFETY: as above.
         let fd = check(unsafe { libc::openat(self.raw(), n.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC) })?;
-        let f = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-        let m = f.metadata()?;
-        use std::os::unix::fs::MetadataExt;
-        if !m.is_file() || m.nlink() != 1 || m.len() > max {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{name} is not a single regular file under the limit")));
-        }
-        let mut out = Vec::with_capacity(m.len() as usize);
-        std::io::Read::read_to_end(&mut std::io::Read::take(f, max + 1), &mut out)?;
-        if out.len() as u64 > max {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "file grew beyond the read limit"));
-        }
-        Ok(out)
+        read_bounded(File::from(unsafe { OwnedFd::from_raw_fd(fd) }), max)
     }
 
     /// The names in this directory (no `.` or `..`).

@@ -88,7 +88,8 @@ pub struct Journal {
 
 impl Journal {
     pub fn read(data: &Path) -> Option<Self> {
-        std::fs::read(data.join(JOURNAL)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        let file = fsat::open_regular(&data.join(JOURNAL)).ok()?;
+        serde_json::from_reader(std::io::BufReader::new(file)).ok()
     }
 }
 

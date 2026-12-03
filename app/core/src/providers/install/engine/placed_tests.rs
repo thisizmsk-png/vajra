@@ -208,6 +208,50 @@ fn an_unreadable_record_reads_as_empty_and_a_write_replaces_it() {
 }
 
 #[test]
+fn placement_state_rejects_fifos_and_files_over_the_byte_limit() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let t = Tmp::new("read-placement-state");
+    t.record();
+    let record = t.data().join(FILE);
+    let mut bytes = std::fs::read(&record).unwrap();
+    bytes.resize(MAX_RECORD as usize, b' ');
+    std::fs::write(&record, &bytes).unwrap();
+    assert!(load(&t.data()).skills.contains_key("spec"));
+    bytes.push(b' ');
+    std::fs::write(&record, &bytes).unwrap();
+    assert_eq!(load(&t.data()), Record::default());
+
+    std::fs::remove_file(&record).unwrap();
+    let path = std::ffi::CString::new(record.as_os_str().as_bytes()).unwrap();
+    // SAFETY: path is NUL-terminated and points inside the test's temporary directory.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    assert_eq!(load(&t.data()), Record::default());
+}
+
+#[test]
+fn add_back_ignores_a_link_or_fifo_at_the_journal_path() {
+    use std::os::unix::ffi::OsStrExt;
+    use super::super::place::JOURNAL;
+
+    let t = Tmp::new("read-journal");
+    t.record();
+    let journal = t.data().join(JOURNAL);
+    let elsewhere = t.0.join("elsewhere");
+    std::fs::write(&elsewhere, br#"{"phase":"committed","previous":null,"staged":["elsewhere",0,0]}"#).unwrap();
+    std::os::unix::fs::symlink(elsewhere, &journal).unwrap();
+    assert!(decide(&t.data(), Which::Skill, "spec", false).unwrap());
+    assert!(!load(&t.data()).add_back_during(Which::Skill, "spec", "elsewhere"));
+
+    std::fs::remove_file(&journal).unwrap();
+    let path = std::ffi::CString::new(journal.as_os_str().as_bytes()).unwrap();
+    // SAFETY: path is NUL-terminated and points inside the test's temporary directory.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    assert!(decide(&t.data(), Which::Agent, "arjuna.md", false).unwrap());
+    assert!(load(&t.data()).add_back_agents.contains_key("arjuna.md"));
+}
+
+#[test]
 fn a_hand_edited_name_that_is_not_one_plain_entry_is_never_looked_up() {
     let t = Tmp::new("names");
     let e = Entry { sha256: Some("0".repeat(64)), ..Entry::default() };
