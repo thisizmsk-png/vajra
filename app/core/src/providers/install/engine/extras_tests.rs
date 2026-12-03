@@ -679,6 +679,8 @@ fn linked_saved_workflows_count_dependencies_without_allowing_repair_writes() {
     let target = dotfiles.join("deliver.js");
     std::fs::rename(&workflow, &target).unwrap();
     std::os::unix::fs::symlink("../../dotfiles/deliver.js", &workflow).unwrap();
+    let retired = workflow.with_file_name("vajra-retired.js");
+    std::os::unix::fs::symlink("../../dotfiles/retired.js", &retired).unwrap();
     std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
     assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
     let optional = agents_missing(&w.home, &w.data).unwrap();
@@ -686,6 +688,9 @@ fn linked_saved_workflows_count_dependencies_without_allowing_repair_writes() {
     assert!(optional.required_restore.is_empty());
     assert_eq!(optional.restore, ["arjuna.md"]);
 
+    std::fs::create_dir(dotfiles.join("retired.js")).unwrap();
+    assert_eq!(agents_missing(&w.home, &w.data).unwrap().required_restore, ["arjuna.md"]);
+    std::fs::remove_dir(dotfiles.join("retired.js")).unwrap();
     std::fs::write(&target, "agentType: 'arjuna'").unwrap();
     let required = agents_missing(&w.home, &w.data).unwrap();
     assert_eq!(required.count, 1);

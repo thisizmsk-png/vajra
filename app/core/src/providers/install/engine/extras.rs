@@ -14,6 +14,7 @@
 //! anything is placed, so a crash is recovered by the next consented run the same way a failure is undone.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 
 use serde::{Deserialize, Serialize};
 
@@ -587,15 +588,18 @@ fn workflow_directory(home: &std::path::Path) -> Option<(Dir, bool)> {
     Some((checkout.open_dir("workflows").ok()?, true))
 }
 
-fn required_restores(workflows: &Dir, restore: &[String], prefix: &str, read_link: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<String>> {
+fn required_restores(workflows: &Dir, restore: &[String], prefix: &str, read: impl Fn(&str) -> io::Result<Option<Vec<u8>>>) -> Option<Vec<String>> {
     if restore.is_empty() {
         return Some(Vec::new());
     }
     let mut required = BTreeSet::new();
     let complete = workflows.visit_names(|name| {
         if !name.starts_with('.') && name.starts_with(prefix) && name.ends_with(".js") {
-            let Some(workflow) = workflows.read(name, MAX_WORKFLOW).ok().or_else(|| read_link(name)) else { return false };
-            required.extend(restore.iter().filter(|name| workflow_requires(&workflow, name.strip_suffix(".md").unwrap_or(name))).cloned());
+            match read(name) {
+                Ok(Some(workflow)) => required.extend(restore.iter().filter(|name| workflow_requires(&workflow, name.strip_suffix(".md").unwrap_or(name))).cloned()),
+                Ok(None) => {}
+                Err(_) => return false,
+            }
         }
         true
     }).ok()?;
@@ -629,13 +633,18 @@ fn active_required_restores(home: &std::path::Path, candidates: &[String]) -> Op
     if !dir.stat().ok()?.private_dir(uid) {
         return None;
     }
-    required_restores(&dir, candidates, "vajra-", |name| {
+    required_restores(&dir, candidates, "vajra-", |name| dir.read(name, MAX_WORKFLOW).map(Some).or_else(|_| {
         // A saved workflow can be linked into Claude Code. Resolve it for
         // classification only and reopen the physical file without links.
-        let target = workflows.join(dir.read_link_at(name).ok()?).canonicalize().ok()?;
-        let parent = Dir::open_path(target.parent()?, uid).ok()?;
-        parent.read(target.file_name()?.to_str()?, MAX_WORKFLOW).ok()
-    })
+        let target = match workflows.join(dir.read_link_at(name)?).canonicalize() {
+            Ok(target) => target,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let parent = Dir::open_path(target.parent().ok_or(io::ErrorKind::InvalidData)?, uid)?;
+        let name = target.file_name().and_then(|name| name.to_str()).ok_or(io::ErrorKind::InvalidData)?;
+        parent.read(name, MAX_WORKFLOW).map(Some)
+    }))
 }
 
 /// Welcome counts missing agents that Repair can add and removed agents required by a workflow.
@@ -678,7 +687,7 @@ pub fn agents_missing(home: &std::path::Path, data: &std::path::Path, shipped: O
     let candidates = if manual { &missing } else { &workflow_candidates };
     let mut required_restore = workflows.as_ref()
         .and_then(|(dir, _)| {
-            let mut required = required_restores(dir, candidates, "", |_| None)?;
+            let mut required = required_restores(dir, candidates, "", |name| dir.read(name, MAX_WORKFLOW).map(Some))?;
             required.extend(active_required_restores(home, candidates)?);
             required.sort();
             required.dedup();
