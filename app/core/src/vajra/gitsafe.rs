@@ -12,7 +12,8 @@
 //! are never read by it.
 //! - The git dir, common dir and top level are found from the nearest `.git` entry without running git (`discover`:
 //!   git's own discovery would read the repo config and its includes). The config is then read once: the repo's local
-//!   `config` as bytes this code reads itself (no FIFO wait, capped), parsed with its includes left unread
+//!   `config` and, when enabled, the active checkout's `config.worktree` as bytes this code reads itself
+//!   (no FIFO wait, capped), parsed with their includes left unread
 //!   (`read_local`), and the user's global file with its conditional includes judged against this repository but no
 //!   repo-owned file read (`read_global`). The system file is off, as on every bridged call. None of
 //!   these reads a working file, an object or an index, so none runs a filter, driver, hook or fetch.
@@ -85,8 +86,8 @@ const CORE_PASSED: [&str; 16] = [
 
 /// The common-dir entries an isolated call links to: what read commands look up there besides `config` and `hooks`.
 /// `worktrees` is what `worktree list` reads (each linked worktree's `gitdir`, `HEAD` and lock file). A linked
-/// worktree's own `config.worktree` lives there too, but git reads it only when the common config sets
-/// `extensions.worktreeConfig`, which the private config never does.
+/// worktree's own `config.worktree` lives there too. Its allowed settings are captured separately when the
+/// extension is enabled in the common config.
 const LINKED: [&str; 8] = ["refs", "packed-refs", "objects", "info", "logs", "shallow", "reftable", "worktrees"];
 
 /// Whether a bridged subcommand runs `isolate`d: every one but `--version`, which reads no repository. `rev-parse` and
@@ -127,13 +128,14 @@ struct Format {
     extensions: Vec<(&'static str, String)>,
     /// `core.worktree`, never passed on: only checked against the top level (`isolate`).
     worktree: Option<String>,
+    worktree_config: bool,
     /// Used only to evaluate the user's global conditional includes.
     remote_urls: Vec<String>,
 }
 
 /// Parse `config --list -z` (`key LF value NUL`, or `key NUL` for a bare boolean) into the passed pairs and the
 /// format. `None` on bad output or a format value this code does not know (git would refuse that repo too).
-fn parse(out: &[u8]) -> Option<(Vec<(String, String)>, Format)> {
+fn parse(out: &[u8], common_config: bool) -> Option<(Vec<(String, String)>, Format)> {
     let text = std::str::from_utf8(out).ok()?;
     let mut pieces: Vec<&str> = text.split('\0').collect();
     if pieces.pop() != Some("") {
@@ -147,10 +149,10 @@ fn parse(out: &[u8]) -> Option<(Vec<(String, String)>, Format)> {
             return None;
         }
         let lower = key.to_ascii_lowercase();
-        let ext = match lower.as_str() {
-            "extensions.objectformat" => Some(("objectformat", &["sha1", "sha256"][..])),
-            "extensions.compatobjectformat" => Some(("compatobjectformat", &["sha1", "sha256"][..])),
-            "extensions.refstorage" => Some(("refstorage", &["files", "reftable"][..])),
+        let ext = match (common_config, lower.as_str()) {
+            (true, "extensions.objectformat") => Some(("objectformat", &["sha1", "sha256"][..])),
+            (true, "extensions.compatobjectformat") => Some(("compatobjectformat", &["sha1", "sha256"][..])),
+            (true, "extensions.refstorage") => Some(("refstorage", &["files", "reftable"][..])),
             _ => None,
         };
         if let Some((name, allowed)) = ext {
@@ -160,7 +162,9 @@ fn parse(out: &[u8]) -> Option<(Vec<(String, String)>, Format)> {
             }
             fmt.extensions.retain(|(n, _)| *n != name);
             fmt.extensions.push((name, v));
-        } else if lower == "core.worktree" {
+        } else if common_config && lower == "extensions.worktreeconfig" {
+            fmt.worktree_config = true;
+        } else if common_config && lower == "core.worktree" {
             fmt.worktree = Some(value.to_string());
         } else if entry.is_some() && lower.strip_prefix("remote.").is_some_and(|rest| rest.ends_with(".url")) {
             fmt.remote_urls.push(value.to_string());
@@ -335,16 +339,15 @@ fn read_capped(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// One `config --list -z` in the private dir, with `env` on top of `ENV`. The config is read without git ever opening
+/// One `git config` in the private dir, with `env` on top of `ENV`. The config is read without git ever opening
 /// a file the repository names (#299: an `include.path` naming a FIFO stalled the read until the deadline):
-/// `read_local` for the repo's own file, `read_global` for the user's. `config.worktree` is not read: no isolated call
-/// honours it (module doc).
-fn config_list(git: &Path, home: Option<&Path>, dir: &Path, env: &[(&str, &Path)], extra: &[&str], deadline: Instant) -> Result<Vec<u8>, Output> {
+/// `read_local` for the repo's config files, `read_global` for the user's.
+fn config_output(git: &Path, home: Option<&Path>, dir: &Path, env: &[(&str, &Path)], args: &[&str], deadline: Instant) -> Result<Vec<u8>, Output> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err(not_run("git ran out of time", true));
     }
-    let argv: Vec<String> = prefix().into_iter().chain(["config", "--list", "-z"].into_iter().chain(extra.iter().copied()).map(String::from)).collect();
+    let argv: Vec<String> = prefix().into_iter().chain(std::iter::once("config").chain(args.iter().copied()).map(String::from)).collect();
     let mut all: Vec<(&str, &Path)> = base_env();
     all.extend_from_slice(env);
     let o = run_process_env(git, &argv, Some(dir), left, home, None, &all).map_err(|e| not_run(&e.to_string(), false))?;
@@ -356,21 +359,27 @@ fn unreadable() -> Output {
     not_run("the repository config could not be read", false)
 }
 
-/// The repo's local `config`: its bytes read once by this code (`read_capped`) into the private dir, parsed there by
-/// git with `--no-includes` and discovery stopped, so an include in it is never followed. The only source of the
-/// repository format and `core.worktree`. `core.excludesFile` from it is dropped (bhishma L2 on #347): a cloned repo
-/// sets this file, so the excludes file comes from the user's global config only.
-fn read_local(git: &Path, common: &Path, home: Option<&Path>, dir: &Path, deadline: Instant) -> Result<(Vec<(String, String)>, Format), Output> {
-    let local = match read_capped(&common.join("config")) {
+/// Snapshot and parse a repository config file with includes and discovery disabled.
+/// Only the common config supplies the repository format. The excludes file comes from the user's global config.
+fn read_local(git: &Path, path: &Path, home: Option<&Path>, dir: &Path, deadline: Instant) -> Result<(Vec<(String, String)>, Format), Output> {
+    let local = match read_capped(path) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), Format::default())),
         Err(_) => return Err(unreadable()),
     };
-    let copy = dir.join("repo-config");
+    let common_config = path.ends_with("config");
+    let copy = dir.join(if common_config { "repo-config" } else { "worktree-config" });
     write_new(&copy, &local).map_err(|_| not_run("the private git dir could not be written", false))?;
     let ceiling = dir.parent().unwrap_or(dir);
-    let out = config_list(git, home, dir, &[("GIT_CEILING_DIRECTORIES", ceiling)], &["--no-includes", "--file", &copy.to_string_lossy()], deadline)?;
-    let (mut pairs, fmt) = parse(&out).ok_or_else(unreadable)?;
+    let env = [("GIT_CEILING_DIRECTORIES", ceiling)];
+    let copy = copy.to_string_lossy();
+    let out = config_output(git, home, dir, &env, &["--no-includes", "--file", &copy, "--list", "-z"], deadline)?;
+    let (mut pairs, mut fmt) = parse(&out, common_config).ok_or_else(unreadable)?;
+    if fmt.worktree_config {
+        // Use Git's own boolean conversion and last-value precedence on the same snapshot.
+        let enabled = config_output(git, home, dir, &env, &["--no-includes", "--file", &copy, "--type=bool", "--get", "extensions.worktreeConfig"], deadline)?;
+        fmt.worktree_config = enabled == b"true\n";
+    }
     pairs.retain(|(k, _)| !k.eq_ignore_ascii_case("core.excludesfile"));
     Ok((pairs, fmt))
 }
@@ -379,8 +388,8 @@ fn read_local(git: &Path, common: &Path, home: Option<&Path>, dir: &Path, deadli
 /// The private `GIT_COMMON_DIR` supplies the repository format and captured remote URLs for `hasconfig:`
 /// conditions. Git never opens the repository's own config or follows its includes.
 fn read_global(git: &Path, gitdir: &Path, home: Option<&Path>, dir: &Path, deadline: Instant) -> Result<Vec<(String, String)>, Output> {
-    let out = config_list(git, home, dir, &[("GIT_DIR", gitdir), ("GIT_COMMON_DIR", dir)], &[], deadline)?;
-    Ok(parse(&out).ok_or_else(unreadable)?.0)
+    let out = config_output(git, home, dir, &[("GIT_DIR", gitdir), ("GIT_COMMON_DIR", dir)], &["--list", "-z"], deadline)?;
+    Ok(parse(&out, false).ok_or_else(unreadable)?.0)
 }
 
 /// `core.excludesFile` pinned to a checked copy (#299): the file it names is read once (`read_capped`: a regular file,
@@ -423,7 +432,12 @@ pub fn isolate(git: &Path, cwd: &Path, home: Option<&Path>, scratch: Option<&Pat
     // From here the guard removes the dir on every return.
     let mut iso = Isolated { dir: dir.clone(), env: Vec::new() };
     let fail = |_| not_run("the private git dir could not be written", false);
-    let (local, fmt) = read_local(git, &common, home, &dir, deadline)?;
+    let (mut local, mut fmt) = read_local(git, &common.join("config"), home, &dir, deadline)?;
+    if fmt.worktree_config {
+        let (worktree, metadata) = read_local(git, &gitdir.join("config.worktree"), home, &dir, deadline)?;
+        local.extend(worktree);
+        fmt.remote_urls.extend(metadata.remote_urls);
+    }
     // A work tree moved elsewhere (`core.worktree` in the repo config) would point the call at files the caller never
     // named. It must name the top level found above (#299): an ancestor such as the home folder is refused too.
     // Relative, it is relative to the git dir, as git reads it. Git applies the common config's `core.worktree` to the
@@ -645,7 +659,7 @@ mod tests {
     }
 
     /// US-1.4: `worktree list` in an isolated call sees the linked worktrees (the `worktrees` link), and a linked
-    /// worktree's own `config.worktree` is still never read (the private config sets no `worktreeConfig`).
+    /// worktree's own `config.worktree` is ignored when the common config leaves the extension disabled.
     #[test]
     fn an_isolated_worktree_list_sees_linked_worktrees_but_not_their_config() {
         let d = tmp("wtlist");
@@ -702,7 +716,7 @@ mod tests {
     #[test]
     fn parse_keeps_passed_pairs_and_the_format() {
         let out = b"core.ignorecase\ntrue\0filter.x.clean\ntouch /tmp/p\0core.bare\nfalse\0extensions.objectformat\nSHA256\0core.symlinks\0branch.t.merge\nrefs/heads/main\0";
-        let (pairs, fmt) = parse(out).unwrap();
+        let (pairs, fmt) = parse(out, true).unwrap();
         assert_eq!(pairs, [("core.ignorecase".into(), "true".into()), ("core.symlinks".into(), "true".into()), ("branch.t.merge".into(), "refs/heads/main".into())]);
         assert_eq!(fmt.extensions, [("objectformat", "sha256".to_string())]);
         assert_eq!(format_config(&fmt), "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n");
@@ -711,10 +725,10 @@ mod tests {
 
     #[test]
     fn parse_refuses_bad_output_and_unknown_formats() {
-        assert!(parse(b"core.ignorecase\ntrue").is_none(), "no final NUL");
-        assert!(parse(b"extensions.objectformat\nmd5\0").is_none());
-        assert!(parse(b"extensions.refstorage\nweird\0").is_none());
-        assert!(parse(b"\0").is_none());
-        assert_eq!(parse(b"").map(|(p, f)| (p.len(), f)), Some((0, Format::default())));
+        assert!(parse(b"core.ignorecase\ntrue", true).is_none(), "no final NUL");
+        assert!(parse(b"extensions.objectformat\nmd5\0", true).is_none());
+        assert!(parse(b"extensions.refstorage\nweird\0", true).is_none());
+        assert!(parse(b"\0", true).is_none());
+        assert_eq!(parse(b"", true).map(|(p, f)| (p.len(), f)), Some((0, Format::default())));
     }
 }

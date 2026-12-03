@@ -431,6 +431,34 @@ fn a_linked_checkout_is_not_held_to_the_main_checkouts_worktree_setting() {
 }
 
 #[test]
+fn active_worktree_config_overrides_common_settings_without_following_includes() {
+    let t = T::new();
+    let repo = t.root.join("repo");
+    let wt = t.root.join("linked");
+    fs::create_dir(&repo).unwrap();
+    t.git(&repo, &["init", "-q"]);
+    fs::write(repo.join("f.txt"), "one\ntwo\n").unwrap();
+    t.git(&repo, &["add", "f.txt"]);
+    t.git(&repo, &["commit", "-qm", "base"]);
+    t.git(&repo, &["-c", "core.autocrlf=true", "worktree", "add", "-q", "--detach", wt.to_str().unwrap()]);
+    t.git(&repo, &["config", "core.autocrlf", "false"]);
+    t.git(&repo, &["config", "extensions.worktreeConfig", "yes"]);
+    let config = repo.join(".git/worktrees/linked/config.worktree");
+    fs::write(config.with_file_name("ignored.inc"), "[core]\n\tautocrlf = false\n").unwrap();
+    fs::write(&config, "[core]\n\tautocrlf = true\n[include]\n\tpath = ignored.inc\n").unwrap();
+    fs::write(repo.join("f.txt"), "one\r\ntwo\r\n").unwrap();
+    let tracked = wt.join("f.txt");
+    assert_eq!(fs::read(&tracked).unwrap(), b"one\r\ntwo\r\n");
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    fs::File::options().write(true).open(tracked).unwrap().set_modified(old).unwrap();
+    let b = t.bridge();
+    assert_eq!(ok(&b, &wt, &["status", "--porcelain"]), "");
+    assert!(ok(&b, &repo, &["status", "--porcelain"]).contains("f.txt"));
+    t.git(&repo, &["config", "extensions.worktreeConfig", "off"]);
+    assert!(ok(&b, &wt, &["status", "--porcelain"]).contains("f.txt"));
+}
+
+#[test]
 fn a_repo_local_excludes_file_is_not_read() {
     // bhishma L2 on #347: a cloned repo's own config could name any readable file as its excludes file (a file-name
     // oracle). Only the user's global config may name it.
