@@ -484,20 +484,22 @@ pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added, k
 
 /// The bundled agents that have no entry in `home/.claude/agents`, following links (a user who keeps that folder
 /// elsewhere has them if the files resolve). Read only; for the Set up list.
-pub fn agents_absent(home: &std::path::Path, names: impl IntoIterator<Item = String>) -> usize {
+fn agents_absent(home: &std::path::Path, names: impl IntoIterator<Item = String>) -> Vec<String> {
     let dir = home.join(".claude").join(AGENTS);
-    names.into_iter().filter(|n| !dir.join(n).is_file()).count()
+    names.into_iter().filter(|n| !dir.join(n).is_file()).collect()
 }
 
-/// How many of the installed engine's own bundled agents (`skills/vajra/bundled-agents/*.md`) have no file in
-/// `~/.claude/agents`. None when no engine copy is there to say which agents it needs. An agent Vajra placed before
-/// (named in the app's record in `data`) is not counted: if it is gone, the owner removed it and no install adds it
-/// back (bhishma L4). Read only: two folder listings and the record.
-pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<usize> {
+/// The missing bundled agents, and the subset that need an explicit Add back choice before Repair will add them.
+/// An acknowledgement hides the change notice, but the agent can still be needed by a workflow.
+pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<(usize, Vec<String>)> {
     let bundled = home.join(".claude/skills").join(super::place::SKILL).join("bundled-agents");
     let placed = super::placed::load(data);
-    let names: Vec<String> = std::fs::read_dir(bundled).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| plain(n) && n.ends_with(".md") && !placed.agents.contains_key(n)).collect();
-    Some(agents_absent(home, names))
+    let names = std::fs::read_dir(bundled).ok()?.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|n| plain(n) && n.ends_with(".md"));
+    let missing = agents_absent(home, names);
+    let count = missing.len();
+    let mut restore: Vec<_> = missing.into_iter().filter(|name| placed.agents.contains_key(name)).collect();
+    restore.sort();
+    Some((count, restore))
 }
 
 #[cfg(test)]

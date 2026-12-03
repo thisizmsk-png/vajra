@@ -350,6 +350,22 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
     fireEvent.click(section.getByRole("button", { name: C.placedKeepLabel("spec") }));
     expect(await section.findByText(C.placedFailed)).toBeTruthy();
   });
+  it("offers a targeted restore for a missing agent after its change notice is acknowledged", async () => {
+    let scheduled = false;
+    const ipc = fakeIpc({
+      setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine, agents_missing: 1, agents_to_restore: scheduled ? [] : ["arjuna.md"], placed: [] } }),
+      setup_plan: () => ({ ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents: scheduled ? ["arjuna.md"] : [] } } }),
+      setup_placed: () => { scheduled = true; return { ok: true }; },
+    });
+    setTransport(ipc.transport);
+    render(<SetupPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: C.enginePlan }));
+    expect(await screen.findByRole("button", { name: C.engineVerb.repair })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: C.placedOfferLabel("arjuna.md") }));
+    await waitFor(() => expect(ipc.calls.filter((call) => call.cmd === "setup_plan")).toHaveLength(2));
+    expect(ipc.calls.find((call) => call.cmd === "setup_placed")?.args).toEqual({ kind: "agent", name: "arjuna.md", action: "offer" });
+    expect(await screen.findByText("arjuna.md")).toBeTruthy();
+  });
 });
 
 describe("engine row", () => {
@@ -360,7 +376,7 @@ describe("engine row", () => {
     expect(r.getByText(C.engineBroken)).toBeTruthy();
     expect(r.getByText(LIST.engine.command)).toBeTruthy();
     const odd = parseSetupList({ ...LIST, engine: { installed: true, command: "x", state: "magic", one_click: true, line: "skills_copy" } });
-    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null, placed: [] });
+    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null, agents_to_restore: [], placed: [] });
   });
 
   it("says to remove a leftover folder with no line, keeps only the known reason, and fits the bundled line", async () => {

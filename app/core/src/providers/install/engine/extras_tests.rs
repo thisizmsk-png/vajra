@@ -573,37 +573,42 @@ fn only_plain_agents_and_skills_are_shipped() {
 fn the_absent_count_follows_links() {
     let w = World::new("count", GOOD);
     let all = || ["arjuna.md".to_string(), "bhima.md".to_string()];
-    assert_eq!(agents_absent(&w.home, all()), 2);
+    assert_eq!(agents_absent(&w.home, all()).len(), 2);
     let elsewhere = w.root.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::fs::write(elsewhere.join("arjuna.md"), "x").unwrap();
     std::fs::create_dir_all(w.home.join(".claude")).unwrap();
     std::os::unix::fs::symlink(&elsewhere, w.agents()).unwrap();
-    assert_eq!(agents_absent(&w.home, all()), 1);
+    assert_eq!(agents_absent(&w.home, all()), ["bhima.md"]);
 }
 
 /// What the Set up list reports: unknown with no engine, the count the installed engine's own agents are short by
-/// after the app's install it is zero. An agent the owner deleted after Vajra placed it is not "missing" and is not
-/// offered again (bhishma L4) until the owner asks for it back.
+/// after install it is zero. An acknowledged removal counts as missing and still has a targeted restore action.
 #[test]
 fn the_setup_list_count_is_unknown_without_an_engine_and_zero_after_an_install() {
     let w = World::new("setup-count", GOOD);
     assert_eq!(agents_missing(&w.home, &w.data), None);
     assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
-    assert_eq!(agents_missing(&w.home, &w.data), Some(0));
+    assert_eq!(agents_missing(&w.home, &w.data), Some((0, Vec::new())));
     std::fs::remove_file(w.agents().join("bhima.md")).unwrap();
-    assert_eq!(agents_missing(&w.home, &w.data), Some(0), "the owner removed it");
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    use super::super::placed::{self, Which};
+    assert!(placed::decide(&w.data, Which::Agent, "bhima.md", true).unwrap());
+    assert_eq!(agents_missing(&w.home, &w.data), Some((1, vec!["bhima.md".into()])));
+    assert!(!placed_states(&w).iter().any(|(_, name, _)| name == "bhima.md"));
     let update = w.plan();
     assert!(adds(&update).0.is_empty(), "a deleted agent is not re-offered on the next install");
     assert_eq!(w.run(&update).report.outcome, Outcome::Installed);
     assert!(!w.agents().join("bhima.md").exists());
     // "Offer it again" in Setup forgets the name: the next one-click install puts it back, and the consent names it.
-    assert!(super::super::placed::decide(&w.data, super::super::placed::Which::Agent, "bhima.md", false).unwrap());
-    assert_eq!(agents_missing(&w.home, &w.data), Some(1));
+    assert!(placed::decide(&w.data, Which::Agent, "bhima.md", false).unwrap());
+    assert_eq!(agents_missing(&w.home, &w.data), Some((1, Vec::new())));
     let repair = w.plan();
     assert_eq!(adds(&repair).0, ["bhima.md"]);
+    assert!(adds(&repair).1.is_empty());
     assert_eq!(w.run(&repair).report.outcome, Outcome::Installed);
-    assert_eq!(agents_missing(&w.home, &w.data), Some(0));
+    assert_eq!(agents_missing(&w.home, &w.data), Some((0, Vec::new())));
+    assert!(!w.skills().join("spec").exists());
 }
 
 #[test]

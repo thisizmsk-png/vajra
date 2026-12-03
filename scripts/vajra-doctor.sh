@@ -40,7 +40,7 @@ missing_agents() { # workflows-dir agents-dir -> space-separated missing names
   for a in $(required_agents "$1"); do [ -f "$2/$a.md" ] || out="$out $a"; done
   printf '%s' "${out# }"
 }
-AGENTS_FIX="run: bash ~/.claude/skills/vajra/scripts/install-skills.sh (installs the 20 mahabharat agents), or install them from https://github.com/thisizmsk-png/mahabharat-agents"
+AGENTS_FIX="in Vajra Desktop, open Settings > Providers > Set up. For a removed bundled agent, choose Add back on next install, then Repair. Install any other named agents individually."
 
 FAILS=0 WARNS=0
 pass() { printf 'PASS  %s\n' "$1"; }

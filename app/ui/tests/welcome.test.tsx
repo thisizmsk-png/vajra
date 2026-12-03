@@ -1243,6 +1243,24 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(f.calls.find((c) => c.cmd === "setup_plan")?.args).toMatchObject({ id: "engine" });
   });
 
+  it("waits for a targeted restore choice when the only missing agent was deliberately removed", async () => {
+    let scheduled = false;
+    boot({
+      engine: engineRow(true, { agents_missing: 1, agents_to_restore: ["arjuna.md"], placed: [] }), sandbox: SBX_ON,
+      extra: {
+        setup_plan: () => ({ ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents: scheduled ? ["arjuna.md"] : [], skills: [] } } }),
+        setup_placed: () => { scheduled = true; world.engine = engineRow(true, { agents_missing: 1 }); return { ok: true }; },
+      },
+    });
+    await pickFirstRepo();
+    const restore = await screen.findByRole("button", { name: S.setup.placedOfferLabel("arjuna.md") });
+    expect(within(rowHead(W.agents.title)).getByText(W.agents.missingSummary(1))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+    fireEvent.click(restore);
+    expect(await screen.findByRole("button", { name: W.agents.add })).toBeTruthy();
+    expect(f.calls.find((call) => call.cmd === "setup_placed")?.args).toEqual({ kind: "agent", name: "arjuna.md", action: "offer" });
+  });
+
   it("all five ready: every step is closed, one line says so, and the way on is the Director-General", async () => {
     boot(ALL_READY);
     await pickFirstRepo();

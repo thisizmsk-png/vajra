@@ -1392,7 +1392,10 @@ impl App {
         use crate::providers::install::engine::manual::Source;
         let line = self.engine_line();
         l.engine.command = line.command;
-        l.engine.agents_missing = crate::providers::install::engine::extras::agents_missing(&self.home, &self.data);
+        if let Some((count, restore)) = crate::providers::install::engine::extras::agents_missing(&self.home, &self.data) {
+            l.engine.agents_missing = Some(count);
+            l.engine.agents_to_restore = restore;
+        }
         l.engine.placed = crate::providers::install::engine::placed::status(&self.home, &self.data);
         (l.engine.line, l.engine.reason) = match line.source {
             Source::Bundled | Source::SkillsCopy => (Some(line.source.wire()), None),

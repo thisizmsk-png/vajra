@@ -44,7 +44,7 @@ const ENGINE_LINES: readonly EngineLine[] = ["bundled", "skills_copy"];
 /** An agent or skill an engine install placed that has changed or gone since (bhishma L4, L8). */
 export interface PlacedItem { kind: "agent" | "skill"; name: string; state: "changed" | "removed" }
 /** `placed`: those entries, until the owner keeps each as theirs. Empty from an older core. */
-export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null; line: EngineLine | null; agents_missing: number | null; placed?: PlacedItem[] }
+export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null; line: EngineLine | null; agents_missing: number | null; agents_to_restore?: string[]; placed?: PlacedItem[] }
 export interface SetupList { rows: SetupRow[]; engine: EngineRow }
 
 type O = Record<string, unknown>;
@@ -94,6 +94,7 @@ export function parseSetupList(v: unknown): ParseResult<SetupList> {
   const reason = ENGINE_REASONS.includes(v.engine.reason as EngineReason) && state !== "installed" ? (v.engine.reason as EngineReason) : null;
   const engine: EngineRow = { installed: v.engine.installed && state === "installed", command: line ? v.engine.command : "", state, one_click: (known || v.engine.state === undefined) && state !== "installing" && v.engine.one_click === true, reason, line,
     agents_missing: Number.isInteger(v.engine.agents_missing) && (v.engine.agents_missing as number) >= 0 ? (v.engine.agents_missing as number) : null,
+    agents_to_restore: [...new Set(entryNames(v.engine.agents_to_restore) ?? [])],
     placed: placedItems(v.engine.placed) };
   return { ok: true, value: { rows, engine } };
 }

@@ -375,6 +375,7 @@ export const S = {
       add: "Add the missing agents",
       why: "The engine hands each task to a specialist agent: a planner, builders, reviewers.",
       missingWhy: "The engine hands each task to a specialist agent. Adding the missing ones replaces none you already have.",
+      restoreWhy: "Choose a removed agent to include in the next repair.",
     },
     fail: { add: "That folder could not be added." },
     done: {
@@ -1597,6 +1598,7 @@ export const S = {
     placedKeep: "Keep as mine",
     placedKeepLabel: (name: string) => `Keep ${name} as yours and stop listing it`,
     placedOffer: "Add back on next install",
+    restoreAgents: "Removed bundled agents",
     placedOfferLabel: (name: string) => `Add ${name} back on the next engine install`,
     placedFailed: "Couldn't save that choice.",
     engineNote: {

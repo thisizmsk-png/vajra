@@ -127,7 +127,8 @@ cmp -s "$SKILL/workflows/vajra-deliver.js" "$HOME/.claude/workflows/vajra-delive
 # --- doctor requires the agents the workflows use ---
 out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ]; check "doctor fails when the mahabharat agents are missing" $?
-printf '%s' "$out" | grep -q "^FAIL  agents missing from ~/.claude/agents.*arjuna.*install-skills.sh"; check "doctor names the missing agents and the fix" $?
+printf '%s' "$out" | grep -q "^FAIL  agents missing from ~/.claude/agents.*arjuna.*Add back on next install"; check "doctor names the missing agents and the targeted fix" $?
+[[ "$out" != *install-skills.sh* ]]; check "doctor does not suggest restoring every bundled entry" $?
 mkdir -p "$HOME/.claude/agents"
 cp "$REPO/bundled-agents/"*.md "$HOME/.claude/agents/"
 mv "$HOME/.claude/agents/bhishma.md" "$TEST_HOME/bhishma.md"

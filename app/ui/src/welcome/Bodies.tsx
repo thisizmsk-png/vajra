@@ -207,14 +207,16 @@ function TerminalLine({ engine }: { engine: EngineRow }) {
 }
 
 /** `label`: the install button's words (the agents step reuses this body to add what is missing). */
-export function EngineBody({ engine, reload, why = C.engine.why, label }: { engine: EngineRow | null; reload: () => Promise<void>; why?: string; label?: string }) {
+export function EngineBody({ engine, reload, why = C.engine.why, label, agentsStep = false }: { engine: EngineRow | null; reload: () => Promise<void>; why?: string; label?: string; agentsStep?: boolean }) {
   // Once the sheet has shown it stays, whatever a refresh reports, so its outcome is still there after the install.
   const [opened, setOpened] = useState(false);
   if (!engine) return <Text variant="body-sm" muted>{C.checking}</Text>;
   const offer = engine.one_click || opened;
+  const agentsToRestore = agentsStep ? engine.agents_to_restore : undefined;
+  const chooseAgentFirst = agentsStep && (agentsToRestore?.length ?? 0) >= (engine.agents_missing ?? 1);
   return (
     <>
-      {offer && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} guided label={label} why={why} />}
+      {offer && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} guided label={label} why={chooseAgentFirst ? C.agents.restoreWhy : why} agentsToRestore={agentsToRestore} chooseAgentFirst={chooseAgentFirst} />}
       {!offer && !engine.installed && !engine.line && <Text variant="body-sm">{engine.reason === "leftover_folder" ? C.engine.leftover : C.engine.noBundle}</Text>}
       {!offer && !engine.installed && engine.line && <Text variant="body-sm">{C.engine.cannotInstall}</Text>}
       {!offer && <Text variant="body-sm" muted>{why}</Text>}
@@ -295,5 +297,5 @@ export function AgentsBody({ engine, reload }: { engine: EngineRow | null; reloa
   const missing = engine.installed && (engine.agents_missing ?? 0) > 0;
   if (!missing) return <Text variant="body-sm" muted>{C.agents.why}</Text>;
   // The same consented install as the engine step: it adds what is absent and replaces nothing.
-  return <EngineBody engine={engine} reload={reload} why={C.agents.missingWhy} label={C.agents.add} />;
+  return <EngineBody engine={engine} reload={reload} why={C.agents.missingWhy} label={C.agents.add} agentsStep />;
 }
