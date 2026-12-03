@@ -6371,7 +6371,7 @@ fn setup_does_not_wait_for_an_ownership_record_fifo() {
 #[test]
 fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     use crate::providers::install::engine::{place, placed};
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
     let mut app = app_with_placement_bundle(&t);
     let data = t.0.join("data");
@@ -6439,6 +6439,16 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     fs::remove_file(&destination).unwrap();
     fs::remove_file(skills).unwrap();
     fs::rename(&physical, skills).unwrap();
+
+    let writable = fs::metadata(skills).unwrap().permissions();
+    fs::set_permissions(skills, fs::Permissions::from_mode(0o500)).unwrap();
+    let read_only = app.setup_list().unwrap()["engine"].clone();
+    let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
+    fs::set_permissions(skills, writable).unwrap();
+    assert_eq!(read_only["skills_to_restore"], json!([]));
+    assert_eq!(read_only["skills_manual_restore"], json!([]));
+    assert_eq!(code(&error), "skill_destination_occupied");
+    assert!(placed::load(&data).skills["spec"].mine);
 
     app.setup_placed("skill", "spec", "offer").unwrap();
     assert!(!placed::load(&data).skills.contains_key("spec"));

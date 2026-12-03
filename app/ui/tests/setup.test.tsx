@@ -329,7 +329,7 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
     expect(old.ok && old.value.engine.placed).toEqual([]);
   });
   it("lists each with its path, keeps a changed one as the owner's, and adds a removed one back", async () => {
-    let list: unknown = { ...engineOn, engine: { ...engineOn.engine, placed } };
+    let list: unknown = { ...engineOn, engine: { ...engineOn.engine, placed, skills_to_restore: ["API spec"] } };
     const ipc = fakeIpc({ setup_list: () => list, setup_placed: () => { list = engineOn; return { ok: true }; } });
     setTransport(ipc.transport);
     render(<SetupPanel />);
@@ -356,7 +356,7 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
     let finishRun!: () => void;
     const run = new Promise<void>((resolve) => { finishRun = resolve; });
     const ipc = fakeIpc({
-      setup_list: { ...engineOn, engine: { ...engineOn.engine, placed: [{ kind: "skill", name: "spec", state: "removed" }] } },
+      setup_list: { ...engineOn, engine: { ...engineOn.engine, skills_to_restore: ["spec"], placed: [{ kind: "skill", name: "spec", state: "removed" }] } },
       setup_plan: { ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, pin: { ...ENGINE_PLAN.plan.pin, case: "repair" } } },
       setup_consent: async () => { await consent; return { token: "token" }; },
       setup_run: async () => { await run; return { report: { outcome: "installed", exit: 0 } }; },
@@ -423,8 +423,25 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
 });
 
 describe("engine row", () => {
+  it("explains a blocked skill destination and keeps the removal notice actionable once it is writable", async () => {
+    let writable = false;
+    const ipc = fakeIpc({ setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine, skills_to_restore: writable ? ["spec"] : [], placed: [{ kind: "skill", name: "spec", state: "removed" }] } }) });
+    setTransport(ipc.transport);
+    function Recheck() {
+      const setup = useSetup();
+      return <><button onClick={() => void setup.reload()}>Check again</button><SetupPanel setup={setup} /></>;
+    }
+    render(<Recheck />);
+    expect(await screen.findByText(C.skillDestinationOccupied)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
+    writable = true;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(await screen.findByRole("button", { name: C.placedOfferLabel("spec") })).toBeTruthy();
+    expect(screen.queryByText(C.skillDestinationOccupied)).toBeNull();
+  });
+
   it("hides Add back for a manually restorable skill even if the bundle can repair other entries", async () => {
-    panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: true, skills_manual_restore: ["spec"], placed: [{ kind: "skill", name: "spec", state: "removed" }, { kind: "skill", name: "testing", state: "removed" }] } });
+    panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: true, skills_to_restore: ["testing"], skills_manual_restore: ["spec"], placed: [{ kind: "skill", name: "spec", state: "removed" }, { kind: "skill", name: "testing", state: "removed" }] } });
     expect(await screen.findByText(C.skillsManualRestore("spec"))).toBeTruthy();
     expect(screen.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
     expect(screen.getByRole("button", { name: C.placedOfferLabel("testing") })).toBeTruthy();
