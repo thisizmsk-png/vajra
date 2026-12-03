@@ -648,9 +648,9 @@ fn lead_stream_rebuilt_from_transcript_after_restart() {
     // A fresh app (a restart): its bus is empty.
     let app = App::open(&t.data(), &t.home()).unwrap();
     assert!(app.bus.tail(&stream_name(&t), 0, 1 << 20).lines.is_empty());
-    let s = app.lead_status(RUN_ID);
-    // (claude may not be installed on the test machine; the history is rebuilt either way)
-    assert!(s.is_ok());
+    let s = app.lead_status_mode(RUN_ID, true).unwrap();
+    assert_eq!(s["stream"], stream_name(&t));
+    assert!(s.get("available").is_none(), "{s}");
     let lines = stream_text(&t, &app);
     assert_eq!(lines, vec!["you\twhat is bhima doing?", "lead\tbhima is on task t1", "tool\tmcp__vajra-desktop__list_workers: {}", "lead\tdone"], "{lines:?}");
     assert!(lines.iter().all(|l| !l.contains("SECRET")), "tool results are not replayed");

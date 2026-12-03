@@ -125,6 +125,7 @@ pub struct Plan {
 /// A plan and the bytes it was made from and would write.
 pub struct Prepared {
     pub plan: Plan,
+    include_sandbox: bool,
     pub before: Option<Vec<u8>>,
     pub after: Vec<u8>,
     /// Every engine file the plan was checked against (relative to HOME) with its sha256: the doctor's PASS counts only
@@ -546,12 +547,13 @@ pub(crate) fn plan_with_sandbox(home: &Path, data: &Path, pin: &Pinned, include_
     #[derive(Serialize)]
     struct Bound<'a> {
         id: &'a str,
+        include_sandbox: bool,
         settings: &'a str,
         before: Option<String>,
         after: String,
         changes: &'a [Change],
     }
-    let bound = Bound { id: ID, settings: &settings, before: before.as_deref().map(sha), after: sha(&after), changes: &changes };
+    let bound = Bound { id: ID, include_sandbox, settings: &settings, before: before.as_deref().map(sha), after: sha(&after), changes: &changes };
     let hash = sha(&serde_json::to_vec(&bound).unwrap_or_default());
     let plan = Plan {
         schema: SCHEMA,
@@ -570,7 +572,7 @@ pub(crate) fn plan_with_sandbox(home: &Path, data: &Path, pin: &Pinned, include_
         engine.push((POLICY.to_string(), sha(pin.policy)));
     }
     engine.extend(pin.scripts.iter().map(|(n, b)| (format!("{ENGINE}{n}"), sha(b))));
-    Offer::Plan(Box::new(Prepared { plan, before, after, engine }))
+    Offer::Plan(Box::new(Prepared { plan, include_sandbox, before, after, engine }))
 }
 
 /// What the doctor said: whether it reports the sandbox rule active and the guard hooks registered, its exit code and
@@ -867,7 +869,8 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
     let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
     if prep.plan.changes.is_empty() {
         let d = verdict(home, doctor);
-        let ok = d.confirms(&[SANDBOX, HOOKS_BLOCK]) && engine_unchanged(home, &prep.engine);
+        let required: &[&str] = if prep.include_sandbox { &[SANDBOX, HOOKS_BLOCK] } else { &[HOOKS_BLOCK] };
+        let ok = d.confirms(required) && engine_unchanged(home, &prep.engine);
         return done(if ok { "applied" } else { "not_active" }, Some("nothing_to_change"), &None, Some(d));
     }
     // A backup first; no write without one.

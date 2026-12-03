@@ -192,8 +192,18 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
 
   useEffect(() => {
     setSt(null); follow(null); setGeneration(null); clearRows(); setEcho(null); setAskId(null); setAskErr("");
-    void readStatus();
-  }, [readStatus, follow]);
+    if (!dgKey) return;
+    const at = epoch.current;
+    let live = true;
+    void dg.metadata({ projectId: coreProject, runId: runOnly }).then((m) => {
+      if (!live || onKey.current !== dgKey || epoch.current !== at || active.current !== null || !m.stream) return;
+      if (typeof m.generation === "number") setGeneration(m.generation);
+      follow(m.stream);
+    }, () => { /* The full status read reports failures. */ }).finally(() => {
+      if (live && onKey.current === dgKey) void readStatus();
+    });
+    return () => { live = false; };
+  }, [readStatus, follow, dgKey, coreProject, runOnly]);
   useEffect(() => { if (stream) void readStream(stream); }, [stream, readStream]);
 
   // Follow its own stream only; anything else moving is not this view's business.

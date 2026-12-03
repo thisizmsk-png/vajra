@@ -84,6 +84,8 @@ export const dg = {
   windowFrom: (stream: string, from: number, rows: number) => api.streamWindow(stream, from, rows),
   status: (t: Target): Promise<LeadStatus> =>
     t.projectId ? api.leadStatusForProject(t.projectId) : t.runId ? api.leadStatus(t.runId) : noProject(),
+  metadata: (t: Target) =>
+    t.projectId ? api.leadMetadata({ projectId: t.projectId }) : t.runId ? api.leadMetadata({ runId: t.runId }) : noProject(),
   ask: (t: Target, env: Envelope, text: string): Promise<Result<AskStarted>> =>
     run(() => (t.projectId ? api.askLeadForProject(t.projectId, text) : t.runId ? api.askLead(t.runId, text) : noProject())),
   newConversation: (t: Target, env: Envelope): Promise<Result<NewConversation>> =>

@@ -528,6 +528,8 @@ export const api = {
   leadStatus: (runId: string) => call<LeadStatus>("lead_status", { runId }),
   /** The project's Director-General with no run (FG-02c, M6). Its stream is rebuilt after a restart too. */
   leadStatusForProject: (projectId: string) => call<LeadStatus>("lead_status", { projectId }),
+  leadMetadata: (target: { runId: string } | { projectId: string }) =>
+    call<Pick<LeadStatus, "stream" | "generation">>("lead_status", { ...target, metadataOnly: true }),
   /** M6: ask the project's Director-General with no run. Same turn, guards and stream as `askLead`; it can propose a
    *  run, and only a human starts one. */
   askLeadForProject: (projectId: string, text: string) => call<AskStarted>("ask_lead", { projectId, text }),

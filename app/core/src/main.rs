@@ -848,8 +848,10 @@ fn cancel_ask(app: State<'_, App>, ask_id: String) -> Res {
 
 /// By run (`runId`) or, with no run, by project (`projectId`, FG-02c): exactly one of them.
 #[tauri::command(async)]
-fn lead_status(app: State<'_, App>, run_id: Option<String>, project_id: Option<String>) -> Res {
+fn lead_status(app: State<'_, App>, run_id: Option<String>, project_id: Option<String>, metadata_only: Option<bool>) -> Res {
     match (run_id, project_id) {
+        (Some(r), None) if metadata_only == Some(true) => app.lead_status_mode(&r, true),
+        (None, Some(p)) if metadata_only == Some(true) => app.lead_status_for_project_mode(&p, true),
         (Some(r), None) => app.lead_status(&r),
         (None, Some(p)) => app.lead_status_for_project(&p),
         _ => Err(serde_json::json!({"error": "invalid_args", "detail": "give runId or projectId"})),

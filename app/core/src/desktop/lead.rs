@@ -308,6 +308,10 @@ impl App {
 
     /// The Lead chat's state for a run: can it be asked, and is a question running now?
     pub fn lead_status(&self, run_id: &str) -> Res {
+        self.lead_status_mode(run_id, false)
+    }
+
+    pub fn lead_status_mode(&self, run_id: &str, metadata_only: bool) -> Res {
         if !ids::valid_run_id(run_id) {
             return Err(super::invalid("run_id", "must be YYYYMMDD-HHMM"));
         }
@@ -321,7 +325,7 @@ impl App {
         };
         // After a restart the bus is empty; bring the history back from the Director-General's own transcript.
         self.rebuild_lead_stream(&orch, &self.project_redactor(Some(&t), &orch));
-        self.orchestrator_status(&orch)
+        self.orchestrator_status(&orch, metadata_only)
     }
 
     /// `lead_status` by project (FG-02c, decision Q2): the project's Director-General, with no run needed. A read only:
@@ -329,6 +333,10 @@ impl App {
     /// asked reads `not_started`. A conversation that exists has its stream rebuilt from the transcript after a restart,
     /// redacted with every nonce of the project's runs (`project_redactor`), as the run form does (M6).
     pub fn lead_status_for_project(&self, project_id: &str) -> Res {
+        self.lead_status_for_project_mode(project_id, false)
+    }
+
+    pub fn lead_status_for_project_mode(&self, project_id: &str, metadata_only: bool) -> Res {
         if !crate::projects::contract::valid_project_id(project_id) {
             return Err(super::invalid("project_id", "must be a project id"));
         }
@@ -339,12 +347,12 @@ impl App {
         match self.recorded_orchestrator(project_id) {
             Ok(Some(orch)) => {
                 self.rebuild_lead_stream(&orch, &self.project_redactor(None, &orch));
-                self.orchestrator_status(&orch)
+                self.orchestrator_status(&orch, metadata_only)
             }
             Ok(None) => {
                 // Shown as conversation 1 in the project's folder, which is what its first ask starts.
                 let orch = Orchestrator { id: project.id.clone(), root: PathBuf::from(&project.root), dir: self.orchestrator_dir(&project.id), generation: 1, session: None };
-                let mut v = self.orchestrator_status(&orch)?;
+                let mut v = self.orchestrator_status(&orch, metadata_only)?;
                 if v["state"] == "idle" {
                     v["state"] = json!("not_started");
                     v["reason"] = json!("not asked yet");
@@ -356,7 +364,7 @@ impl App {
     }
 
     /// The ADR-15 2.1 state of one Director-General.
-    fn orchestrator_status(&self, orch: &Orchestrator) -> Res {
+    fn orchestrator_status(&self, orch: &Orchestrator, metadata_only: bool) -> Res {
         let with_conversation = |status: Res| {
             let mut out = status?;
             out["project_id"] = json!(orch.id);
@@ -365,6 +373,9 @@ impl App {
             out["stream"] = json!(orch.stream());
             Ok(out)
         };
+        if metadata_only {
+            return with_conversation(Ok(json!({})));
+        }
         let busy = lock(&self.lead.active).get(&orch.id).map(|a| a.ask_id.clone());
         if self.lead.bin().is_none() {
             return with_conversation(status_fix(NO_AGENT_CLI.into(), AGENT_CLI_FIX, Some("open_setup")));

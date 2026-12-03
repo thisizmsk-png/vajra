@@ -240,6 +240,18 @@ fn a_stale_vajra_hook_is_replaced_and_a_users_hook_in_the_same_group_is_kept() {
 }
 
 #[test]
+fn a_guard_only_verification_confirms_hooks_with_the_sandbox_off() {
+    let h = Home::new();
+    let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    // Another writer applied the hook repair before verification.
+    h.write_settings(&serde_json::from_slice(&repair.after).unwrap());
+    let Offer::Plan(verify) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("verify plan") };
+    assert!(verify.plan.changes.is_empty());
+    assert_eq!(apply(&h.home(), &h.data(), &verify, 2, &hooks_only).outcome, "applied");
+    assert_eq!(apply(&h.home(), &h.data(), &verify, 3, &sandbox_only).outcome, "not_active");
+}
+
+#[test]
 fn once_applied_there_is_nothing_left_to_change_in_either_block() {
     let h = Home::new();
     h.write_settings(&json!({"model": "a", "hooks": {"PreToolUse": [{"hooks": [{"command": "mine"}]}]}}));

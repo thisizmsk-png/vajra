@@ -69,6 +69,18 @@ function frameRig() {
 }
 
 describe("Director-General conversation", () => {
+  it("shows saved history with Send disabled while readiness is pending", async () => {
+    let release: ((value: unknown) => void) | undefined;
+    mount({ lead_status: (args?: Record<string, unknown>) => args?.metadataOnly
+      ? { stream: STREAM, generation: 3 }
+      : new Promise((resolve) => { release = resolve; }) });
+    expect(await screen.findByText("Two tasks: the limiter and the docs.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: S.dg.send }).getAttribute("aria-disabled")).toBe("true");
+    expect(release).toBeTypeOf("function");
+    await act(async () => release?.(status()));
+    await screen.findByText(/waiting for a question/i);
+  });
+
   it("Given a conversation, When the view opens, Then it shows your turns, its answers, the generation and its state in words", async () => {
     const { f } = mount({});
     const log = await screen.findByRole("log", { name: S.dg.transcript });
@@ -77,7 +89,7 @@ describe("Director-General conversation", () => {
     expect(within(log).getAllByText(S.views.orch).length).toBeGreaterThan(0);
     expect(screen.getByText(S.dg.generation(3))).toBeTruthy();
     expect(screen.getByText(/waiting for a question/i)).toBeTruthy();
-    expect(f.calls.find((c) => c.cmd === "lead_status")?.args).toEqual({ runId: "20261106-2140" });
+    expect(f.calls.find((c) => c.cmd === "lead_status" && !c.args?.metadataOnly)?.args).toEqual({ runId: "20261106-2140" });
     expect(f.calls.find((c) => c.cmd === "stream_window")?.args).toMatchObject({ stream: STREAM, from: null });
   });
 
@@ -307,7 +319,8 @@ describe("Director-General conversation", () => {
     const later: ((v: unknown) => void)[] = [];
     let first = true;
     const f = fakeIpc({
-      lead_status: () => {
+      lead_status: (args?: Record<string, unknown>) => {
+        if (args?.metadataOnly) return { stream: STREAM, generation: 3 };
         if (first) { first = false; return status({ busy: true, state: "thinking", reason: "answering a question", ask_id: "k9" }); }
         return new Promise((r) => { later.push(r); });
       },
@@ -515,7 +528,7 @@ describe("a project with no run (M6)", () => {
     const { f } = mount({ lead_status: pStatus(), stream_window: win([]) }, noRun());
     expect(await screen.findByText(S.dg.empty)).toBeTruthy();
     expect(screen.queryByText(S.dg.noProject)).toBeNull();
-    expect(f.calls.find((c) => c.cmd === "lead_status")?.args).toEqual({ projectId: registered.id });
+    expect(f.calls.find((c) => c.cmd === "lead_status" && !c.args?.metadataOnly)?.args).toEqual({ projectId: registered.id });
     expect(composer().getAttribute("aria-disabled")).not.toBe("true");
   });
 
@@ -561,7 +574,7 @@ describe("a project with no run (M6)", () => {
   it("Given a registered project that also has a run, Then the view still talks to the project, not the run", async () => {
     const { f } = mount({ lead_status: pStatus() }, noRun({ dgRun: "20261106-2140" }));
     await screen.findByText("What is left?");
-    expect(f.calls.find((c) => c.cmd === "lead_status")?.args).toEqual({ projectId: registered.id });
+    expect(f.calls.find((c) => c.cmd === "lead_status" && !c.args?.metadataOnly)?.args).toEqual({ projectId: registered.id });
   });
 });
 
