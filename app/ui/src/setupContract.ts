@@ -48,8 +48,11 @@ export interface EngineRow { installed: boolean; command: string; state: EngineS
 export interface SetupList { rows: SetupRow[]; engine: EngineRow }
 
 type O = Record<string, unknown>;
-/** One plain agent file or skill folder name: no dot first, no separator, nothing to hide. */
-const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+/** Match the engine pack and extras rules for a printable ASCII file or folder name. */
+const entryName = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 255
+  && !v.startsWith(".") && !v.includes("/") && !v.includes("\\") && !/[^\x20-\x7e]/.test(v);
+const entryNames = (v: unknown): string[] | null =>
+  v === undefined ? [] : Array.isArray(v) && v.length <= 256 && v.every(entryName) ? v : null;
 const obj = (v: unknown): v is O => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown, max = 300): v is string => typeof v === "string" && v.length > 0 && v.length <= max && !CONTROL.test(v) && !INVISIBLE.test(v);
 const optText = (v: unknown, max = 300): string | null | undefined => (v === null || v === undefined ? null : text(v, max) ? v : undefined);
@@ -101,7 +104,7 @@ function placedItems(v: unknown): PlacedItem[] {
   const out: PlacedItem[] = [];
   for (const i of v.slice(0, 256)) {
     if (!obj(i) || (i.kind !== "agent" && i.kind !== "skill") || (i.state !== "changed" && i.state !== "removed")) continue;
-    if (typeof i.name !== "string" || !PLAIN_NAME.test(i.name)) continue;
+    if (!entryName(i.name)) continue;
     out.push({ kind: i.kind, name: i.name, state: i.state });
   }
   return out;
@@ -175,9 +178,8 @@ function enginePin(v: unknown): EnginePin | null {
   const workflows = Array.isArray(v.workflows) && v.workflows.length === 0 ? [] : texts(v.workflows, 32, 128);
   const differs = v.differs === null || v.differs === undefined ? null : Number.isInteger(v.differs) && (v.differs as number) >= 0 ? (v.differs as number) : undefined;
   // A name list that is present but malformed refuses the plan: the sheet never shows less than what was consented.
-  const names = (x: unknown): string[] | null => (x === undefined || (Array.isArray(x) && x.length === 0) ? [] : texts(x, 256, 128));
-  const agents = names(v.agents);
-  const skills = names(v.skills);
+  const agents = entryNames(v.agents);
+  const skills = entryNames(v.skills);
   if (old === undefined || !workflows || differs === undefined || !agents || !skills) return null;
   return { case: v.case as string, old_version: old, tgz_sha256: v.tgz_sha256, build: v.build, workflows, differs, agents, skills };
 }
@@ -204,9 +206,8 @@ export function parseSetupRun(v: unknown): RunReport | null {
   const outcome = OUTCOMES.includes(r.outcome as RunOutcome) ? (r.outcome as RunOutcome) : "broken";
   // A backup is one plain folder name under the work area, nothing else.
   const backup = typeof v.backup === "string" && /^backup-[A-Za-z0-9._-]{1,80}$/.test(v.backup) ? v.backup : null;
-  const kept = v.kept_skills === undefined ? [] : texts(v.kept_skills, 256, 128);
-  if (!kept || kept.some((name) => !PLAIN_NAME.test(name))) return null;
-  const keptAgents = v.kept_agents === undefined ? [] : texts(v.kept_agents, 256, 128);
-  if (!keptAgents || keptAgents.some((name) => !PLAIN_NAME.test(name))) return null;
+  const kept = entryNames(v.kept_skills);
+  const keptAgents = entryNames(v.kept_agents);
+  if (!kept || !keptAgents) return null;
   return { outcome, reason, exit: typeof r.exit === "number" ? r.exit : null, version, backup, kept_skills: [...new Set(kept)], kept_agents: [...new Set(keptAgents)] };
 }

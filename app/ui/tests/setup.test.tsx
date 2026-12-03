@@ -281,7 +281,8 @@ describe("preserved skills after engine recovery", () => {
   it("reads kept skill names, defaults an older core to none, and refuses malformed names", () => {
     expect(parseSetupRun({ report, kept_skills: ["spec"] })).toMatchObject({ kept_skills: ["spec"] });
     expect(parseSetupRun({ report })).toMatchObject({ kept_skills: [] });
-    for (const names of [["spec/nested"], [".hidden"], ["bad\nname"], "spec", Array(257).fill("spec")]) {
+    expect(parseSetupRun({ report, kept_skills: ["API spec"] })).toMatchObject({ kept_skills: ["API spec"] });
+    for (const names of [["spec/nested"], ["spec\\nested"], [".hidden"], ["bad\nname"], ["spec\n"], ["spéc"], "spec", Array(257).fill("spec")]) {
       expect(parseSetupRun({ report, kept_skills: names })).toBeNull();
     }
   });
@@ -298,30 +299,32 @@ describe("preserved skills after engine recovery", () => {
     expect(screen.getByText(C.outcome[outcome])).toBeTruthy();
   });
   it("names a kept agent too (bhishma L8)", async () => {
-    expect(parseSetupRun({ report, kept_agents: ["arjuna.md"] })).toMatchObject({ kept_agents: ["arjuna.md"], kept_skills: [] });
+    expect(parseSetupRun({ report, kept_agents: ["review agent.md"] })).toMatchObject({ kept_agents: ["review agent.md"], kept_skills: [] });
     expect(parseSetupRun({ report })).toMatchObject({ kept_agents: [] });
     expect(parseSetupRun({ report, kept_agents: ["../arjuna.md"] })).toBeNull();
     const ipc = fakeIpc({ setup_plan: ENGINE_PLAN, setup_consent: { token: TOKEN },
-      setup_run: { report, kept_agents: ["arjuna.md"] }, tail: { lines: [] } });
+      setup_run: { report, kept_agents: ["review agent.md"] }, tail: { lines: [] } });
     setTransport(ipc.transport);
     render(<OneClick row={{ id: "engine", name: C.engine, state: "broken", engine: true }} reload={async () => {}} opened={() => {}} />);
     fireEvent.click(await screen.findByRole("button", { name: C.enginePlan }));
     fireEvent.click(await screen.findByRole("button", { name: C.engineVerb.update }));
-    expect((await screen.findByText(/Kept your changed agent as yours/)).textContent).toContain("~/.claude/agents/arjuna.md");
+    expect((await screen.findByText(/Kept your changed agent as yours/)).textContent).toContain("~/.claude/agents/review agent.md");
   });
 });
 
 describe("entries an engine install placed that changed since (bhishma L4, L7, L8)", () => {
   const placed = [
-    { kind: "agent", name: "bhima.md", state: "removed" },
+    { kind: "skill", name: "API spec", state: "removed" },
     { kind: "skill", name: "spec", state: "changed" },
     { kind: "skill", name: "../escape", state: "changed" },
+    { kind: "skill", name: "nested\\escape", state: "changed" },
+    { kind: "skill", name: "spec\n", state: "changed" },
     { kind: "tool", name: "x", state: "changed" },
     { kind: "skill", name: "y", state: "deleted" },
   ];
   it("keeps only well-formed entries and reads an older core as none", () => {
     const r = parseSetupList({ ...engineOn, engine: { ...engineOn.engine, placed } });
-    expect(r.ok && r.value.engine.placed).toEqual([{ kind: "agent", name: "bhima.md", state: "removed" }, { kind: "skill", name: "spec", state: "changed" }]);
+    expect(r.ok && r.value.engine.placed).toEqual([{ kind: "skill", name: "API spec", state: "removed" }, { kind: "skill", name: "spec", state: "changed" }]);
     const old = parseSetupList(engineOn);
     expect(old.ok && old.value.engine.placed).toEqual([]);
   });
@@ -331,13 +334,13 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
     setTransport(ipc.transport);
     render(<SetupPanel />);
     const section = within(await screen.findByRole("region", { name: C.placedTitle }));
-    expect(section.getByText("~/.claude/agents/bhima.md")).toBeTruthy();
+    expect(section.getByText("~/.claude/skills/API spec")).toBeTruthy();
     expect(section.getByText("~/.claude/skills/spec")).toBeTruthy();
     expect(section.queryByText(/escape/)).toBeNull();
     expect(section.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
-    fireEvent.click(section.getByRole("button", { name: C.placedOfferLabel("bhima.md") }));
+    fireEvent.click(section.getByRole("button", { name: C.placedOfferLabel("API spec") }));
     await waitFor(() => expect(screen.queryByRole("region", { name: C.placedTitle })).toBeNull());
-    expect(ipc.calls.find((c) => c.cmd === "setup_placed")?.args).toEqual({ kind: "agent", name: "bhima.md", action: "offer" });
+    expect(ipc.calls.find((c) => c.cmd === "setup_placed")?.args).toEqual({ kind: "skill", name: "API spec", action: "offer" });
   });
   it("says so when the choice can't be saved", async () => {
     const ipc = fakeIpc({ setup_list: { ...engineOn, engine: { ...engineOn.engine, placed } }, setup_placed: new Error("io") });
