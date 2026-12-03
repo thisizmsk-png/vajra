@@ -23,14 +23,28 @@ fn check(r: libc::c_int) -> io::Result<libc::c_int> {
 /// Open an app data file without following a final symlink or waiting for a writer on a FIFO.
 pub fn open_regular(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?;
+    #[cfg(test)]
+    AFTER_OPEN_REGULAR.with(|hook| {
+        if let Some(run) = hook.get() {
+            run(path);
+        }
+    });
     regular_size(&file)?;
     Ok(file)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub static AFTER_OPEN_REGULAR: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
 fn regular_size(file: &File) -> io::Result<u64> {
     let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.nlink() != 1 {
+    if !metadata.is_file() || metadata.nlink() > 1 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "not a single regular file"));
+    }
+    if metadata.nlink() == 0 {
+        return Err(io::Error::from_raw_os_error(libc::ESTALE));
     }
     Ok(metadata.len())
 }

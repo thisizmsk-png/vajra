@@ -117,7 +117,7 @@ pub fn load(data: &Path) -> Record {
 
 /// Serialize every writer across app instances. Keep the lock on a separate file with a stable inode while the
 /// record is read, changed and atomically replaced. Closing the descriptor releases the lock on every exit.
-fn update<T>(data: &Path, f: impl FnOnce(&mut Record) -> T) -> io::Result<T> {
+fn update<T>(data: &Path, f: impl FnOnce(&mut Record) -> io::Result<T>) -> io::Result<T> {
     let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK).open(data.join(LOCK))?;
     let metadata = lock.metadata()?;
@@ -129,7 +129,7 @@ fn update<T>(data: &Path, f: impl FnOnce(&mut Record) -> T) -> io::Result<T> {
         return Err(io::Error::last_os_error());
     }
     let mut r = load(data);
-    let out = f(&mut r);
+    let out = f(&mut r)?;
     let tmp = data.join(format!("{FILE}.tmp"));
     let _ = std::fs::remove_file(&tmp);
     {
@@ -175,6 +175,7 @@ pub fn note_placed(data: &Path, journal: &str, placed: Record) -> std::io::Resul
                 }
             }
         }
+        Ok(())
     })
 }
 
@@ -200,13 +201,15 @@ pub fn note_kept(data: &Path, journal: &str, added: &Added, kept: &extras::Kept)
 pub fn decide(data: &Path, which: Which, name: &str, keep: bool) -> std::io::Result<bool> {
     update(data, |r| {
         if keep {
-            r.list(which).get_mut(name).map(|e| e.mine = true).is_some()
-        } else if r.list(which).remove(name).is_some() {
-            r.add_back_choices(which).insert(name.to_string(), Journal::read(data).map(|j| j.staged.0));
-            true
-        } else {
-            false
+            return Ok(r.list(which).get_mut(name).map(|e| e.mine = true).is_some());
         }
+        if !r.list(which).contains_key(name) {
+            return Ok(false);
+        }
+        let journal = Journal::try_read(data)?.map(|j| j.staged.0);
+        r.list(which).remove(name);
+        r.add_back_choices(which).insert(name.to_string(), journal);
+        Ok(true)
     })
 }
 

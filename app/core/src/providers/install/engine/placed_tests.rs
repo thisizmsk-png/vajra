@@ -39,6 +39,7 @@ impl Tmp {
         update(&self.data(), |r| {
             r.agents.insert("arjuna.md".into(), Entry { sha256: Some(sha256_hex(b"# arjuna")), ..Entry::default() });
             r.skills.insert("spec".into(), Entry { contents: Some(contents), ..Entry::default() });
+            Ok(())
         })
         .unwrap();
     }
@@ -96,7 +97,7 @@ fn separate_processes_preserve_both_placement_updates() {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        child
+        Ok(child)
     }).unwrap();
     assert!(child.wait().unwrap().success());
 
@@ -230,7 +231,7 @@ fn placement_state_rejects_fifos_and_files_over_the_byte_limit() {
 }
 
 #[test]
-fn add_back_ignores_a_link_or_fifo_at_the_journal_path() {
+fn add_back_refuses_an_unreadable_journal_without_saving_a_choice() {
     use std::os::unix::ffi::OsStrExt;
     use super::super::place::JOURNAL;
 
@@ -240,15 +241,43 @@ fn add_back_ignores_a_link_or_fifo_at_the_journal_path() {
     let elsewhere = t.0.join("elsewhere");
     std::fs::write(&elsewhere, br#"{"phase":"committed","previous":null,"staged":["elsewhere",0,0]}"#).unwrap();
     std::os::unix::fs::symlink(elsewhere, &journal).unwrap();
-    assert!(decide(&t.data(), Which::Skill, "spec", false).unwrap());
-    assert!(!load(&t.data()).add_back_during(Which::Skill, "spec", "elsewhere"));
+    let original = load(&t.data());
+    assert!(decide(&t.data(), Which::Skill, "spec", false).is_err());
+    assert_eq!(load(&t.data()), original);
 
     std::fs::remove_file(&journal).unwrap();
     let path = std::ffi::CString::new(journal.as_os_str().as_bytes()).unwrap();
     // SAFETY: path is NUL-terminated and points inside the test's temporary directory.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    assert!(decide(&t.data(), Which::Agent, "arjuna.md", false).unwrap());
-    assert!(load(&t.data()).add_back_agents.contains_key("arjuna.md"));
+    assert!(decide(&t.data(), Which::Agent, "arjuna.md", false).is_err());
+    assert_eq!(load(&t.data()), original);
+}
+
+#[test]
+fn add_back_uses_the_replacement_journal_after_its_open_descriptor_is_unlinked() {
+    use super::super::place::JOURNAL;
+
+    let t = Tmp::new("replaced-journal");
+    t.record();
+    let path = t.data().join(JOURNAL);
+    let journal = br#"{"phase":"swapped","previous":null,"staged":["staging-same-install",0,0]}"#;
+    std::fs::write(&path, journal).unwrap();
+    std::fs::write(path.with_extension("replacement"), journal).unwrap();
+    fsat::AFTER_OPEN_REGULAR.with(|hook| hook.set(Some(|opened| {
+        if opened.file_name() == Some(JOURNAL.as_ref()) {
+            fsat::AFTER_OPEN_REGULAR.with(|hook| hook.set(None));
+            std::fs::rename(opened.with_extension("replacement"), opened).unwrap();
+        }
+    })));
+
+    assert!(decide(&t.data(), Which::Skill, "spec", false).unwrap());
+    let record = load(&t.data());
+    assert!(record.add_back_during(Which::Skill, "spec", "staging-same-install"));
+    assert!(!record.skills.contains_key("spec"));
+    let mut replay = Record::default();
+    replay.skills.insert("spec".into(), Entry { kept: true, ..Entry::default() });
+    note_placed(&t.data(), "staging-same-install", replay).unwrap();
+    assert_eq!(load(&t.data()), record);
 }
 
 #[test]
@@ -260,6 +289,7 @@ fn a_hand_edited_name_that_is_not_one_plain_entry_is_never_looked_up() {
             r.agents.insert(n.into(), e.clone());
             r.skills.insert(n.into(), e.clone());
         }
+        Ok(())
     })
     .unwrap();
     assert!(states(&t).is_empty());
