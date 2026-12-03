@@ -1600,7 +1600,7 @@ export const S = {
     placedOffer: "Add back on next install",
     restoreAgents: "Removed bundled agents",
     agentDestinationOccupied: (path: string) => `Repair can't add the agent at ${path}. Make sure the path is clear and its folder is writable, then check again.`,
-    agentsManualRestore: (names: string) => `Setup couldn't check which agents the workflows need. Run the Vajra doctor in Terminal for manual restore instructions for ${names}.`,
+    agentsManualRestore: (names: string) => `Run the Vajra doctor in Terminal for manual restore instructions for ${names}.`,
     agentDoctorCommand: "bash ~/.claude/skills/vajra/scripts/vajra-doctor.sh",
     placedOfferLabel: (name: string) => `Add ${name} back on the next engine install`,
     placedFailed: "Couldn't save that choice.",

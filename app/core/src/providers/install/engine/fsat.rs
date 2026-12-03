@@ -2,12 +2,13 @@
 //! directory this process holds open and checked, one path component at a time with `O_NOFOLLOW`, so a symlink planted
 //! by a same-uid process anywhere on the way makes the call fail instead of writing somewhere else.
 
-use std::ffi::CString;
+use std::ffi::{CString, OsString};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 
 fn c(name: &str) -> io::Result<CString> {
     if name.is_empty() || name.contains('/') || name == "." || name == ".." {
@@ -180,6 +181,23 @@ impl Dir {
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// Read the text of a link in this directory, without opening its target.
+    pub fn read_link_at(&self, name: &str) -> io::Result<PathBuf> {
+        let name = c(name)?;
+        let mut bytes = vec![0_u8; 4096];
+        // SAFETY: valid descriptor, terminated name, and buffer of the supplied length.
+        let length = unsafe { libc::readlinkat(self.raw(), name.as_ptr(), bytes.as_mut_ptr().cast(), bytes.len()) };
+        if length < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let length = length as usize;
+        if length == bytes.len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "link target is too long"));
+        }
+        bytes.truncate(length);
+        Ok(PathBuf::from(OsString::from_vec(bytes)))
     }
 
     /// Open the subdirectory `name` (never a link).

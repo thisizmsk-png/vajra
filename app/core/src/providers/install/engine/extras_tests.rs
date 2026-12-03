@@ -633,19 +633,32 @@ fn acknowledged_optional_agent_stays_restorable_without_blocking_welcome() {
 }
 
 #[test]
-fn switching_to_a_linked_checkout_keeps_missing_recorded_agents_counted() {
+fn switching_to_a_linked_checkout_counts_only_required_agent_removals() {
     let w = World::new("linked-checkout-agents", GOOD);
     assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
     let installed = w.skills().join("vajra");
     let checkout = w.home.join("checkout");
     std::fs::rename(&installed, &checkout).unwrap();
-    std::os::unix::fs::symlink(&checkout, &installed).unwrap();
+    std::os::unix::fs::symlink("../../checkout", &installed).unwrap();
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
+    let optional = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(optional.count, 0);
+    assert!(optional.manual_restore.is_empty());
     std::fs::remove_file(w.agents().join("bhima.md")).unwrap();
     let missing = agents_missing(&w.home, &w.data).unwrap();
     assert_eq!(missing.count, 1);
     assert_eq!(missing.manual_restore, ["bhima.md"]);
     assert!(missing.restore.is_empty());
     assert!(placed::load(&w.data).agents.contains_key("bhima.md"));
+
+    let workflow = checkout.join("workflows/vajra-deliver.js");
+    let linked_workflow = w.home.join("workflow.js");
+    std::fs::rename(&workflow, &linked_workflow).unwrap();
+    std::os::unix::fs::symlink(&linked_workflow, &workflow).unwrap();
+    let unreadable = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(unreadable.count, 2);
+    assert_eq!(unreadable.manual_restore, ["arjuna.md", "bhima.md"]);
 }
 
 #[test]

@@ -551,9 +551,37 @@ fn workflow_requires(workflow: &[u8], agent: &str) -> bool {
     })
 }
 
-fn required_restores(home: &std::path::Path, restore: &[String]) -> Option<Vec<String>> {
-    let workflows = Dir::open_path(home, super::place::uid())
-        .and_then(|home| home.open_dir_path(&[".claude", "skills", super::place::SKILL, "workflows"])).ok()?;
+fn workflow_directory(home: &std::path::Path) -> Option<(Dir, bool)> {
+    use std::path::{Component, PathBuf};
+
+    let uid = super::place::uid();
+    let skills = Dir::open_path(home, uid).ok()?.open_dir_path(&[".claude", "skills"]).ok()?;
+    let skill = super::place::SKILL;
+    if let Ok(root) = skills.open_dir(skill) {
+        return Some((root.open_dir("workflows").ok()?, false));
+    }
+
+    // Only the supported skill-root link is resolved. Verify each prefix before
+    // stepping back from it, then open the checkout and workflows without links.
+    let target = skills.read_link_at(skill).ok()?;
+    target.to_str()?;
+    let mut path = if target.is_absolute() { PathBuf::new() } else { home.join(".claude/skills") };
+    for part in target.components() {
+        if part == Component::ParentDir {
+            Dir::open_path(&path, uid).ok()?;
+            path.pop();
+        } else {
+            path.push(part.as_os_str());
+        }
+    }
+    let checkout = Dir::open_path(&path, uid).ok()?;
+    if !checkout.stat().ok()?.private_dir(uid) {
+        return None;
+    }
+    Some((checkout.open_dir("workflows").ok()?, true))
+}
+
+fn required_restores(workflows: &Dir, restore: &[String]) -> Option<Vec<String>> {
     if restore.is_empty() {
         return Some(Vec::new());
     }
@@ -579,11 +607,17 @@ pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<
         return Some(MissingAgents { count: 0, restore: vec![], required_restore: vec![], occupied: vec![], manual_restore: vec![] });
     }
     let mut restore: Vec<_> = missing.iter().filter(|name| placed.agents.contains_key(*name)).cloned().collect();
-    let Some(mut required_restore) = required_restores(home, &restore) else {
+    let scan = workflow_directory(home).and_then(|(workflows, linked)| {
+        required_restores(&workflows, if linked { &missing } else { &restore }).map(|required| (required, linked))
+    });
+    let Some((mut required_restore, linked)) = scan else {
         let mut manual_restore = missing;
         manual_restore.sort();
         return Some(MissingAgents { count: manual_restore.len(), restore: vec![], required_restore: vec![], occupied: vec![], manual_restore });
     };
+    if linked {
+        return Some(MissingAgents { count: required_restore.len(), restore: vec![], required_restore: vec![], occupied: vec![], manual_restore: required_restore });
+    }
     let mut count = missing.len();
     restore.sort();
     count = count - restore.len() + required_restore.len();
