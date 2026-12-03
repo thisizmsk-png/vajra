@@ -380,7 +380,8 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
   const repairAllowed = engine.placement_repair_allowed !== false;
   // Unacknowledged removals already have an Add back button in the placement list.
   const hasRemovalNotice = (kind: PlacedItem["kind"], name: string) => placed.some((item) => item.kind === kind && item.name === name && item.state === "removed");
-  const agentsToRestore = repairAllowed ? engine.agents_to_restore?.filter((name) => !hasRemovalNotice("agent", name)) : [];
+  const eligibleAgents = repairAllowed ? engine.agents_to_restore ?? [] : [];
+  const agentsToRestore = eligibleAgents.filter((name) => !hasRemovalNotice("agent", name));
   const eligibleSkills = repairAllowed ? engine.skills_to_restore ?? [] : [];
   const skillsToRestore = eligibleSkills.filter((name) => !hasRemovalNotice("skill", name));
   return (
@@ -409,7 +410,7 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
       <ManualRestore names={manualRestore} />
       <ManualRestore kind="skill" names={engine.skills_manual_restore ?? []} />
       {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} skillsToRestore={skillsToRestore} planRevision={JSON.stringify([placementRevision, occupied, occupiedSkills])} placementPending={placementPending} onPlacementPending={setPlacementPending} onInstallRunning={setInstallRunning} />}
-      {placed.length > 0 && <Placed items={placed} reload={reload} offered={() => setPlacementRevision((revision) => revision + 1)} pending={placementPending} onPending={setPlacementPending} blockedAgents={[...occupied, ...manualRestore]} eligibleSkills={eligibleSkills} installRunning={installRunning} repairAllowed={repairAllowed} />}
+      {placed.length > 0 && <Placed items={placed} reload={reload} offered={() => setPlacementRevision((revision) => revision + 1)} pending={placementPending} onPending={setPlacementPending} eligibleAgents={eligibleAgents} eligibleSkills={eligibleSkills} installRunning={installRunning} />}
     </section>
   );
 }
@@ -417,7 +418,7 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
 /** bhishma L4, L7, L8 on PR 332: what an engine install placed that changed or went since. A changed one can be kept as
  * the owner's (no longer listed); a removed one can be added back by the next engine install. Neither button touches
  * the folder or file itself. */
-function Placed({ items, reload, offered, pending, onPending, blockedAgents, eligibleSkills, installRunning, repairAllowed }: { items: PlacedItem[]; reload: () => Promise<void>; offered: () => void; pending: boolean; onPending: (pending: boolean) => void; blockedAgents: string[]; eligibleSkills: string[]; installRunning: boolean; repairAllowed: boolean }) {
+function Placed({ items, reload, offered, pending, onPending, eligibleAgents, eligibleSkills, installRunning }: { items: PlacedItem[]; reload: () => Promise<void>; offered: () => void; pending: boolean; onPending: (pending: boolean) => void; eligibleAgents: string[]; eligibleSkills: string[]; installRunning: boolean }) {
   const id = useId();
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -439,8 +440,7 @@ function Placed({ items, reload, offered, pending, onPending, blockedAgents, eli
       <Text variant="body-sm" muted>{C.placedLede}</Text>
       <ul className="v-setup__cmds v-setup__placed">
         {items.map((i) => {
-          const removed = repairAllowed && i.state === "removed";
-          const canOffer = removed && (i.kind === "skill" ? eligibleSkills.includes(i.name) : !blockedAgents.includes(i.name));
+          const canOffer = i.state === "removed" && (i.kind === "skill" ? eligibleSkills : eligibleAgents).includes(i.name);
           return (
             <li key={`${i.kind}:${i.name}`}>
               <span className="v-setup__tool">{C.placedState[i.state]}</span>

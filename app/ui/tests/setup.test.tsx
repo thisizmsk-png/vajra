@@ -423,6 +423,18 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
 });
 
 describe("engine row", () => {
+  it("offers Add back only for removed agents the core lists as eligible", async () => {
+    panel({ ...engineOn, engine: {
+      ...engineOn.engine, placement_repair_allowed: true, agents_to_restore: ["arjuna.md"],
+      agents_occupied: [], agents_manual_restore: [],
+      placed: [{ kind: "agent", name: "arjuna.md", state: "removed" }, { kind: "agent", name: "legacy.md", state: "removed" }],
+    } });
+    const notice = within(await screen.findByRole("region", { name: C.placedTitle }));
+    expect(notice.getByRole("button", { name: C.placedOfferLabel("arjuna.md") })).toBeTruthy();
+    expect(notice.queryByRole("button", { name: C.placedOfferLabel("legacy.md") })).toBeNull();
+    expect(notice.getByRole("button", { name: C.placedKeepLabel("legacy.md") })).toBeTruthy();
+  });
+
   it("lets the owner schedule an acknowledged agent before planning a fresh engine install", async () => {
     const ipc = fakeIpc({
       setup_list: { ...engineOn, engine: { ...engineOn.engine, state: "missing", installed: false, agents_to_restore: ["arjuna.md"], placed: [] } },
