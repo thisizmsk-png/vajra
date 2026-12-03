@@ -219,7 +219,7 @@ export function EngineBody({ engine, reload, why = C.engine.why, label, agentsSt
   return (
     <>
       <OccupiedAgents names={occupied} repairBlock={engine.placement_repair_block} />
-      {offer && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} guided label={label} why={needsRestore ? C.agents.restoreWhy : why} agentsToRestore={agentsToRestore} chooseAgentFirst={chooseAgentFirst} planRevision={JSON.stringify(occupied)} />}
+      {offer && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} guided label={label} why={needsRestore ? C.agents.restoreWhy : why} agentsToRestore={agentsToRestore} chooseAgentFirst={chooseAgentFirst} planRevision={JSON.stringify([occupied, engine.placement_repair_block])} />}
       {!offer && !engine.installed && !engine.line && <Text variant="body-sm">{engine.reason === "leftover_folder" ? C.engine.leftover : C.engine.noBundle}</Text>}
       {!offer && !engine.installed && engine.line && <Text variant="body-sm">{C.engine.cannotInstall}</Text>}
       {!offer && <Text variant="body-sm" muted>{why}</Text>}

@@ -1325,6 +1325,38 @@ describe("setup: the engine, safety and agents steps", () => {
     await waitFor(() => expect(f.calls.filter((call) => call.cmd === "setup_consent").at(-1)?.args).toEqual({ id: "engine", hash: refreshHash }));
   });
 
+  it("refreshes a refused plan when signing state is fixed after scheduling a required agent", async () => {
+    const refreshHash = "ef".repeat(32);
+    let blocked = true;
+    let finishPlan!: () => void;
+    const ready = new Promise<void>((resolve) => { finishPlan = resolve; });
+    boot({
+      engine: engineRow(true, { agents_missing: 1, agents_occupied: [], placement_repair_block: "engine_state_unsafe" }),
+      sandbox: SBX_ON,
+      extra: {
+        setup_plan: () => blocked
+          ? { schema: ENGINE_PLAN.schema, id: "engine", manual: "engine_state_unsafe" }
+          : ready.then(() => ({ ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash: refreshHash, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents: ["arjuna.md"] } } })),
+        setup_consent: { token: "token" },
+        setup_run: { report: { outcome: "installed", exit: 0 } },
+      },
+    });
+    await pickFirstRepo();
+    expect(await screen.findByText(S.setup.engineManual.engine_state_unsafe)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+
+    blocked = false;
+    world.engine = engineRow(true, { agents_missing: 1, agents_occupied: [] });
+    await focusWindow();
+    await waitFor(() => expect(count("setup_plan")).toBe(2));
+    expect(isOpen(W.agents.title)).toBe(true);
+    expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+    expect(count("setup_consent")).toBe(0);
+    finishPlan();
+    fireEvent.click(await screen.findByRole("button", { name: W.agents.add }));
+    await waitFor(() => expect(f.calls.find((call) => call.cmd === "setup_consent")?.args).toEqual({ id: "engine", hash: refreshHash }));
+  });
+
   it("keeps Agents blocked and names the manual doctor route when workflows cannot be scanned", async () => {
     boot({
       engine: engineRow(true, { one_click: false, agents_missing: 1, agents_manual_restore: ["arjuna.md"] }),
