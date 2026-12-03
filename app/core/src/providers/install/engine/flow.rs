@@ -120,7 +120,7 @@ pub fn plan(m: &Machine) -> Offer {
         return Offer::Manual("no_space");
     }
     let want = workflows::shipped(&engine);
-    let snap = match place.workflows_snapshot(m.uid, want.keys().cloned()) {
+    let snap = match place.workflows_snapshot(m.uid, &want) {
         Ok(s) => s,
         Err(r) => return Offer::Manual(r),
     };

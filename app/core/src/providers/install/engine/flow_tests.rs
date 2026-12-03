@@ -367,6 +367,29 @@ fn a_hard_linked_workflow_is_refused_and_its_target_keeps_its_bytes() {
 }
 
 #[test]
+fn read_only_workflow_destinations_allow_a_plan_only_when_the_files_match() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new("wfreadonly", GOOD, "0.6.2");
+    let dir = w.home.join(".claude/workflows");
+    let name = "vajra-deliver.js";
+    std::fs::create_dir_all(&dir).unwrap();
+    let expected = w.plan().want[name].clone();
+    std::fs::write(dir.join(name), "stale workflow").unwrap();
+    let writable = std::fs::metadata(&dir).unwrap().permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = w.manual();
+    std::fs::set_permissions(&dir, writable.clone()).unwrap();
+    assert_eq!(refused, "workflows_not_writable");
+    std::fs::write(dir.join(name), expected).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let matching = w.plan();
+    let outcome = w.run(&matching).report.outcome;
+    std::fs::set_permissions(&dir, writable).unwrap();
+    assert!(matches!(matching.plan.pin, Pin::Engine { workflows, .. } if workflows.is_empty()));
+    assert_eq!(outcome, Outcome::Installed);
+}
+
+#[test]
 fn the_plan_hash_binds_the_case_the_build_kind_the_workflows_and_the_home() {
     let mut w = World::new("hash", GOOD, "0.6.2");
     let fresh = hash_of(&w.plan());

@@ -6,6 +6,7 @@
 //! never under `skills/`, where Claude Code would load a second `vajra` skill. Every write is through held directory
 //! fds (`fsat`); a journal in app data, written before the first rename, is the only thing recovery acts on.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -600,21 +601,29 @@ impl PlanView {
         work.list().unwrap_or_default().into_iter().filter(|n| !n.starts_with("backup-") && n != "lock" && !named.contains(n)).collect()
     }
 
-    /// The workflows snapshot, read-only (an absent folder holds nothing).
-    pub fn workflows_snapshot(&self, uid: u32, names: impl IntoIterator<Item = String>) -> Result<workflows::Snapshot, &'static str> {
-        let names: Vec<String> = names.into_iter().collect();
-        let Some(claude) = &self.claude else { return Ok(workflows::Snapshot(names.into_iter().map(|n| (n, None)).collect())) };
-        match claude.stat_at(workflows::DIR).map_err(|_| "io")? {
-            None => Ok(workflows::Snapshot(names.into_iter().map(|n| (n, None)).collect())),
-            Some(stat) if stat.private_dir(uid) => {
-                let d = claude.open_dir(workflows::DIR).map_err(|_| "not_writable")?;
-                if !d.stat().is_ok_and(|stat| stat.private_dir(uid)) {
-                    return Err("not_writable");
-                }
-                workflows::snapshot(&d, names).map_err(|e| e.code())
+    /// Check workflow destinations and read their current bytes without writing.
+    pub fn workflows_snapshot(&self, uid: u32, want: &BTreeMap<String, Vec<u8>>) -> Result<workflows::Snapshot, &'static str> {
+        let parent = self.claude.as_ref().unwrap_or(&self.home);
+        if let Some(claude) = &self.claude
+            && let Some(stat) = claude.stat_at(workflows::DIR).map_err(|_| "io")?
+        {
+            if !stat.private_dir(uid) {
+                return Err("not_writable");
             }
-            Some(_) => Err("not_writable"),
+            let dir = claude.open_dir(workflows::DIR).map_err(|_| "not_writable")?;
+            if !dir.stat().is_ok_and(|stat| stat.private_dir(uid)) {
+                return Err("not_writable");
+            }
+            let snap = workflows::snapshot(&dir, want.keys().cloned()).map_err(|e| e.code())?;
+            if !dir.can_create_entries() && !workflows::changes(&snap, want).is_empty() {
+                return Err("workflows_not_writable");
+            }
+            return Ok(snap);
         }
+        if !parent.can_create_entries() {
+            return Err("workflows_not_writable");
+        }
+        Ok(workflows::Snapshot(want.keys().cloned().map(|name| (name, None)).collect()))
     }
 }
 

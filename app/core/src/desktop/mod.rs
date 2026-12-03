@@ -1476,7 +1476,7 @@ impl App {
         #[cfg(test)]
         let pin = self.restore_bundle_pin.as_ref().unwrap_or(pin);
         let engine = bundle::load(&resources, pin).ok()?;
-        let workflow_block = destination.workflows_snapshot(uid, workflows::shipped(&engine).into_keys()).err();
+        let workflow_block = destination.workflows_snapshot(uid, &workflows::shipped(&engine)).err();
         Some((extras::shipped(&engine), workflow_block))
     }
 
@@ -1595,10 +1595,10 @@ impl App {
                 });
             }
             if let Some((_, Some(reason))) = repair {
-                let detail = if reason == "workflows_link" {
-                    "Clear the linked or non-regular Vajra workflow before choosing Add back."
-                } else {
-                    "Make sure the installed Vajra workflows are accessible before choosing Add back."
+                let detail = match reason {
+                    "workflows_link" => "Clear the linked or non-regular Vajra workflow before choosing Add back.",
+                    "workflows_not_writable" => "Make sure the workflows folder or its existing parent is writable before choosing Add back.",
+                    _ => "Make sure the installed Vajra workflows are accessible before choosing Add back.",
                 };
                 return Err(fail(reason, detail));
             }

@@ -100,7 +100,7 @@ export function parseSetupList(v: unknown): ParseResult<SetupList> {
     agents_manual_restore: [...new Set(entryNames(v.engine.agents_manual_restore) ?? [])],
     required_agents_manual_restore: [...new Set(entryNames(v.engine.required_agents_manual_restore ?? v.engine.agents_manual_restore) ?? [])],
     placement_repair_allowed: v.engine.placement_repair_allowed !== false,
-    ...(typeof v.engine.placement_workflow_block === "string" && ["workflows_link", "not_writable", "io"].includes(v.engine.placement_workflow_block)
+    ...(typeof v.engine.placement_workflow_block === "string" && ["workflows_link", "workflows_not_writable", "not_writable", "io"].includes(v.engine.placement_workflow_block)
       ? { placement_workflow_block: v.engine.placement_workflow_block } : {}),
     skills_to_restore: [...new Set(entryNames(v.engine.skills_to_restore) ?? [])],
     skills_occupied: [...new Set(entryNames(v.engine.skills_occupied) ?? [])],

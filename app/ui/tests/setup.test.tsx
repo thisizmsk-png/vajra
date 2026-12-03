@@ -423,9 +423,12 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
 });
 
 describe("engine row", () => {
-  it("names a blocked skill and explains the linked workflow before Add back", async () => {
-    panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: true, placement_workflow_block: "workflows_link", skills_occupied: ["spec"], placed: [] } });
-    expect(await screen.findByText(/can't restore ~\/\.claude\/skills\/spec.*linked or non-regular Vajra workflow/i)).toBeTruthy();
+  it.each([
+    ["workflows_link", "linked or non-regular Vajra workflow"],
+    ["workflows_not_writable", "Make sure ~/.claude/workflows or its existing parent is writable"],
+  ])("names a blocked skill and explains %s before Add back", async (reason, guidance) => {
+    panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: true, placement_workflow_block: reason, skills_occupied: ["spec"], placed: [] } });
+    expect(await screen.findByText((text) => text.includes("can't restore ~/.claude/skills/spec") && text.includes(guidance))).toBeTruthy();
     expect(screen.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
   });
 

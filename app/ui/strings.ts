@@ -1602,7 +1602,12 @@ export const S = {
     restoreSkills: "Removed bundled skills",
     agentDestinationOccupied: (path: string) => `Repair can't add the agent at ${path}. Make sure the agent path is clear and the agents and skills folders are writable. If either folder is missing, check that its parent is writable, then check again.`,
     skillDestinationOccupied: (path: string) => `Repair can't add the skill at ${path}. Make sure the path is clear and the skills folder is writable. If that folder is missing, make sure its parent is writable, then check again.`,
-    restoreWorkflowBlocked: (path: string, reason: string) => `Repair can't restore ${path} yet. ${reason === "workflows_link" ? "Clear the linked or non-regular Vajra workflow from ~/.claude/workflows" : "Make sure ~/.claude/workflows is accessible and its Vajra workflows are readable regular files"}, then check again.`,
+    restoreWorkflowBlocked: (path: string, reason: string) => {
+      const fix = reason === "workflows_link" ? "Clear the linked or non-regular Vajra workflow from ~/.claude/workflows"
+        : reason === "workflows_not_writable" ? "Make sure ~/.claude/workflows or its existing parent is writable"
+        : "Make sure ~/.claude/workflows is accessible and its Vajra workflows are readable regular files";
+      return `Repair can't restore ${path} yet. ${fix}, then check again.`;
+    },
     agentsManualRestore: (names: string) => `Run the Vajra doctor in Terminal. If both the signing key and integrity checks pass, look up ${names} under bundled-agents in the signed manifest.json. Copy a named agent into ~/.claude/agents only if its source is a regular file listed there and its SHA-256 matches the listed digest. Skip unlisted files and symlinks. Check the real folder paths and leave existing files in place.`,
     skillsManualRestore: (names: string) => `Run the Vajra doctor in Terminal. If both the signing key and integrity checks pass, use the verified engine copy's manifest.json to find the listed files under bundled-skills for ${names}. Copy only those regular files one at a time into new folders under ~/.claude/skills, preserving their relative paths. Skip unlisted files and symlinks, and leave existing skill folders in place.`,
     agentDoctorCommand: "bash ~/.claude/skills/vajra/scripts/vajra-doctor.sh",
@@ -1632,6 +1637,7 @@ export const S = {
       engine_user_copy: "This is your own copy of the engine (for example a git checkout), so Vajra won't replace it.",
       engine_state_unsafe: "Something in ~/.claude/vajra isn't as the engine left it, so Vajra won't install over it. Check that folder, then plan again.",
       workflows_link: "A Vajra workflow in ~/.claude/workflows is a link or has extra links, so Vajra won't overwrite it.",
+      workflows_not_writable: "Repair needs to update Vajra workflows. Make sure ~/.claude/workflows or its existing parent is writable, then check again.",
       no_space: "Not enough free disk space for the engine and its rollback copy.",
       not_writable: "You can't write to ~/.claude. Run the command above in a terminal.",
       setup_running: "Another engine install is running.",

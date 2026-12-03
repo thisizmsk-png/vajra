@@ -6550,6 +6550,28 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     fs::remove_file(&workflow).unwrap();
     assert_eq!(app.setup_list().unwrap()["engine"]["skills_to_restore"], json!(["spec"]));
 
+    let workflows = workflow.parent().unwrap();
+    let writable = fs::metadata(workflows).unwrap().permissions();
+    fs::write(&workflow, "old workflow").unwrap();
+    fs::set_permissions(workflows, fs::Permissions::from_mode(0o500)).unwrap();
+    let stale = app.setup_list().unwrap()["engine"].clone();
+    let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
+    fs::set_permissions(workflows, writable.clone()).unwrap();
+    assert_eq!(stale["placement_workflow_block"], json!("workflows_not_writable"));
+    assert_eq!(stale["skills_occupied"], json!(["spec"]));
+    assert_eq!(stale["skills_to_restore"], json!([]));
+    assert_eq!(code(&error), "workflows_not_writable");
+    assert!(placed::load(&data).skills["spec"].mine);
+    assert_eq!(fs::read_to_string(&workflow).unwrap(), "old workflow");
+
+    fs::write(&workflow, "agentType: 'arjuna'").unwrap();
+    fs::set_permissions(workflows, fs::Permissions::from_mode(0o500)).unwrap();
+    let matching = app.setup_list().unwrap()["engine"].clone();
+    fs::set_permissions(workflows, writable).unwrap();
+    assert_eq!(matching["placement_workflow_block"], Value::Null);
+    assert_eq!(matching["skills_occupied"], json!([]));
+    assert_eq!(matching["skills_to_restore"], json!(["spec"]));
+
     fs::rename(skills, &physical).unwrap();
     let claude = skills.parent().unwrap();
     let writable = fs::metadata(claude).unwrap().permissions();
