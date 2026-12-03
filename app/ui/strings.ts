@@ -1600,7 +1600,7 @@ export const S = {
     placedOffer: "Add back on next install",
     restoreAgents: "Removed bundled agents",
     restoreSkills: "Removed bundled skills",
-    agentDestinationOccupied: (path: string) => `Repair can't add the agent at ${path}. Make sure the path is clear and its folder is writable, then check again.`,
+    agentDestinationOccupied: (path: string) => `Repair can't add the agent at ${path}. Make sure the agent path is clear and the agents and skills folders are writable. If either folder is missing, check that its parent is writable, then check again.`,
     skillDestinationOccupied: (path: string) => `Repair can't add the skill at ${path}. Make sure the path is clear and the skills folder is writable. If that folder is missing, make sure its parent is writable, then check again.`,
     agentsManualRestore: (names: string) => `Run the Vajra doctor in Terminal. If both the signing key and integrity checks pass, look up ${names} under bundled-agents in the signed manifest.json. Copy a named agent into ~/.claude/agents only if its source is a regular file listed there and its SHA-256 matches the listed digest. Skip unlisted files and symlinks. Check the real folder paths and leave existing files in place.`,
     skillsManualRestore: (names: string) => `Run the Vajra doctor in Terminal. If both the signing key and integrity checks pass, use the verified engine copy's manifest.json to find the listed files under bundled-skills for ${names}. Copy only those regular files one at a time into new folders under ~/.claude/skills, preserving their relative paths. Skip unlisted files and symlinks, and leave existing skill folders in place.`,

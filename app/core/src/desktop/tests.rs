@@ -6320,6 +6320,24 @@ fn setup_preserves_restore_for_a_missing_required_agent_with_an_occupied_destina
     assert!(placed::load(&data).agents["arjuna.md"].mine);
     assert_eq!(app.setup_list().unwrap()["engine"]["required_agents_to_restore"], json!(["arjuna.md"]));
 
+    let skills = skill.parent().unwrap();
+    let writable = fs::metadata(skills).unwrap().permissions();
+    fs::set_permissions(skills, fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(crate::providers::install::engine::extras::agent_destination_vacant(&t.home(), "arjuna.md"));
+    let blocked = app.setup_list().unwrap()["engine"].clone();
+    let error = app.setup_placed("agent", "arjuna.md", "offer").unwrap_err();
+    fs::set_permissions(skills, writable).unwrap();
+    assert_eq!(blocked["agents_missing"], 1);
+    assert_eq!(blocked["agents_occupied"], json!(["arjuna.md"]));
+    assert_eq!(blocked["agents_to_restore"], json!([]));
+    assert_eq!(blocked["required_agents_to_restore"], json!([]));
+    assert_eq!(blocked["placed"], json!([]));
+    assert_eq!(code(&error), "engine_destination_not_writable");
+    assert!(placed::load(&data).agents["arjuna.md"].mine);
+    let ready = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(ready["agents_occupied"], json!([]));
+    assert_eq!(ready["agents_to_restore"], json!(["arjuna.md"]));
+
     let source = skill.join("bundled-agents/arjuna.md");
     fs::remove_file(&source).unwrap();
     let incomplete = app.setup_list().unwrap()["engine"].clone();

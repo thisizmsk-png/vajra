@@ -1426,6 +1426,12 @@ impl App {
             *restore = available;
             manual.extend(unavailable);
         }
+        if !l.engine.agents_to_restore.is_empty() && !placed::engine_destination_writable(&self.home) {
+            l.engine.agents_occupied.append(&mut l.engine.agents_to_restore);
+            l.engine.agents_occupied.sort();
+            l.engine.agents_occupied.dedup();
+            l.engine.required_agents_to_restore.clear();
+        }
         let (available, unavailable) = placed::missing_skills(&self.home, &self.data).into_iter()
             .partition::<Vec<_>, _>(|name| shipped.as_ref().is_some_and(|bundle| bundle.skills.contains_key(name)));
         (l.engine.skills_to_restore, l.engine.skills_occupied) = available.into_iter()
@@ -1587,6 +1593,9 @@ impl App {
             }
         }
         if !keep && which == placed::Which::Agent {
+            if !placed::engine_destination_writable(&self.home) {
+                return Err(fail("engine_destination_not_writable", "Make sure the skills folder or its existing parent is writable before choosing Add back."));
+            }
             if !extras::agent_destination_vacant(&self.home, name) {
                 return Err(fail("agent_destination_occupied", "Make sure the agent path is clear and its folder is writable before choosing Add back."));
             }

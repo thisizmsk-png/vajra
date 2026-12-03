@@ -317,6 +317,14 @@ pub fn missing_skills(home: &Path, data: &Path) -> Vec<String> {
 }
 
 pub fn skill_destination_vacant(home: &Path, name: &str) -> bool {
+    skills_destination_available(home, |skills| skills.stat_at(name).is_ok_and(|entry| entry.is_none()))
+}
+
+pub fn engine_destination_writable(home: &Path) -> bool {
+    skills_destination_available(home, |_| true)
+}
+
+fn skills_destination_available(home: &Path, available: impl FnOnce(&Dir) -> bool) -> bool {
     let uid = super::place::uid();
     let Ok(mut parent) = Dir::open_path(home, uid) else { return false };
     for component in [".claude", "skills"] {
@@ -328,7 +336,7 @@ pub fn skill_destination_vacant(home: &Path, name: &str) -> bool {
             _ => return false,
         }
     }
-    parent.can_create_entries() && parent.stat_at(name).is_ok_and(|entry| entry.is_none())
+    parent.can_create_entries() && available(&parent)
 }
 
 fn entry_state(parent: &Result<Dir, std::io::ErrorKind>, name: &str, matches: impl FnOnce(&Dir) -> bool) -> Option<&'static str> {
