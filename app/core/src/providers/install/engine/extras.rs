@@ -159,6 +159,9 @@ pub struct Added {
     /// Each skill being added: its name, the name of its staged folder in the work area, and that folder's identity.
     #[serde(default)]
     pub skills: Vec<StagedSkill>,
+    /// This journal's writer keeps unplaced staging entries until it saves the placement snapshot.
+    #[serde(default)]
+    pub retains_unplaced: bool,
 }
 
 /// Hash-only entries from older journals are readable, but cannot prove ownership of a placed file.
@@ -275,6 +278,27 @@ pub fn missing_after_recovery(claude: Option<&Dir>, skills: Option<&Dir>, uid: u
 }
 
 impl Added {
+    /// A successful exclusive rename consumes the source. Skipped entries still have their staging names.
+    /// Call only before any staging cleanup, and only for journals that use this protocol.
+    pub fn placements_from_staging(&self, work: &Dir) -> Result<placed::Record, Refused> {
+        let mut record = placed::Record::default();
+        for (name, agent) in &self.agents {
+            if let Agent::Staged { staged, sha256, .. } = agent {
+                if work.stat_at(staged).map_err(|_| Refused::Io)?.is_none() {
+                    record.agents.insert(name.clone(), placed::Entry { sha256: Some(sha256.clone()), contents: None, mine: false });
+                }
+            }
+        }
+        for skill in &self.skills {
+            if let Some(contents) = &skill.contents {
+                if work.stat_at(&skill.staged).map_err(|_| Refused::Io)?.is_none() {
+                    record.skills.insert(skill.name.clone(), placed::Entry { sha256: None, contents: Some(contents.clone()), mine: false });
+                }
+            }
+        }
+        Ok(record)
+    }
+
     /// Names owned by this journal in the work area, including extras not yet placed.
     pub fn staged_names(&self) -> impl Iterator<Item = &str> {
         self.agents.values().filter_map(Agent::staged_name).chain(self.skills.iter().map(|k| k.staged.as_str()))
@@ -295,7 +319,7 @@ fn random_hex() -> String {
 /// Write missing agents and skills into private staging entries (nothing outside the work area is touched yet) and
 /// say what is being added. On a failure every folder this call made is removed.
 pub fn stage(work: &Dir, s: &Shipped, m: &Missing) -> Result<Added, Refused> {
-    let mut added = Added::default();
+    let mut added = Added { retains_unplaced: true, ..Added::default() };
     let r = (|| {
         for name in &m.agents {
             let Some(bytes) = s.agents.get(name) else { continue };
@@ -364,10 +388,8 @@ thread_local! {
     pub static FAULT_AFTER_PLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Put what `added` names in place. An entry that appeared since the plan is left alone (its agent is skipped, its
-/// staged skill is discarded): add what is absent, replace nothing.
-pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) -> Result<placed::Record, Refused> {
-    let mut record = placed::Record::default();
+/// Add what is absent, leaving any destination collision and its staged source alone until the snapshot is saved.
+pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) -> Result<(), Refused> {
     if !added.agents.is_empty() {
         let dir = match agents_dir(claude, uid)? {
             AgentsDir::Absent => Some(claude.make_dir(AGENTS, 0o755).map_err(|_| Refused::Io)?),
@@ -376,46 +398,33 @@ pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) ->
         };
         if let Some(dir) = dir {
             for (name, agent) in &added.agents {
-                let Agent::Staged { staged, sha256, .. } = agent else { return Err(Refused::Io) };
+                let Some(staged) = agent.staged_name() else { return Err(Refused::Io) };
                 if !agent.unchanged(work, staged) {
                     return Err(Refused::Io);
                 }
                 match work.rename(staged, &dir, name, Rename::Exclusive) {
-                    Ok(()) => {
-                        record.agents.insert(name.clone(), placed::Entry { sha256: Some(sha256.clone()), contents: None, mine: false });
-                    }
-                    Err(e) if e.raw_os_error() == Some(libc::EEXIST) && agent.discard(work) => {}
+                    Ok(()) => {}
+                    Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {}
                     Err(_) => return Err(Refused::Io),
                 }
             }
             dir.sync().map_err(|_| Refused::Io)?;
-        } else {
-            for agent in added.agents.values() {
-                if !agent.discard(work) {
-                    return Err(Refused::Io);
-                }
-            }
         }
     }
     for k in &added.skills {
         match work.rename(&k.staged, skills, &k.name, Rename::Exclusive) {
-            Ok(()) => {
-                if let Some(contents) = &k.contents {
-                    record.skills.insert(k.name.clone(), placed::Entry { sha256: None, contents: Some(contents.clone()), mine: false });
-                }
-            }
-            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
-                let _ = work.remove_tree(&k.staged);
-            }
+            Ok(()) => {}
+            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {}
             Err(_) => return Err(Refused::Io),
         }
     }
     skills.sync().map_err(|_| Refused::Io)?;
+    work.sync().map_err(|_| Refused::Io)?;
     #[cfg(test)]
     if FAULT_AFTER_PLACE.with(|f| f.replace(false)) {
         return Err(Refused::Io);
     }
-    Ok(record)
+    Ok(())
 }
 
 /// Take away what `added` names, wherever the install got to: an agent only while it is a single regular file with

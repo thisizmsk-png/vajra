@@ -397,8 +397,11 @@ impl Place {
     }
 
     /// Save successful placements while the install can still roll back.
-    pub fn save_placements(&self, j: &Journal) -> Result<(), Unsafe> {
-        self.write_data(JOURNAL, j)
+    pub fn save_placements(&self, j: &Journal, added: &super::extras::Added) -> Result<Journal, Unsafe> {
+        let placements = added.placements_from_staging(&self.work).map_err(|_| Unsafe::Io)?;
+        let j = Journal { placements: Some(placements), ..j.clone() };
+        self.write_data(JOURNAL, &j)?;
+        Ok(j)
     }
 
     /// After a verified install: record it, and deal with the previous copy. It is deleted only if it is byte for

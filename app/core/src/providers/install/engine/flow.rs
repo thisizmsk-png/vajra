@@ -422,6 +422,15 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
     let Ok(place) = Place::open(m.home, m.data, m.uid) else { return fail("not_writable") };
     // Take away what `added` names, and record anything kept as the user's so Setup keeps naming it (bhishma L8).
     let remove_extras = |journal: &place::Journal, added: &extras::Added| -> bool {
+        // Save what moved before rollback can remove any unplaced staging sources.
+        let snapshot;
+        let journal = if journal.placements.is_none() && added.retains_unplaced {
+            let Ok(saved) = place.save_placements(journal, added) else { return false };
+            snapshot = saved;
+            &snapshot
+        } else {
+            journal
+        };
         let mut retained = journal.kept.clone();
         let removed = extras::remove(&place.claude, &place.skills, &place.work, m.uid, added, &mut retained);
         if let Some(placements) = &journal.placements {
@@ -566,12 +575,14 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         return undo(&journal, "io", None);
     }
     // Before the engine's installer runs, so its own check finds the agents its workflows call.
-    let placements = match extras::place(&place.claude, &place.skills, &place.work, m.uid, &added) {
-        Ok(placements) => placements,
+    if extras::place(&place.claude, &place.skills, &place.work, m.uid, &added).is_err() {
+        return undo(&journal, "io", None);
+    }
+    let journal = match place.save_placements(&journal, &added) {
+        Ok(saved) => saved,
         Err(_) => return undo(&journal, "io", None),
     };
-    let journal = place::Journal { placements: Some(placements), ..journal };
-    if place.save_placements(&journal).is_err() {
+    if !extras::discard(&place.work, &added) {
         return undo(&journal, "io", None);
     }
     let Ok(root) = place.skills.open_dir(SKILL) else { return undo(&journal, "io", None) };

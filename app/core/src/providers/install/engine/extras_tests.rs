@@ -343,6 +343,50 @@ fn a_skill_created_by_the_owner_after_staging_is_only_reported_for_this_recovery
 }
 
 #[test]
+fn recovery_distinguishes_completed_skill_renames_from_collisions_before_the_snapshot() {
+    use super::super::placed;
+
+    for attempt_collision in [false, true] {
+        let w = World::new(&format!("crash-placement-evidence-{attempt_collision}"), GOOD);
+        let p = w.plan();
+        let place = w.place();
+        let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+        let journal = place.swap_in(&staged, &p.found).unwrap();
+        let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+        place.save_before(&journal, place::Before { workflows: Default::default(), sig: None, flag: false, added: added.clone() }).unwrap();
+
+        let other = w.skills().join("testing");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("SKILL.md"), "my own testing").unwrap();
+        if attempt_collision {
+            super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+        } else {
+            let spec = &added.skills[0];
+            assert_eq!(spec.name, "spec");
+            place.work.rename(&spec.staged, &place.skills, &spec.name, Rename::Exclusive).unwrap();
+        }
+        let spec = w.skills().join("spec");
+        std::fs::rename(&spec, w.root.join("original-spec")).unwrap();
+        std::fs::create_dir(&spec).unwrap();
+        std::fs::write(spec.join("SKILL.md"), "my replacement").unwrap();
+
+        let record = w.data.join(placed::FILE);
+        std::fs::create_dir(&record).unwrap();
+        assert_eq!(w.run(&w.plan()).report.reason, Some("rollback_failed"));
+        std::fs::remove_dir(&record).unwrap();
+        let done = w.run(&w.plan());
+        assert_eq!(done.report.outcome, Outcome::Installed);
+        assert_eq!(done.kept_skills, ["spec", "testing"]);
+        assert_eq!(placed_states(&w), [("skill", "spec".to_string(), "changed")]);
+        assert_eq!(std::fs::read_to_string(other.join("SKILL.md")).unwrap(), "my own testing");
+
+        std::fs::remove_dir_all(spec).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
+        assert_eq!(adds(&w.plan()).1, ["testing"]);
+    }
+}
+
+#[test]
 fn rollback_records_a_placed_skill_replaced_during_a_failed_install() {
     let installer = r#"#!/bin/bash
 set -e
