@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 
 use super::orchestrator::{self, Orchestrator};
-use super::{App, Res, Run, project_slug, runindex};
+use super::{App, Engine, Res, Run, project_slug, runindex};
 use super::caps::GIT_META_CAP;
 use crate::paths;
 use crate::bus::Bus;
@@ -1446,6 +1446,7 @@ impl App {
             }
         };
         // The last check before the process: the self-test can take minutes, and the project may be archived meanwhile.
+        let launching = lock(&self.launching);
         self.active_project(&orch.id)?;
         self.check_project_worker_guard(orch, target)?;
         // Record first, spawn second: if the ledger cannot take the line, the Lead is never started.
@@ -1476,6 +1477,7 @@ impl App {
                 return Err(e);
             }
         };
+        drop(launching);
         let _ = self.bus.push(&stream, &format!("you\t{}", red.clean(framed.text())));
         // The window's record of the conversation (FG-01 sessions.jsonl); `--resume` never reads it.
         let record = self.note_orchestrator(orch, Some(&lead_sid), SessionStatus::Running);
@@ -1566,15 +1568,19 @@ impl App {
     fn check_project_worker_guard(&self, orch: &Orchestrator, target: Option<&Target>) -> Result<(), LeadError> {
         let mut folders: BTreeSet<_> = self.own_project_folders_for(&orch.id, &orch.root)?.into_iter().collect();
         folders.extend(target.map(|t| t.cwd.clone()));
-        let runs: Vec<_> = lock(&self.runs).values().map(|run| (run.run_id.clone(), run.cwd.clone())).collect();
-        folders.extend(runs.into_iter().filter(|(run, _)| self.run_in_project(run, &orch.id)).map(|(_, cwd)| cwd));
+        let runs: Vec<_> = lock(&self.runs).iter()
+            .map(|(stream, run)| (stream.clone(), run.run_id.clone(), run.cwd.clone()))
+            .collect();
+        // Classic Claude sessions share the app data across projects. An unknown provider must be checked too.
+        for (stream, run, cwd) in runs {
+            if self.run_in_project(&run, &orch.id)
+                || (self.sup.is_running(&stream).unwrap_or(false) && self.read_run_provider(&run) != Some(Engine::Codex))
+            {
+                folders.insert(cwd);
+            }
+        }
         for folder in folders {
-            let why = match crate::providers::install::sandbox::project_hooks_disabled(&folder) {
-                Ok(false) => continue,
-                Ok(true) => "Claude Code hooks are disabled",
-                Err(()) => "Could not verify that Claude Code hooks are enabled",
-            };
-            return Err(LeadError::ProjectGuardUnavailable(format!("{why} in {}.", folder.display())));
+            crate::providers::install::sandbox::check_project_hooks(&folder).map_err(LeadError::ProjectGuardUnavailable)?;
         }
         Ok(())
     }

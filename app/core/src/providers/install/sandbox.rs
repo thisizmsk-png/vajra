@@ -655,12 +655,22 @@ pub(crate) fn effective_hooks(home: &Path) -> Result<EffectiveHooks, ()> {
 }
 
 /// Project-local settings take precedence over shared project settings for this flag.
-pub(crate) fn project_hooks_disabled(root: &Path) -> Result<bool, ()> {
+fn project_hooks_disabled(root: &Path) -> Result<bool, ()> {
     let local = read_effective_hooks(&root.join(".claude/settings.local.json"))?;
     if !local.disabled.is_null() {
         return Ok(local.disabled());
     }
     Ok(effective_hooks(root)?.disabled())
+}
+
+/// Project settings can turn hooks off even when the user's registered guard passes preflight.
+pub(crate) fn check_project_hooks(root: &Path) -> Result<(), String> {
+    let why = match project_hooks_disabled(root) {
+        Ok(false) => return Ok(()),
+        Ok(true) => "Claude Code hooks are disabled",
+        Err(()) => "Could not verify that Claude Code hooks are enabled",
+    };
+    Err(format!("{why} in {}.", root.display()))
 }
 
 fn read_effective_hooks(path: &Path) -> Result<EffectiveHooks, ()> {

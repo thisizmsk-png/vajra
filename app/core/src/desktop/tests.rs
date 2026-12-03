@@ -6772,6 +6772,28 @@ fn resume_run_is_refused_while_a_start_check_fails() {
     assert!(!app.sup.is_running(&format!("run-{PSID}")).unwrap_or(false), "nothing spawned");
 }
 
+#[test]
+fn classic_start_and_resume_require_enabled_project_hooks() {
+    let t = Tmp::new();
+    let app = t.app();
+    let repo = t.0.join("repo");
+    let settings = repo.join(".claude");
+    std::fs::create_dir(&settings).unwrap();
+    let local = settings.join("settings.local.json");
+    let cwd = repo.to_str().unwrap();
+    for contents in [r#"{"disableAllHooks":true}"#, "{"] {
+        std::fs::write(&local, contents).unwrap();
+        let input = RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: None };
+        for error in [app.start_run(input, cwd).unwrap_err(), app.resume_run(PSID, "deliver-x", cwd, None).unwrap_err()] {
+            assert_eq!(code(&error), "start_checks_failed", "{error}");
+            assert_eq!(error["check"], "hooks registered", "{error}");
+            assert!(error["detail"].as_str().unwrap().contains(cwd), "{error}");
+        }
+    }
+    assert!(lock(&app.runs).is_empty());
+    assert!(lock(&app.control).nonce(PSID).is_none());
+}
+
 /// bhishma-332 L1: an advisory check that does not pass (the OS sandbox off) never stops a start the checks allow.
 #[test]
 fn a_start_passes_the_core_checks_with_only_an_advisory_row_failing() {

@@ -1041,6 +1041,33 @@ fn project_local_hook_disable_blocks_status_and_launch() {
 }
 
 #[test]
+fn active_classic_session_in_another_project_can_block_the_director_general() {
+    let t = Tmp::new();
+    let app = t.app();
+    std::fs::write(t.home().join(".claude/skills/vajra/scripts/vajra-doctor.sh"), "#!/bin/sh\necho 'WARN OS sandbox off'\n").unwrap();
+    let other = t.0.join("other");
+    super::super::test_project(&t.data(), &t.home(), &other);
+    let settings = other.join(".claude");
+    std::fs::create_dir(&settings).unwrap();
+    std::fs::write(settings.join("settings.local.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    let (sid, run) = ("3c8fad5b-d9cb-469f-a165-70867728950e", "20261106-0913");
+    let stream = format!("run-{sid}");
+    app.record_run(run, &other, sid, "deliver-other", true, 1).unwrap();
+    lock(&app.runs).insert(stream.clone(), Run { session_id: sid.into(), run_id: run.into(), campaign: "deliver-other".into(), cwd: other.clone(), nonces: Redactor::default() });
+    assert_eq!(app.lead_status(RUN_ID).unwrap()["available"], true);
+    app.sup.spawn(&stream, crate::sessions::SpawnSpec { argv: vec!["sleep".into(), "30".into()], cwd: other.clone(), rows: 24, cols: 80, redact: Redactor::default(), extra_env: Vec::new() }).unwrap();
+    for status in [app.lead_status(RUN_ID).unwrap(), app.lead_status_for_project(&pid(&t)).unwrap()] {
+        assert_eq!(status["available"], false, "{status}");
+        assert!(status["read_only_reason"].as_str().unwrap().contains(other.to_str().unwrap()), "{status}");
+    }
+    assert_eq!(code(&app.ask_lead(RUN_ID, "hi").unwrap_err()), "lead_guard_missing");
+    assert!(t.files("stdin.").is_empty());
+    app.sup.kill(&stream).unwrap();
+    wait_until("the other classic run exits", || !app.sup.is_running(&stream).unwrap_or(false));
+    assert_eq!(app.lead_status(RUN_ID).unwrap()["available"], true);
+}
+
+#[test]
 fn globally_disabled_hooks_refuse_status_and_ask_even_with_a_passing_doctor() {
     let t = Tmp::new();
     let app = t.app();

@@ -1200,6 +1200,12 @@ impl App {
         // FG-02c (decision Q1): a run starts only in a project's folder; nothing makes one silently. The run's project: pinned
         // before any worker of it can touch the repo's `.git` (#80 review). Another run in it never holds this one (D5a).
         let (loc, project) = self.launch_project(cwd)?;
+        if engine == Engine::Claude {
+            crate::providers::install::sandbox::check_project_hooks(cwd).map_err(|detail| json!({
+                "error": "start_checks_failed", "check": "hooks registered",
+                "detail": detail, "fix": "Check this project's Claude Code settings and enable hooks."
+            }))?;
+        }
         self.within_caps(workers)?;
         // Before any control state changes: which adapter this run is on, and the guarded record with the exact (location,
         // project) checked above. If either cannot be written the launch is refused with the session's control state and
