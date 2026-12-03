@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::bundle::Engine;
 use super::fsat::{Dir, Kind, Rename};
 use super::pack::sha256_hex;
+use super::placed;
 
 /// `~/.claude/agents`.
 pub const AGENTS: &str = "agents";
@@ -361,7 +362,8 @@ thread_local! {
 
 /// Put what `added` names in place. An entry that appeared since the plan is left alone (its agent is skipped, its
 /// staged skill is discarded): add what is absent, replace nothing.
-pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) -> Result<(), Refused> {
+pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) -> Result<placed::Record, Refused> {
+    let mut record = placed::Record::default();
     if !added.agents.is_empty() {
         let dir = match agents_dir(claude, uid)? {
             AgentsDir::Absent => Some(claude.make_dir(AGENTS, 0o755).map_err(|_| Refused::Io)?),
@@ -370,12 +372,14 @@ pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) ->
         };
         if let Some(dir) = dir {
             for (name, agent) in &added.agents {
-                let Some(staged) = agent.staged_name() else { return Err(Refused::Io) };
+                let Agent::Staged { staged, sha256, .. } = agent else { return Err(Refused::Io) };
                 if !agent.unchanged(work, staged) {
                     return Err(Refused::Io);
                 }
                 match work.rename(staged, &dir, name, Rename::Exclusive) {
-                    Ok(()) => {}
+                    Ok(()) => {
+                        record.agents.insert(name.clone(), placed::Entry { sha256: Some(sha256.clone()), contents: None, mine: false });
+                    }
                     Err(e) if e.raw_os_error() == Some(libc::EEXIST) && agent.discard(work) => {}
                     Err(_) => return Err(Refused::Io),
                 }
@@ -391,7 +395,11 @@ pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) ->
     }
     for k in &added.skills {
         match work.rename(&k.staged, skills, &k.name, Rename::Exclusive) {
-            Ok(()) => {}
+            Ok(()) => {
+                if let Some(contents) = &k.contents {
+                    record.skills.insert(k.name.clone(), placed::Entry { sha256: None, contents: Some(contents.clone()), mine: false });
+                }
+            }
             Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
                 let _ = work.remove_tree(&k.staged);
             }
@@ -403,7 +411,7 @@ pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) ->
     if FAULT_AFTER_PLACE.with(|f| f.replace(false)) {
         return Err(Refused::Io);
     }
-    Ok(())
+    Ok(record)
 }
 
 /// Take away what `added` names, wherever the install got to: an agent only while it is a single regular file with

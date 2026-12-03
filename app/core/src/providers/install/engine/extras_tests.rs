@@ -527,14 +527,14 @@ fn committed_recovery_retries_the_placement_record() {
     assert_ne!(w.run(&w.plan()).report.outcome, Outcome::Installed);
     assert!(w.place().committed(), "a failed retry must keep the placement evidence");
     std::fs::remove_dir(&record).unwrap();
+    std::fs::write(w.agents().join("arjuna.md"), "my edits").unwrap();
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
 
     let p = w.plan();
     assert_eq!(adds(&p), (Vec::new(), Vec::new()), "the retry has no new entries to place");
     assert_eq!(w.run(&p).report.outcome, Outcome::Installed);
     assert!(w.place().journal().is_none());
 
-    std::fs::write(w.agents().join("arjuna.md"), "my edits").unwrap();
-    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
     assert_eq!(placed_states(&w), [("agent", "arjuna.md".to_string(), "changed"), ("skill", "spec".to_string(), "removed")]);
     assert_eq!(adds(&w.plan()), (Vec::new(), Vec::new()));
 }

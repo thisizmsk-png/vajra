@@ -112,10 +112,8 @@ fn update<T>(data: &Path, f: impl FnOnce(&mut Record) -> T) -> std::io::Result<T
     Ok(out)
 }
 
-/// After a committed install: record each agent and skill `added` names that is in place as this install put it
-/// (an agent the same single file with the bytes it wrote; a skill the same folder). Something that appeared from
-/// elsewhere since the plan is not recorded.
-pub fn note_placed(data: &Path, claude: &Dir, skills: &Dir, uid: u32, added: &Added) -> std::io::Result<()> {
+/// For older committed journals, recover placement evidence from entries that still match the staged identity.
+pub fn legacy_placements(claude: &Dir, skills: &Dir, uid: u32, added: &Added) -> Record {
     let agents_dir = extras::agents_folder(claude, uid);
     let mut placed = Record::default();
     for (name, agent) in &added.agents {
@@ -131,12 +129,21 @@ pub fn note_placed(data: &Path, claude: &Dir, skills: &Dir, uid: u32, added: &Ad
             placed.skills.insert(k.name.clone(), Entry { sha256: None, contents: Some(contents.clone()), mine: false });
         }
     }
+    placed
+}
+
+/// Persist confirmed placements. Replaying a commit leaves any existing owner decision intact.
+pub fn note_placed(data: &Path, placed: Record) -> std::io::Result<()> {
     if placed.agents.is_empty() && placed.skills.is_empty() {
         return Ok(());
     }
     update(data, |r| {
-        r.agents.extend(placed.agents);
-        r.skills.extend(placed.skills);
+        for (name, entry) in placed.agents {
+            r.agents.entry(name).or_insert(entry);
+        }
+        for (name, entry) in placed.skills {
+            r.skills.entry(name).or_insert(entry);
+        }
     })
 }
 

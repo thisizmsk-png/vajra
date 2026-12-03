@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::bundle::Engine;
 use super::fsat::{self, Dir, Kind, Rename};
 use super::pack::sha256_hex;
+use super::placed;
 use super::workflows;
 
 /// The skill folder's name under `~/.claude/skills`.
@@ -77,6 +78,9 @@ pub struct Journal {
     /// The record commit wrote for the new copy, saved with the Committed phase so recovery can finish the commit.
     #[serde(default)]
     pub commit: Option<Record>,
+    /// Confirmed placements and their original hashes, saved with the Committed phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placements: Option<placed::Record>,
 }
 
 /// The ownership record before an install (None: there was none).
@@ -258,7 +262,7 @@ impl Place {
         let (sd, si) = self.identity(&self.work, staged)?;
         match found {
             Found::Absent => {
-                let j = Journal { phase: Phase::Staged, previous: None, staged: (staged.to_string(), sd, si), prior: Some(Prior { record: self.record() }), before: None, commit: None };
+                let j = Journal { phase: Phase::Staged, previous: None, staged: (staged.to_string(), sd, si), prior: Some(Prior { record: self.record() }), before: None, commit: None, placements: None };
                 self.write_data(JOURNAL, &j)?;
                 self.work.rename(staged, &self.skills, SKILL, Rename::Exclusive).map_err(|e| if e.raw_os_error() == Some(libc::EEXIST) { Unsafe::TargetChanged } else { Unsafe::Io })?;
                 let j = Journal { phase: Phase::Swapped, ..j };
@@ -271,7 +275,7 @@ impl Place {
                     return Err(Unsafe::TargetChanged);
                 }
                 let prev = format!("previous-{}", random_hex());
-                let j = Journal { phase: Phase::Staged, previous: Some((prev.clone(), *dev, *ino)), staged: (staged.to_string(), sd, si), prior: Some(Prior { record: self.record() }), before: None, commit: None };
+                let j = Journal { phase: Phase::Staged, previous: Some((prev.clone(), *dev, *ino)), staged: (staged.to_string(), sd, si), prior: Some(Prior { record: self.record() }), before: None, commit: None, placements: None };
                 self.write_data(JOURNAL, &j)?;
                 #[cfg(test)]
                 if FAULT_AFTER_JOURNAL.with(|f| f.replace(false)) {
@@ -389,14 +393,14 @@ impl Place {
     /// The journal moves to Committed (with the new record) before the record is written, so from then on the install
     /// only rolls forward: a crash or an error in the record write or the cleanup is finished by `recover`, never
     /// undone (bhishma MUST-1 on #213). An error here before that journal write leaves it Swapped, for the caller's undo.
-    pub fn commit(&self, j: &Journal, version: &str, tgz_sha256: &str) -> Result<Option<String>, Unsafe> {
+    pub fn commit(&self, j: &Journal, version: &str, tgz_sha256: &str, placements: placed::Record) -> Result<Option<String>, Unsafe> {
         let (dev, ino) = self.identity(&self.skills, SKILL)?;
         if (dev, ino) != (j.staged.1, j.staged.2) {
             return Err(Unsafe::TargetChanged);
         }
         let manifest_sha256 = self.skills.open_dir(SKILL).ok().and_then(|d| d.read(super::pack::MANIFEST, 16 << 20).ok()).map(|b| sha256_hex(&b));
         let record = Record { version: version.to_string(), tgz_sha256: tgz_sha256.to_string(), dev, ino, manifest_sha256 };
-        let j = Journal { phase: Phase::Committed, commit: Some(record), ..j.clone() };
+        let j = Journal { phase: Phase::Committed, commit: Some(record), placements: Some(placements), ..j.clone() };
         self.write_data(JOURNAL, &j)?;
         self.finish(&j)
     }
@@ -416,8 +420,11 @@ impl Place {
         commit_fault(1)?;
         self.write_data(RECORD, record)?;
         commit_fault(2)?;
-        if let Some(before) = &j.before {
-            super::placed::note_placed(&self.data, &self.claude, &self.skills, self.uid, &before.added).map_err(|_| Unsafe::Io)?;
+        let placements = j.placements.clone().or_else(|| {
+            j.before.as_ref().map(|before| placed::legacy_placements(&self.claude, &self.skills, self.uid, &before.added))
+        });
+        if let Some(placements) = placements {
+            placed::note_placed(&self.data, placements).map_err(|_| Unsafe::Io)?;
         }
         let mut kept = None;
         if let Some((prev, pd, pi)) = &j.previous {

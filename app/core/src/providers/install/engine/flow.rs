@@ -125,14 +125,16 @@ pub fn plan(m: &Machine) -> Offer {
         Err(r) => return Offer::Manual(r),
     };
     let shipped = extras::shipped(&engine);
-    let recovering = place.journal().filter(|j| j.phase != place::Phase::Committed);
-    let owned = recovering.as_ref().and_then(|j| j.before.as_ref()).map(|b| &b.added);
+    let journal = place.journal();
+    let recovering = journal.as_ref().filter(|j| j.phase != place::Phase::Committed);
+    let owned = recovering.and_then(|j| j.before.as_ref()).map(|b| &b.added);
     let Ok(mut adds) = extras::missing_after_recovery(place.claude.as_ref(), place.skills.as_ref(), m.uid, &shipped, owned) else { return Offer::Manual("not_writable") };
     // A name Vajra placed before is never offered again: if it is missing, the owner removed it (bhishma L4). Setup's
     // "Offer it again" forgets the name.
     let record = placed::load(m.data);
-    adds.agents.retain(|n| !record.agents.contains_key(n));
-    adds.skills.retain(|n| !record.skills.contains_key(n));
+    let pending = journal.as_ref().filter(|j| j.phase == place::Phase::Committed).and_then(|j| j.placements.as_ref());
+    adds.agents.retain(|n| !record.agents.contains_key(n) && !pending.is_some_and(|p| p.agents.contains_key(n)));
+    adds.skills.retain(|n| !record.skills.contains_key(n) && !pending.is_some_and(|p| p.skills.contains_key(n)));
     let mut notes = vec!["no_hooks", "copies_workflows"];
     if !adds.agents.is_empty() || !adds.skills.is_empty() {
         notes.push("adds_agents_skills");
@@ -143,7 +145,7 @@ pub fn plan(m: &Machine) -> Offer {
     if m.home.join(".claude/vajra/.integrity-violation").exists() {
         notes.push("clears_integrity_lock");
     }
-    if place.journal().is_some() {
+    if journal.is_some() {
         notes.push("recovers_previous");
     }
     if !m.tools.clt {
@@ -548,9 +550,10 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         return undo("io", None);
     }
     // Before the engine's installer runs, so its own check finds the agents its workflows call.
-    if extras::place(&place.claude, &place.skills, &place.work, m.uid, &added).is_err() {
-        return undo("io", None);
-    }
+    let placements = match extras::place(&place.claude, &place.skills, &place.work, m.uid, &added) {
+        Ok(placements) => placements,
+        Err(_) => return undo("io", None),
+    };
     let Ok(root) = place.skills.open_dir(SKILL) else { return undo("io", None) };
     if !tree_matches(&root, &prep.engine) {
         return undo("tree_changed", None);
@@ -586,7 +589,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, "key_rewritten");
         return done(Report::new(Outcome::Broken, Some("key_rewritten"), exit), None);
     }
-    match place.commit(&journal, &prep.engine.version, &m.pin.sha256) {
+    match place.commit(&journal, &prep.engine.version, &m.pin.sha256, placements) {
         Ok(backup) => {
             let _ = ctx.marks.clear(ID);
             done(Report { version: Some(prep.engine.version.clone()), ..Report::new(Outcome::Installed, None, exit) }, backup)
