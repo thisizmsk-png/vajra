@@ -6199,13 +6199,43 @@ fn the_terminal_line_installs_from_the_bundled_engine_on_a_clean_mac() {
     assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&json!("skills_copy"), &Value::Null), "{l}");
 }
 
+fn app_with_placement_bundle(t: &Tmp) -> App {
+    use crate::providers::install::engine::{bundle, pack, Pin};
+    let mut app = t.app();
+    let root = t.0.join("restore-bundle-source");
+    let mut files = std::collections::BTreeMap::new();
+    for (name, contents) in [
+        ("package.json", r#"{"version":"0.6.2"}"#),
+        ("bundled-agents/arjuna.md", "arjuna"),
+        ("bundled-agents/bhima.md", "bhima"),
+        ("bundled-skills/spec/SKILL.md", "# spec"),
+    ] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+        files.insert(name, pack::sha256_hex(contents.as_bytes()));
+    }
+    fs::write(root.join("manifest.json"), json!({ "files": files }).to_string()).unwrap();
+    let packed = pack::pack(&root).unwrap();
+    let resources = t.0.join("restore-resources");
+    let resource = resources.join(bundle::RESOURCE);
+    fs::create_dir_all(resource.parent().unwrap()).unwrap();
+    fs::write(resource, packed.tgz).unwrap();
+    app.set_resources(resources);
+    app.restore_bundle_pin = Some(Pin {
+        sha256: packed.sha256, version: packed.version, tree_ok: packed.tree_ok,
+        unpacked: packed.unpacked, files: packed.files, release: false,
+    });
+    app
+}
+
 /// bhishma L4, L7 and L8 on #332: Setup names an engine-placed skill that changed or an agent that is gone, and the
 /// owner's choice writes only the app's record (nothing in Claude Code's folders).
 #[test]
 fn setup_names_changed_placed_entries_and_the_owner_keeps_or_offers_them() {
     use crate::providers::install::engine::placed;
     let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
-    let app = t.app();
+    let app = app_with_placement_bundle(&t);
     let skill = t.home().join(".claude/skills/spec");
     fs::create_dir_all(&skill).unwrap();
     fs::write(skill.join("SKILL.md"), "my edits").unwrap();
@@ -6235,7 +6265,7 @@ fn setup_preserves_restore_for_a_missing_required_agent_with_an_occupied_destina
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
-    let app = t.app();
+    let app = app_with_placement_bundle(&t);
     let data = t.0.join("data");
     let skill = t.home().join(".claude/skills/vajra");
     let agents = t.home().join(".claude/agents");
@@ -6289,7 +6319,7 @@ fn setup_placed_audit_refuses_linked_directories_and_logs() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
-    let app = t.app();
+    let app = app_with_placement_bundle(&t);
     let data = t.0.join("data");
     let record = json!({ "agents": { "arjuna.md": {}, "bhima.md": {} }, "skills": { "spec": {} } });
     fs::write(data.join(placed::FILE), record.to_string()).unwrap();
@@ -6343,7 +6373,7 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     use crate::providers::install::engine::{place, placed};
     use std::os::unix::fs::MetadataExt;
     let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
-    let app = t.app();
+    let mut app = app_with_placement_bundle(&t);
     let data = t.0.join("data");
     let checkout = t.home().join(".claude/skills/vajra");
     fs::create_dir_all(checkout.join(".git")).unwrap();
@@ -6369,6 +6399,24 @@ fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
     let engine = app.setup_list().unwrap()["engine"].clone();
     assert_eq!(engine["placed"], json!([]));
     assert_eq!(engine["skills_to_restore"], json!(["spec"]));
+
+    fs::write(data.join(placed::FILE), r#"{"skills":{"legacy-spec":{"mine":true},"spec":{"mine":true}}}"#).unwrap();
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["skills_to_restore"], json!(["spec"]));
+    assert_eq!(engine["skills_manual_restore"], json!(["legacy-spec"]));
+    assert_eq!(code(&app.setup_placed("skill", "legacy-spec", "offer").unwrap_err()), "engine_skill_restore_manual");
+    assert!(placed::load(&data).skills["legacy-spec"].mine);
+    fs::write(data.join(placed::FILE), r#"{"skills":{"spec":{"mine":true}}}"#).unwrap();
+
+    app.restore_bundle_pin.as_mut().unwrap().tree_ok = false;
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["placement_repair_allowed"], false);
+    assert_eq!(engine["skills_to_restore"], json!([]));
+    assert_eq!(engine["skills_manual_restore"], json!(["spec"]));
+    assert_eq!(code(&app.setup_placed("skill", "spec", "offer").unwrap_err()), "engine_skill_restore_manual");
+    assert!(placed::load(&data).skills["spec"].mine);
+    app.restore_bundle_pin.as_mut().unwrap().tree_ok = true;
+
     let destination = t.home().join(".claude/skills/spec");
     fs::create_dir(&destination).unwrap();
     let error = app.setup_placed("skill", "spec", "offer").unwrap_err();

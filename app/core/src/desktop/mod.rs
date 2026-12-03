@@ -447,6 +447,8 @@ pub struct App {
     /// The app bundle's resources folder (Tauri's resource dir), where the packed engine is (D7). `None` until the
     /// window sets it; the engine install is then not offered (`engine_not_bundled`).
     resources: Mutex<Option<PathBuf>>,
+    #[cfg(test)]
+    restore_bundle_pin: Option<crate::providers::install::engine::Pin>,
     /// D7 (Codex P1 on #213): an engine install and a user terminal's open exclude each other in this app. The install
     /// holds it for writing for its whole run; an open holds it for reading while it starts the shell. Neither waits.
     engine_excl: std::sync::RwLock<()>,
@@ -592,6 +594,8 @@ impl App {
             closeout: closeout::Store::open(data),
             consents: Default::default(),
             resources: Mutex::new(None),
+            #[cfg(test)]
+            restore_bundle_pin: None,
             engine_excl: Default::default(),
             terminals_live: Mutex::new(None),
             issued: Mutex::new(Default::default()),
@@ -1400,14 +1404,22 @@ impl App {
             l.engine.agents_manual_restore = missing.manual_restore;
             l.engine.required_agents_manual_restore = missing.required_manual_restore;
         }
-        l.engine.placement_repair_allowed = extras::engine_allows_placement_repair(&self.home, &self.data);
-        let missing_skills = placed::missing_skills(&self.home, &self.data);
-        if l.engine.placement_repair_allowed {
-            l.engine.skills_to_restore = missing_skills.into_iter()
-                .filter(|name| placed::skill_destination_vacant(&self.home, name)).collect();
-        } else {
-            l.engine.skills_manual_restore = missing_skills;
+        let shipped = self.placement_restore_bundle();
+        l.engine.placement_repair_allowed = shipped.is_some();
+        for (restore, manual) in [
+            (&mut l.engine.agents_to_restore, &mut l.engine.agents_manual_restore),
+            (&mut l.engine.required_agents_to_restore, &mut l.engine.required_agents_manual_restore),
+        ] {
+            let (available, unavailable) = std::mem::take(restore).into_iter()
+                .partition(|name| shipped.as_ref().is_some_and(|bundle| bundle.agents.contains_key(name)));
+            *restore = available;
+            manual.extend(unavailable);
         }
+        let (available, unavailable) = placed::missing_skills(&self.home, &self.data).into_iter()
+            .partition::<Vec<_>, _>(|name| shipped.as_ref().is_some_and(|bundle| bundle.skills.contains_key(name)));
+        l.engine.skills_to_restore = available.into_iter()
+            .filter(|name| placed::skill_destination_vacant(&self.home, name)).collect();
+        l.engine.skills_manual_restore = unavailable;
         l.engine.placed = placed::status(&self.home, &self.data);
         (l.engine.line, l.engine.reason) = match line.source {
             Source::Bundled | Source::SkillsCopy => (Some(line.source.wire()), None),
@@ -1434,6 +1446,19 @@ impl App {
     /// `setup_plan`, `setup_consent` and `setup_run` alike, in the core.
     fn engine_gate() -> bool {
         crate::providers::catalog::catalog().is_ok_and(|c| c.engine_scripts.verified())
+    }
+
+    fn placement_restore_bundle(&self) -> Option<crate::providers::install::engine::extras::Shipped> {
+        use crate::providers::install::engine::{bundle, extras, Pin};
+        if !Self::engine_gate() || !extras::engine_allows_placement_repair(&self.home, &self.data) {
+            return None;
+        }
+        let resources = lock(&self.resources).clone()?;
+        let built_pin = Pin::built();
+        let pin = &built_pin;
+        #[cfg(test)]
+        let pin = self.restore_bundle_pin.as_ref().unwrap_or(pin);
+        bundle::load(&resources, pin).ok().map(|engine| extras::shipped(&engine))
     }
 
     /// The terminal registry's liveness check (main.rs owns the registry). D7: the engine install counts a live user
@@ -1538,11 +1563,17 @@ impl App {
         if name.is_empty() || name.len() > 256 || name.starts_with('.') || name.contains(['/', '\0']) {
             return Err(fail("bad_request", "not an entry name"));
         }
-        if !keep && !extras::engine_allows_placement_repair(&self.home, &self.data) {
-            return Err(match which {
-                placed::Which::Agent => fail("engine_agent_restore_manual", "Restore this agent manually from your verified engine copy."),
-                placed::Which::Skill => fail("engine_skill_restore_manual", "Restore this skill manually from your verified engine copy."),
+        if !keep {
+            let available = self.placement_restore_bundle().is_some_and(|bundle| match which {
+                placed::Which::Agent => bundle.agents.contains_key(name),
+                placed::Which::Skill => bundle.skills.contains_key(name),
             });
+            if !available {
+                return Err(match which {
+                    placed::Which::Agent => fail("engine_agent_restore_manual", "Restore this agent manually from your verified engine copy."),
+                    placed::Which::Skill => fail("engine_skill_restore_manual", "Restore this skill manually from your verified engine copy."),
+                });
+            }
         }
         if !keep && which == placed::Which::Agent {
             if !extras::agent_destination_vacant(&self.home, name) {

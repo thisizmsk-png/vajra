@@ -423,6 +423,13 @@ describe("entries an engine install placed that changed since (bhishma L4, L7, L
 });
 
 describe("engine row", () => {
+  it("hides Add back for a manually restorable skill even if the bundle can repair other entries", async () => {
+    panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: true, skills_manual_restore: ["spec"], placed: [{ kind: "skill", name: "spec", state: "removed" }, { kind: "skill", name: "testing", state: "removed" }] } });
+    expect(await screen.findByText(C.skillsManualRestore("spec"))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
+    expect(screen.getByRole("button", { name: C.placedOfferLabel("testing") })).toBeTruthy();
+  });
+
   it("names a manual restore for a removed skill on a user-owned engine", async () => {
     panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: false, skills_manual_restore: ["spec"], placed: [{ kind: "skill", name: "spec", state: "removed" }] } });
     expect(await screen.findByText(/if both the signing key and integrity checks pass.*manifest\.json.*listed files under bundled-skills for spec.*copy only those regular files one at a time.*skip unlisted files and symlinks/i)).toBeTruthy();
