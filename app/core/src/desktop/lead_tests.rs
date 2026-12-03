@@ -1018,6 +1018,29 @@ fn a_passing_status_does_not_authorize_an_ask_after_hook_registration_fails() {
 }
 
 #[test]
+fn project_local_hook_disable_blocks_status_and_launch() {
+    let t = Tmp::new();
+    let app = t.app();
+    let settings = t.repo().join(".claude");
+    std::fs::create_dir(&settings).unwrap();
+    std::fs::write(settings.join("settings.json"), r#"{"disableAllHooks":false}"#).unwrap();
+    let local = settings.join("settings.local.json");
+    assert_eq!(app.lead_status(RUN_ID).unwrap()["available"], true);
+    std::fs::write(&local, r#"{"disableAllHooks":true}"#).unwrap();
+    for status in [app.lead_status(RUN_ID).unwrap(), app.lead_status_for_project(&pid(&t)).unwrap()] {
+        assert_eq!(status["available"], false, "{status}");
+        assert!(status["read_only_reason"].as_str().unwrap().contains("hooks are disabled"), "{status}");
+        assert!(status.get("action").is_none(), "{status}");
+    }
+    assert_eq!(code(&app.ask_lead(RUN_ID, "hi").unwrap_err()), "lead_guard_missing");
+    assert_eq!(code(&app.ask_lead_for_project(&pid(&t), "hi").unwrap_err()), "lead_guard_missing");
+    assert!(t.files("stdin.").is_empty());
+    std::fs::write(settings.join("settings.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    std::fs::write(&local, r#"{"disableAllHooks":false}"#).unwrap();
+    assert_eq!(app.lead_status(RUN_ID).unwrap()["available"], true);
+}
+
+#[test]
 fn globally_disabled_hooks_refuse_status_and_ask_even_with_a_passing_doctor() {
     let t = Tmp::new();
     let app = t.app();

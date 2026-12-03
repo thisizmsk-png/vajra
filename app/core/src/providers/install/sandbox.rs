@@ -651,10 +651,23 @@ impl EffectiveHooks {
 
 /// Read the effective settings for guard checks. Claude Code can use a linked file; the editor refuses to replace it.
 pub(crate) fn effective_hooks(home: &Path) -> Result<EffectiveHooks, ()> {
+    read_effective_hooks(&home.join(SETTINGS))
+}
+
+/// Project-local settings take precedence over shared project settings for this flag.
+pub(crate) fn project_hooks_disabled(root: &Path) -> Result<bool, ()> {
+    let local = read_effective_hooks(&root.join(".claude/settings.local.json"))?;
+    if !local.disabled.is_null() {
+        return Ok(local.disabled());
+    }
+    Ok(effective_hooks(root)?.disabled())
+}
+
+fn read_effective_hooks(path: &Path) -> Result<EffectiveHooks, ()> {
     use std::io::BufReader;
     use std::os::unix::fs::OpenOptionsExt;
 
-    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(home.join(SETTINGS)) {
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(EffectiveHooks::default()),
         Err(_) => return Err(()),

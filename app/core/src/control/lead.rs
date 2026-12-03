@@ -28,6 +28,7 @@ pub enum LeadError {
     TurnsFull,
     /// No Lead is spawned without the Vajra guard (ADR-13 2a). The text says which precondition failed.
     GuardMissing(String),
+    ProjectGuardUnavailable(String),
     /// The app is running with a data folder outside the worker guard's default location.
     UnguardedDataDir,
     /// vajra-doctor itself fails (for example the hooks aren't registered yet). Same code, `reason: "doctor_failed"`, so
@@ -63,7 +64,7 @@ impl LeadError {
             Self::ReadOnly(_) => "read_only",
             Self::Busy => "lead_busy",
             Self::TurnsFull => "turns_full",
-            Self::GuardMissing(_) | Self::DoctorFailed | Self::UnguardedDataDir => "lead_guard_missing",
+            Self::GuardMissing(_) | Self::ProjectGuardUnavailable(_) | Self::DoctorFailed | Self::UnguardedDataDir => "lead_guard_missing",
             Self::ClaudeNotFound => "claude_not_found",
             Self::NoInit => "lead_no_init",
             Self::ToolsMismatch => "lead_tools_mismatch",
@@ -83,7 +84,7 @@ impl LeadError {
     /// The detail shown next to the code. Never a path: an I/O error text can carry one.
     pub fn detail(&self) -> Option<String> {
         match self {
-            Self::Invalid(d) | Self::GuardMissing(d) => Some(d.clone()),
+            Self::Invalid(d) | Self::GuardMissing(d) | Self::ProjectGuardUnavailable(d) => Some(d.clone()),
             Self::ReadOnly(d) => Some((*d).to_string()),
             Self::DoctorFailed => Some(DOCTOR_FAILED.into()),
             Self::UnguardedDataDir => Some("The custom data folder is not guard-protected.".into()),
