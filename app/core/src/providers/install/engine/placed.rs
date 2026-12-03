@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::extras::{self, Added, Agent};
 use super::fsat::{Dir, Kind};
 use super::pack::sha256_hex;
+use super::place::Journal;
 
 /// The record's file name in app data.
 pub const FILE: &str = "engine_placed.json";
@@ -47,6 +48,11 @@ pub struct Record {
     pub agents: BTreeMap<String, Entry>,
     #[serde(default)]
     pub skills: BTreeMap<String, Entry>,
+    /// Add-back choices keyed by entry name, with the pending install (if any) whose replay must preserve them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    add_back_agents: BTreeMap<String, Option<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    add_back_skills: BTreeMap<String, Option<String>>,
 }
 
 /// Which list a name is in.
@@ -74,6 +80,21 @@ impl Which {
 }
 
 impl Record {
+    pub fn add_back_during(&self, which: Which, name: &str, journal: &str) -> bool {
+        let choices = match which {
+            Which::Agent => &self.add_back_agents,
+            Which::Skill => &self.add_back_skills,
+        };
+        choices.get(name).and_then(Option::as_deref) == Some(journal)
+    }
+
+    fn add_back_choices(&mut self, which: Which) -> &mut BTreeMap<String, Option<String>> {
+        match which {
+            Which::Agent => &mut self.add_back_agents,
+            Which::Skill => &mut self.add_back_skills,
+        }
+    }
+
     fn list(&mut self, which: Which) -> &mut BTreeMap<String, Entry> {
         match which {
             Which::Agent => &mut self.agents,
@@ -133,23 +154,25 @@ pub fn legacy_placements(claude: &Dir, skills: &Dir, uid: u32, added: &Added) ->
 }
 
 /// Persist confirmed placements. Replaying a commit leaves any existing owner decision intact.
-pub fn note_placed(data: &Path, placed: Record) -> std::io::Result<()> {
+pub fn note_placed(data: &Path, journal: &str, placed: Record) -> std::io::Result<()> {
     if placed.agents.is_empty() && placed.skills.is_empty() {
         return Ok(());
     }
     update(data, |r| {
-        for (name, entry) in placed.agents {
-            r.agents.entry(name).or_insert(entry);
-        }
-        for (name, entry) in placed.skills {
-            r.skills.entry(name).or_insert(entry);
+        for (which, entries) in [(Which::Agent, placed.agents), (Which::Skill, placed.skills)] {
+            for (name, entry) in entries {
+                if !r.add_back_during(which, &name, journal) {
+                    r.add_back_choices(which).remove(&name);
+                    r.list(which).entry(name).or_insert(entry);
+                }
+            }
         }
     })
 }
 
 /// A recovery or rollback left these changed entries in place as the user's: record them with the hashes the journal
 /// holds, so Setup keeps naming them after the install result is gone (L8). An existing entry is left as it is.
-pub fn note_kept(data: &Path, added: &Added, kept: &extras::Kept) -> std::io::Result<()> {
+pub fn note_kept(data: &Path, journal: &str, added: &Added, kept: &extras::Kept) -> std::io::Result<()> {
     let mut found = Record::default();
     for name in &kept.agents {
         if let Some(Agent::Staged { sha256, .. }) = added.agents.get(name) {
@@ -161,29 +184,21 @@ pub fn note_kept(data: &Path, added: &Added, kept: &extras::Kept) -> std::io::Re
             found.skills.insert(name.clone(), Entry { sha256: None, contents: Some(contents), mine: false });
         }
     }
-    if found.agents.is_empty() && found.skills.is_empty() {
-        return Ok(());
-    }
-    update(data, |r| {
-        for (n, e) in found.agents {
-            r.agents.entry(n).or_insert(e);
-        }
-        for (n, e) in found.skills {
-            r.skills.entry(n).or_insert(e);
-        }
-    })
+    note_placed(data, journal, found)
 }
 
 /// The owner's choice in Setup. `keep`: the entry is theirs now, so Setup stops naming it (it is still never offered
-/// again). `offer`: forget the name, so the next engine install offers it again if it is missing. False when the name
+/// again). `offer`: allow the next engine install to offer the name again if it is missing. False when the name
 /// was not recorded.
 pub fn decide(data: &Path, which: Which, name: &str, keep: bool) -> std::io::Result<bool> {
     update(data, |r| {
-        let list = r.list(which);
         if keep {
-            list.get_mut(name).map(|e| e.mine = true).is_some()
+            r.list(which).get_mut(name).map(|e| e.mine = true).is_some()
+        } else if r.list(which).remove(name).is_some() {
+            r.add_back_choices(which).insert(name.to_string(), Journal::read(data).map(|j| j.staged.0));
+            true
         } else {
-            list.remove(name).is_some()
+            false
         }
     })
 }

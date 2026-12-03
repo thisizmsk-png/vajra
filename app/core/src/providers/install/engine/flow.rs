@@ -130,11 +130,18 @@ pub fn plan(m: &Machine) -> Offer {
     let owned = recovering.and_then(|j| j.before.as_ref()).map(|b| &b.added);
     let Ok(mut adds) = extras::missing_after_recovery(place.claude.as_ref(), place.skills.as_ref(), m.uid, &shipped, owned) else { return Offer::Manual("not_writable") };
     // A name Vajra placed before is never offered again: if it is missing, the owner removed it (bhishma L4). Setup's
-    // "Offer it again" forgets the name.
+    // "Add back on next install" also overrides the pending journal's placement evidence for that name.
     let record = placed::load(m.data);
     let pending = journal.as_ref().filter(|j| j.phase == place::Phase::Committed).and_then(|j| j.placements.as_ref());
-    adds.agents.retain(|n| !record.agents.contains_key(n) && !pending.is_some_and(|p| p.agents.contains_key(n)) && !recovering.is_some_and(|j| j.kept.agents.contains(n)));
-    adds.skills.retain(|n| !record.skills.contains_key(n) && !pending.is_some_and(|p| p.skills.contains_key(n)) && !recovering.is_some_and(|j| j.kept.skills.contains(n)));
+    let add_back = |which, name: &str| journal.as_ref().is_some_and(|j| record.add_back_during(which, name, &j.staged.0));
+    adds.agents.retain(|n| {
+        !record.agents.contains_key(n) && (add_back(placed::Which::Agent, n)
+            || (!pending.is_some_and(|p| p.agents.contains_key(n)) && !recovering.is_some_and(|j| j.kept.agents.contains(n))))
+    });
+    adds.skills.retain(|n| {
+        !record.skills.contains_key(n) && (add_back(placed::Which::Skill, n)
+            || (!pending.is_some_and(|p| p.skills.contains_key(n)) && !recovering.is_some_and(|j| j.kept.skills.contains(n))))
+    });
     let mut notes = vec!["no_hooks", "copies_workflows"];
     if !adds.agents.is_empty() || !adds.skills.is_empty() {
         notes.push("adds_agents_skills");
@@ -419,7 +426,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         let removed = extras::remove(&place.claude, &place.skills, &place.work, m.uid, added, &mut retained);
         kept.borrow_mut().agents.extend(retained.agents.iter().cloned());
         kept.borrow_mut().skills.extend(retained.skills.iter().cloned());
-        let saved = place.save_kept(journal, &retained).is_ok() && placed::note_kept(m.data, added, &retained).is_ok();
+        let saved = place.save_kept(journal, &retained).is_ok() && placed::note_kept(m.data, &journal.staged.0, added, &retained).is_ok();
         removed && saved
     };
     let _lock = match lock(&place) {

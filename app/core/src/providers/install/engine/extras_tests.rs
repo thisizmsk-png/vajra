@@ -540,6 +540,35 @@ fn committed_recovery_retries_the_placement_record() {
 }
 
 #[test]
+fn add_back_survives_replaying_a_committed_journal() {
+    use super::super::placed::{self, Which};
+
+    let w = World::new("record-add-back", GOOD);
+    place::FAULT_COMMIT_STEP.with(|fault| fault.set(3));
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Failed);
+    assert!(w.place().committed());
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    assert!(placed::decide(&w.data, Which::Agent, "arjuna.md", false).unwrap());
+    assert!(placed::decide(&w.data, Which::Skill, "spec", false).unwrap());
+
+    let retry = w.plan();
+    assert_eq!(adds(&retry), (vec!["arjuna.md".into()], vec!["spec".into()]));
+    place::FAULT_COMMIT_STEP.with(|fault| fault.set(3));
+    assert_ne!(w.run(&retry).report.outcome, Outcome::Installed);
+    assert!(w.place().committed());
+    assert!(placed_states(&w).is_empty(), "replay respects both add-back choices");
+
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    assert!(w.agents().join("arjuna.md").is_file());
+    assert!(w.skills().join("spec/SKILL.md").is_file());
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    assert_eq!(placed_states(&w), [("agent", "arjuna.md".to_string(), "removed"), ("skill", "spec".to_string(), "removed")]);
+    assert_eq!(adds(&w.plan()), (Vec::new(), Vec::new()), "successful placement consumes the choice");
+}
+
+#[test]
 fn rollback_recovery_retries_the_kept_record() {
     use super::super::placed;
 

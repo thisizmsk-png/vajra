@@ -86,6 +86,12 @@ pub struct Journal {
     pub kept: super::extras::Kept,
 }
 
+impl Journal {
+    pub fn read(data: &Path) -> Option<Self> {
+        std::fs::read(data.join(JOURNAL)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    }
+}
+
 /// The ownership record before an install (None: there was none).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prior {
@@ -201,7 +207,7 @@ impl Place {
     }
 
     pub fn journal(&self) -> Option<Journal> {
-        std::fs::read(self.data.join(JOURNAL)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+        Journal::read(&self.data)
     }
 
     fn write_data(&self, name: &str, v: &impl Serialize) -> Result<(), Unsafe> {
@@ -434,7 +440,7 @@ impl Place {
             j.before.as_ref().map(|before| placed::legacy_placements(&self.claude, &self.skills, self.uid, &before.added))
         });
         if let Some(placements) = placements {
-            placed::note_placed(&self.data, placements).map_err(|_| Unsafe::Io)?;
+            placed::note_placed(&self.data, &j.staged.0, placements).map_err(|_| Unsafe::Io)?;
         }
         let mut kept = None;
         if let Some((prev, pd, pi)) = &j.previous {
@@ -554,7 +560,7 @@ impl PlanView {
     }
 
     pub fn journal(&self) -> Option<Journal> {
-        std::fs::read(self.data.join(JOURNAL)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+        Journal::read(&self.data)
     }
 
     pub fn has_space(&self, unpacked: u64) -> bool {
