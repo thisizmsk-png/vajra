@@ -1077,3 +1077,17 @@ fn a_recovery_whose_file_is_not_provably_ours_is_broken_not_silent() {
     assert_eq!(std::fs::read(h.settings()).unwrap(), after);
     assert!(!h.journal().exists());
 }
+
+#[test]
+fn managed_customization_locks_only_the_named_surfaces() {
+    use serde_json::json;
+    let key = "strictPluginOnlyCustomization";
+    for value in [json!(true), json!(["mcp", "hooks"])] {
+        assert!(managed_value_restricts_guard(key, &value), "{value}");
+    }
+    for value in [json!(false), json!([]), json!(["mcp"])] {
+        assert!(!managed_value_restricts_guard(key, &value), "{value}");
+    }
+    assert!(!managed_value_restricts_guard("disableAllHooks", &json!(false)));
+    assert!(managed_value_restricts_guard("disableAllHooks", &json!(true)));
+}

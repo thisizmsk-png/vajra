@@ -658,6 +658,14 @@ const MANAGED_GUARD_KEYS: [&str; 4] = [
     "allowManagedHooksOnly", "disableAllHooks", "strictPluginOnlyCustomization", "policyHelper",
 ];
 
+fn managed_value_restricts_guard(key: &str, value: &Value) -> bool {
+    if key == "strictPluginOnlyCustomization" {
+        value == &Value::Bool(true) || value.as_array().is_some_and(|surfaces| surfaces.iter().any(|surface| surface.as_str() == Some("hooks")))
+    } else {
+        !value.is_null() && value != &Value::Bool(false)
+    }
+}
+
 /// The user-installed guard cannot prove protection if policy suppresses it or delegates policy to
 /// a helper whose effective values this process cannot verify.
 pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<(), String> {
@@ -684,7 +692,7 @@ pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<(), String> {
     for path in paths {
         let Some(policy) = read_settings(&path).map_err(|_| unknown())? else { continue };
         let policy: Map<String, Value> = policy;
-        let restricts = |key: &str| policy.get(key).is_some_and(|value| !value.is_null() && value != &Value::Bool(false));
+        let restricts = |key: &str| policy.get(key).is_some_and(|value| managed_value_restricts_guard(key, value));
         if MANAGED_GUARD_KEYS.into_iter().any(restricts) {
             return Err("Managed Claude Code policy may suppress Vajra's worker guard. Ask your administrator to allow Vajra's hooks.".into());
         }
@@ -700,22 +708,50 @@ fn managed_preferences_restrict_guard() -> bool {
     unsafe extern "C" {
         fn CFStringCreateWithCString(allocator: *const c_void, bytes: *const c_char, encoding: u32) -> *const c_void;
         fn CFPreferencesAppValueIsForced(key: *const c_void, domain: *const c_void) -> u8;
+        fn CFPreferencesCopyAppValue(key: *const c_void, domain: *const c_void) -> *const c_void;
+        fn CFGetTypeID(value: *const c_void) -> usize;
+        fn CFBooleanGetTypeID() -> usize;
+        fn CFBooleanGetValue(value: *const c_void) -> u8;
+        fn CFArrayGetTypeID() -> usize;
+        fn CFArrayGetCount(value: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(value: *const c_void, index: isize) -> *const c_void;
+        fn CFEqual(first: *const c_void, second: *const c_void) -> u8;
         fn CFRelease(value: *const c_void);
     }
 
-    let forced = |key: &str| {
-        let key = CString::new(key).expect("managed key is a literal");
-        // Core Foundation copies the UTF-8 strings and each created reference is released here.
+    MANAGED_GUARD_KEYS.into_iter().any(|key| {
+        let name = CString::new(key).expect("managed key is a literal");
+        // Core Foundation copies the UTF-8 strings. Release the strings and the copied
+        // preference after inspecting it, and type-check before calling a typed accessor.
         unsafe {
             let domain = CFStringCreateWithCString(std::ptr::null(), c"com.anthropic.claudecode".as_ptr(), 0x0800_0100);
-            let name = CFStringCreateWithCString(std::ptr::null(), key.as_ptr(), 0x0800_0100);
-            let restricted = domain.is_null() || name.is_null() || CFPreferencesAppValueIsForced(name, domain) != 0;
+            let name = CFStringCreateWithCString(std::ptr::null(), name.as_ptr(), 0x0800_0100);
+            let restricted = if domain.is_null() || name.is_null() {
+                true
+            } else if CFPreferencesAppValueIsForced(name, domain) == 0 {
+                false
+            } else {
+                let value = CFPreferencesCopyAppValue(name, domain);
+                let restricted = if value.is_null() {
+                    true
+                } else if CFGetTypeID(value) == CFBooleanGetTypeID() {
+                    managed_value_restricts_guard(key, &Value::Bool(CFBooleanGetValue(value) != 0))
+                } else if key == "strictPluginOnlyCustomization" && CFGetTypeID(value) == CFArrayGetTypeID() {
+                    let hooks = CFStringCreateWithCString(std::ptr::null(), c"hooks".as_ptr(), 0x0800_0100);
+                    let contains_hooks = hooks.is_null() || (0..CFArrayGetCount(value)).any(|i| CFEqual(CFArrayGetValueAtIndex(value, i), hooks) != 0);
+                    if !hooks.is_null() { CFRelease(hooks); }
+                    contains_hooks
+                } else {
+                    true
+                };
+                if !value.is_null() { CFRelease(value); }
+                restricted
+            };
             if !name.is_null() { CFRelease(name); }
             if !domain.is_null() { CFRelease(domain); }
             restricted
         }
-    };
-    MANAGED_GUARD_KEYS.into_iter().any(forced)
+    })
 }
 
 #[cfg(not(target_os = "macos"))]

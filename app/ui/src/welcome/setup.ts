@@ -61,10 +61,14 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   // The guard is required. The plan can detect a hook repair even when the doctor sees registered commands.
   const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
   const hookRepair = f.sandbox?.kind === "plan" && f.sandbox.plan.blocks.includes("hooks");
-  const guardOff = m.steps.engine.ready && m.steps.safety.ready && (hookRepair || (!!hooks && !hooks.ok && hooks.checked !== false));
+  const guardOff = m.steps.engine.ready && (hookRepair || (!!hooks && !hooks.ok && hooks.checked !== false));
   const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory &&
     (!COVERED.has(r.name) || (r.name === "vajra doctor" && m.steps.engine.ready && r.checked !== false)));
-  if (!guardOff) return { ...m, guardOff, other };
+  if (m.steps.engine.ready && m.steps.safety.ready && (!hooks || hooks.checked === false) && !guardOff) {
+    const summary = f.pre || f.preFailed ? C.unread : C.checking;
+    return { ...reStep(m, { ...m.steps.safety, kind: "todo", word: C.word.todo, summary, ready: false }), guardOff, other };
+  }
+  if (!guardOff || !m.steps.safety.ready) return { ...m, guardOff, other };
   const summary = m.steps.safety.kind === "pass" ? C.safety.guardSummary : C.safety.guardOffSummary;
   return { ...reStep(m, { ...m.steps.safety, kind: "warn", word: C.word.warn, summary, ready: false }), guardOff, other };
 }

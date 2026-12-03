@@ -515,6 +515,47 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(await screen.findByText(W.readyLine)).toBeTruthy();
   });
 
+  it.each(["disabled", "unread"] as const)("waits for the required hooks row when linked settings are %s", async (outcome) => {
+    let reply!: (value: unknown) => void;
+    let fail!: (error: Error) => void;
+    boot({ engine: engineRow(true), sandbox: { schema: "vajra.sandbox_plan/1", manual: "settings_link" }, extra: {
+      preflight: () => new Promise((resolve, reject) => { reply = resolve; fail = reject; }),
+    } });
+    await pickFirstRepo();
+    await waitFor(() => expect(reply).toBeTypeOf("function"));
+    const safety = () => within(rowHead(W.safety.title));
+    expect(safety().getByText(W.checking)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    await act(async () => {
+      if (outcome === "disabled") reply({ rows: [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: false });
+      else fail(new Error("preflight unavailable"));
+    });
+    expect(await safety().findByText(outcome === "disabled" ? W.safety.guardOffSummary : W.unread)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+  });
+
+  it("offers the current guard-only repair after an older full sandbox rollback", async () => {
+    const hooks = { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] };
+    const guard = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [hooks] } };
+    let rolledBack = false;
+    boot({ engine: engineRow(true), extra: {
+      preflight: () => ({ rows: rolledBack ? [...GIT_OK.slice(0, 2), HOOKS_OFF] : GIT_OK, start_enabled: !rolledBack }),
+      sandbox_plan: (args?: Record<string, unknown>) => args?.guardOnly ? guard : SBX_OFF,
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => {
+        rolledBack = true;
+        return { outcome: "rolled_back", reason: "not_active", backup: "/b.json", doctor: null };
+      },
+    } });
+    await pickFirstRepo();
+    await openSafety();
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
+    expect(await screen.findByText(S.sandbox.guardTitle)).toBeTruthy();
+    expect(await screen.findByText(W.safety.guardOffWhy)).toBeTruthy();
+    expect(f.calls.filter(({ cmd }) => cmd === "sandbox_apply").map(({ args }) => args?.guardOnly)).toEqual([undefined]);
+    expect(f.calls.filter(({ cmd }) => cmd === "sandbox_plan").at(-1)?.args?.guardOnly).toBe(true);
+  });
+
   it("reopens Safety with guard-only Verify after a concurrent repair", async () => {
     const hooks = { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] };
     const initial = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [...SBX_OFF.plan.changes, hooks] } };

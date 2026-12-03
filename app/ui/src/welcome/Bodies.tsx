@@ -232,7 +232,7 @@ export function SafetyBody({ sandbox, warnings = [], guardOff, recovered, last =
   // On. An applied change folds itself under "What changed" (G1, vajra-87), so it no longer reads like one to approve.
   const [applied, setApplied] = useState(false);
   const [appliedGuardOnly, setAppliedGuardOnly] = useState(false);
-  const guardOnly = last?.guardOnly ?? (guardOff || appliedGuardOnly);
+  const guardOnly = guardOff || (last?.guardOnly ?? appliedGuardOnly);
   if (sandbox === "loading" && !applied) return <Text variant="body-sm" muted>{C.checking}</Text>;
   const on = sandbox === "on" && !guardOff;
   // A retained apply that did not land keeps the sheet, even after a remount, so its check can be run again (codex-335).
@@ -254,7 +254,7 @@ export function SafetyBody({ sandbox, warnings = [], guardOff, recovered, last =
       {/* The sentence first here: the change under it is long, and its Apply button sits at its end. */}
       <Text variant="body-sm">{why}</Text>
       {recovered && <Recovered r={recovered} />}
-      {sandbox !== "needsEngine" && <SandboxSheet key={String(guardOnly)} start reload={reload} autoFocus guardOnly={guardOnly} verify={last !== null} done={(r) => { setApplied(true); setAppliedGuardOnly(guardOnly); onApplied?.(r, guardOnly); }} />}
+      {sandbox !== "needsEngine" && <SandboxSheet key={String(guardOnly)} start reload={reload} autoFocus guardOnly={guardOnly} verify={!guardOff && last !== null} done={(r) => { setApplied(true); setAppliedGuardOnly(guardOnly); onApplied?.(r, guardOnly); }} />}
       {!last && appliedGuardOnly && !guardOff && sandbox === "off" && (
         <Button size="sm" onClick={() => setAppliedGuardOnly(false)}>{S.sandbox.review}</Button>
       )}
