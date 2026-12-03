@@ -168,7 +168,7 @@ impl Dir {
     pub fn read(&self, name: &str, max: u64) -> io::Result<Vec<u8>> {
         let n = c(name)?;
         // SAFETY: as above.
-        let fd = check(unsafe { libc::openat(self.raw(), n.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) })?;
+        let fd = check(unsafe { libc::openat(self.raw(), n.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC) })?;
         let f = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
         let m = f.metadata()?;
         use std::os::unix::fs::MetadataExt;
@@ -177,11 +177,25 @@ impl Dir {
         }
         let mut out = Vec::with_capacity(m.len() as usize);
         std::io::Read::read_to_end(&mut std::io::Read::take(f, max + 1), &mut out)?;
+        if out.len() as u64 > max {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "file grew beyond the read limit"));
+        }
         Ok(out)
     }
 
     /// The names in this directory (no `.` or `..`).
     pub fn list(&self) -> io::Result<Vec<String>> {
+        let mut out = Vec::new();
+        self.visit_names(|name| {
+            out.push(name.to_string());
+            true
+        })?;
+        out.sort();
+        Ok(out)
+    }
+
+    /// Visit names until the callback returns false, without collecting the whole directory.
+    pub fn visit_names(&self, mut visit: impl FnMut(&str) -> bool) -> io::Result<bool> {
         // SAFETY: dup the fd so closedir doesn't close ours; fdopendir takes ownership of the dup.
         let dup = check(unsafe { libc::fcntl(self.raw(), libc::F_DUPFD_CLOEXEC, 0) })?;
         let dp = unsafe { libc::fdopendir(dup) };
@@ -190,21 +204,19 @@ impl Dir {
             return Err(io::Error::last_os_error());
         }
         unsafe { libc::rewinddir(dp) };
-        let mut out = Vec::new();
-        loop {
+        let completed = loop {
             // SAFETY: readdir returns null at the end; the entry is valid until the next call.
             let e = unsafe { libc::readdir(dp) };
             if e.is_null() {
-                break;
+                break true;
             }
-            let name = unsafe { std::ffi::CStr::from_ptr((*e).d_name.as_ptr()) }.to_string_lossy().into_owned();
-            if name != "." && name != ".." {
-                out.push(name);
+            let name = unsafe { std::ffi::CStr::from_ptr((*e).d_name.as_ptr()) }.to_string_lossy();
+            if name != "." && name != ".." && !visit(&name) {
+                break false;
             }
-        }
+        };
         unsafe { libc::closedir(dp) };
-        out.sort();
-        Ok(out)
+        Ok(completed)
     }
 
     pub fn remove_file(&self, name: &str) -> io::Result<()> {

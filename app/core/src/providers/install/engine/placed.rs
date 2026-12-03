@@ -202,62 +202,58 @@ pub struct Item {
 /// only, never following a link.
 pub fn status(home: &Path, data: &Path) -> Vec<Item> {
     let r = load(data);
-    let claude = home.join(".claude");
+    let claude = Dir::open_path(home, super::place::uid()).and_then(|home| home.open_dir(".claude"));
+    let agents = claude.as_ref().map_err(std::io::Error::kind).and_then(|dir| dir.open_dir(extras::AGENTS).map_err(|err| err.kind()));
+    let skills = claude.as_ref().map_err(std::io::Error::kind).and_then(|dir| dir.open_dir("skills").map_err(|err| err.kind()));
     let mut out = Vec::new();
     // Only a single plain entry name is ever looked up (a hand-edited record can't point the check elsewhere).
     let plain = |n: &str| !n.is_empty() && !n.starts_with('.') && !n.contains(['/', '\0']);
     for (name, e) in r.agents.iter().filter(|(n, e)| !e.mine && plain(n)) {
-        let state = match (std::fs::symlink_metadata(claude.join(extras::AGENTS).join(name)), &e.sha256) {
-            (Err(_), _) => Some("removed"),
-            (Ok(m), Some(h)) if m.is_file() && m.len() <= MAX_FILE => (std::fs::read(claude.join(extras::AGENTS).join(name)).map(|b| sha256_hex(&b)).ok().as_ref() != Some(h)).then_some("changed"),
-            _ => Some("changed"),
-        };
+        let state = entry_state(&agents, name, |dir| {
+            e.sha256.as_ref().is_some_and(|hash| dir.read(name, MAX_FILE).is_ok_and(|bytes| sha256_hex(&bytes) == *hash))
+        });
         out.extend(state.map(|state| Item { kind: Which::Agent.word(), name: name.clone(), state }));
     }
     for (name, e) in r.skills.iter().filter(|(n, e)| !e.mine && plain(n)) {
-        let root = claude.join("skills").join(name);
-        let state = match (std::fs::symlink_metadata(&root), &e.contents) {
-            (Err(_), _) => Some("removed"),
-            (Ok(m), Some(c)) if m.is_dir() => (!tree_same(&root, c)).then_some("changed"),
-            _ => Some("changed"),
-        };
+        let state = entry_state(&skills, name, |dir| {
+            e.contents.as_ref().is_some_and(|contents| dir.open_dir(name).is_ok_and(|root| tree_same(&root, contents)))
+        });
         out.extend(state.map(|state| Item { kind: Which::Skill.word(), name: name.clone(), state }));
     }
     out
 }
 
+fn entry_state(parent: &Result<Dir, std::io::ErrorKind>, name: &str, matches: impl FnOnce(&Dir) -> bool) -> Option<&'static str> {
+    match parent {
+        Err(std::io::ErrorKind::NotFound) => Some("removed"),
+        Ok(dir) => match dir.stat_at(name) {
+            Ok(None) => Some("removed"),
+            Ok(Some(_)) if matches(dir) => None,
+            _ => Some("changed"),
+        },
+        Err(_) => Some("changed"),
+    }
+}
+
 /// Whether the folder at `root` holds exactly the recorded names and bytes, skipping Python's cache folders. Stops at
 /// the first difference, and once it has seen more entries than were recorded (so a huge folder costs no more).
-fn tree_same(root: &Path, contents: &BTreeMap<String, Option<String>>) -> bool {
-    fn walk(dir: &Path, prefix: &str, contents: &BTreeMap<String, Option<String>>, seen: &mut usize) -> bool {
-        let Ok(rd) = std::fs::read_dir(dir) else { return false };
-        for entry in rd {
-            let Ok(entry) = entry else { return false };
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Ok(m) = std::fs::symlink_metadata(entry.path()) else { return false };
-            if name == PYCACHE && m.is_dir() {
-                continue;
+fn tree_same(root: &Dir, contents: &BTreeMap<String, Option<String>>) -> bool {
+    fn walk(dir: &Dir, prefix: &str, contents: &BTreeMap<String, Option<String>>, seen: &mut usize) -> bool {
+        dir.visit_names(|name| {
+            if name == PYCACHE && dir.open_dir(name).is_ok() {
+                return true;
             }
             *seen += 1;
             if *seen > contents.len() {
                 return false;
             }
             let path = format!("{prefix}{name}");
-            match (contents.get(&path), m.file_type()) {
-                (Some(None), t) if t.is_dir() => {
-                    if !walk(&entry.path(), &format!("{path}/"), contents, seen) {
-                        return false;
-                    }
-                }
-                (Some(Some(h)), t) if t.is_file() && m.len() <= MAX_FILE => {
-                    if std::fs::read(entry.path()).map(|b| sha256_hex(&b)).ok().as_ref() != Some(h) {
-                        return false;
-                    }
-                }
-                _ => return false,
+            match contents.get(&path) {
+                Some(None) => dir.open_dir(name).is_ok_and(|child| walk(&child, &format!("{path}/"), contents, seen)),
+                Some(Some(h)) => dir.read(name, MAX_FILE).is_ok_and(|bytes| sha256_hex(&bytes) == *h),
+                None => false,
             }
-        }
-        true
+        }).unwrap_or(false)
     }
     let mut seen = 0;
     walk(root, "", contents, &mut seen) && seen == contents.len()

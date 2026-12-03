@@ -140,7 +140,7 @@ pub fn missing(claude: Option<&Dir>, skills: Option<&Dir>, uid: u32, s: &Shipped
 }
 
 /// The changed agents and skills a recovery or rollback left in place as the user's.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
     pub agents: Vec<String>,
     pub skills: Vec<String>,
@@ -339,7 +339,7 @@ pub fn stage(work: &Dir, s: &Shipped, m: &Missing) -> Result<Added, Refused> {
 }
 
 /// Remove staging entries still owned by this journal.
-fn discard(work: &Dir, added: &Added) -> bool {
+pub fn discard(work: &Dir, added: &Added) -> bool {
     let mut ok = true;
     for agent in added.agents.values() {
         ok &= agent.discard(work);
@@ -424,6 +424,9 @@ pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added, k
     if !added.agents.is_empty() {
         if let Ok(AgentsDir::Ours(dir)) = agents_dir(claude, uid) {
             for (name, agent) in &added.agents {
+                if kept.agents.contains(name) {
+                    continue;
+                }
                 match dir.stat_at(name) {
                     Ok(Some(st)) if st.kind == Kind::File && st.nlink == 1 => {
                         if agent.unchanged(&dir, name) {
@@ -441,6 +444,9 @@ pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added, k
         }
     }
     for k in &added.skills {
+        if kept_skills.contains(&k.name) {
+            continue;
+        }
         match skills.stat_at(&k.name) {
             Ok(Some(st)) if (st.dev, st.ino) == (k.dev, k.ino) => {
                 if !skill_unchanged(skills, &k.name, k) {

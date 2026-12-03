@@ -62,6 +62,29 @@ fn an_unchanged_placed_entry_is_not_named() {
 }
 
 #[test]
+fn linked_parent_directories_are_named_as_changed() {
+    let t = Tmp::new("parent-links");
+    t.record();
+    for (name, expected) in [
+        ("agents", ("agent", "arjuna.md".to_string(), "changed")),
+        ("skills", ("skill", "spec".to_string(), "changed")),
+    ] {
+        let dir = t.home().join(".claude").join(name);
+        let moved = t.0.join(name);
+        std::fs::rename(&dir, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &dir).unwrap();
+        assert_eq!(states(&t), [expected]);
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::rename(moved, dir).unwrap();
+    }
+    let claude = t.home().join(".claude");
+    let moved = t.0.join("claude");
+    std::fs::rename(&claude, &moved).unwrap();
+    std::os::unix::fs::symlink(moved, claude).unwrap();
+    assert_eq!(states(&t), [("agent", "arjuna.md".to_string(), "changed"), ("skill", "spec".to_string(), "changed")]);
+}
+
+#[test]
 fn a_python_cache_folder_is_not_an_edit_but_any_other_change_is() {
     let t = Tmp::new("changes");
     t.record();

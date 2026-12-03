@@ -81,6 +81,9 @@ pub struct Journal {
     /// Confirmed placements and their original hashes, saved with the Committed phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placements: Option<placed::Record>,
+    /// Entries a rollback already decided to keep, even if recording that decision is interrupted.
+    #[serde(default)]
+    pub kept: super::extras::Kept,
 }
 
 /// The ownership record before an install (None: there was none).
@@ -262,7 +265,7 @@ impl Place {
         let (sd, si) = self.identity(&self.work, staged)?;
         match found {
             Found::Absent => {
-                let j = Journal { phase: Phase::Staged, previous: None, staged: (staged.to_string(), sd, si), prior: Some(Prior { record: self.record() }), before: None, commit: None, placements: None };
+                let j = Journal { phase: Phase::Staged, previous: None, staged: (staged.to_string(), sd, si), prior: Some(Prior { record: self.record() }), before: None, commit: None, placements: None, kept: Default::default() };
                 self.write_data(JOURNAL, &j)?;
                 self.work.rename(staged, &self.skills, SKILL, Rename::Exclusive).map_err(|e| if e.raw_os_error() == Some(libc::EEXIST) { Unsafe::TargetChanged } else { Unsafe::Io })?;
                 let j = Journal { phase: Phase::Swapped, ..j };
@@ -275,7 +278,7 @@ impl Place {
                     return Err(Unsafe::TargetChanged);
                 }
                 let prev = format!("previous-{}", random_hex());
-                let j = Journal { phase: Phase::Staged, previous: Some((prev.clone(), *dev, *ino)), staged: (staged.to_string(), sd, si), prior: Some(Prior { record: self.record() }), before: None, commit: None, placements: None };
+                let j = Journal { phase: Phase::Staged, previous: Some((prev.clone(), *dev, *ino)), staged: (staged.to_string(), sd, si), prior: Some(Prior { record: self.record() }), before: None, commit: None, placements: None, kept: Default::default() };
                 self.write_data(JOURNAL, &j)?;
                 #[cfg(test)]
                 if FAULT_AFTER_JOURNAL.with(|f| f.replace(false)) {
@@ -408,6 +411,13 @@ impl Place {
     /// Whether the journal on disk is Committed: the install is verified and only rolls forward from here.
     pub fn committed(&self) -> bool {
         self.journal().is_some_and(|j| j.phase == Phase::Committed)
+    }
+
+    pub fn save_kept(&self, j: &Journal, kept: &super::extras::Kept) -> Result<(), Unsafe> {
+        if j.kept != *kept {
+            self.write_data(JOURNAL, &Journal { kept: kept.clone(), ..j.clone() })?;
+        }
+        Ok(())
     }
 
     /// The rest of a commit, repeatable: write the ownership and placement records, deal with the previous copy,
