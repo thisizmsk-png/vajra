@@ -143,7 +143,11 @@ pub fn missing(claude: Option<&Dir>, skills: Option<&Dir>, uid: u32, s: &Shipped
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
     pub agents: Vec<String>,
+    /// All skill names shown in the rollback result, including folders the owner created before placement.
     pub skills: Vec<String>,
+    /// Kept skills whose installed identity was verified. Older journals only recorded the rollback notices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placed_skills: Vec<String>,
 }
 
 /// What an install is adding, saved in the journal before any of it is placed.
@@ -419,7 +423,6 @@ pub fn place(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added) ->
 /// Anything else is someone else's by now and stays, with the kept names returned for the install result. A changed
 /// tree is a completed recovery step; false is reserved for cleanup that could not be completed.
 pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added, kept: &mut Kept) -> bool {
-    let kept_skills = &mut kept.skills;
     let mut ok = true;
     if !added.agents.is_empty() {
         if let Ok(AgentsDir::Ours(dir)) = agents_dir(claude, uid) {
@@ -444,20 +447,25 @@ pub fn remove(claude: &Dir, skills: &Dir, work: &Dir, uid: u32, added: &Added, k
         }
     }
     for k in &added.skills {
-        if kept_skills.contains(&k.name) {
+        if kept.placed_skills.contains(&k.name) {
             continue;
         }
         match skills.stat_at(&k.name) {
-            Ok(Some(st)) if (st.dev, st.ino) == (k.dev, k.ino) => {
+            Ok(Some(st)) if st.kind == Kind::Dir && (st.dev, st.ino) == (k.dev, k.ino) => {
                 if !skill_unchanged(skills, &k.name, k) {
-                    kept_skills.push(k.name.clone());
+                    if !kept.skills.contains(&k.name) {
+                        kept.skills.push(k.name.clone());
+                    }
+                    if k.contents.is_some() {
+                        kept.placed_skills.push(k.name.clone());
+                    }
                     continue;
                 }
                 let gone = format!("rolled-back-{}", random_hex());
                 ok &= skills.rename(&k.name, work, &gone, Rename::Exclusive).is_ok() && work.remove_tree(&gone).is_ok();
             }
-            Ok(Some(_)) => kept_skills.push(k.name.clone()),
-            Ok(None) => {}
+            Ok(Some(_)) if !kept.skills.contains(&k.name) => kept.skills.push(k.name.clone()),
+            Ok(_) => {}
             Err(_) => ok = false,
         }
     }

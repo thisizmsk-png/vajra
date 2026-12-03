@@ -170,8 +170,7 @@ pub fn note_placed(data: &Path, journal: &str, placed: Record) -> std::io::Resul
     })
 }
 
-/// A recovery or rollback left these changed entries in place as the user's: record them with the hashes the journal
-/// holds, so Setup keeps naming them after the install result is gone (L8). An existing entry is left as it is.
+/// Record the changed entries that rollback confirmed this install placed, using the journal's original hashes.
 pub fn note_kept(data: &Path, journal: &str, added: &Added, kept: &extras::Kept) -> std::io::Result<()> {
     let mut found = Record::default();
     for name in &kept.agents {
@@ -179,7 +178,7 @@ pub fn note_kept(data: &Path, journal: &str, added: &Added, kept: &extras::Kept)
             found.agents.insert(name.clone(), Entry { sha256: Some(sha256.clone()), contents: None, mine: false });
         }
     }
-    for name in &kept.skills {
+    for name in &kept.placed_skills {
         if let Some(contents) = added.skills.iter().find(|k| &k.name == name).and_then(|k| k.contents.clone()) {
             found.skills.insert(name.clone(), Entry { sha256: None, contents: Some(contents), mine: false });
         }

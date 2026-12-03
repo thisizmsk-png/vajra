@@ -140,7 +140,7 @@ pub fn plan(m: &Machine) -> Offer {
     });
     adds.skills.retain(|n| {
         !record.skills.contains_key(n) && (add_back(placed::Which::Skill, n)
-            || (!pending.is_some_and(|p| p.skills.contains_key(n)) && !recovering.is_some_and(|j| j.kept.skills.contains(n))))
+            || (!pending.is_some_and(|p| p.skills.contains_key(n)) && !recovering.is_some_and(|j| j.kept.placed_skills.contains(n))))
     });
     let mut notes = vec!["no_hooks", "copies_workflows"];
     if !adds.agents.is_empty() || !adds.skills.is_empty() {

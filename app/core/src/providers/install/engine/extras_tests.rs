@@ -320,6 +320,29 @@ fn a_legacy_journal_cannot_authorise_removing_a_placed_skill_without_content_evi
 }
 
 #[test]
+fn a_skill_created_by_the_owner_after_staging_is_only_reported_for_this_recovery() {
+    let w = World::new("crash-owner-skill", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+    let journal = place.swap_in(&staged, &p.found).unwrap();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    place.save_before(&journal, place::Before { workflows: Default::default(), sig: None, flag: false, added }).unwrap();
+
+    let skill = w.skills().join("spec");
+    std::fs::create_dir(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "my own spec").unwrap();
+    let d = w.run(&w.plan());
+    assert_eq!(d.report.outcome, Outcome::Installed);
+    assert_eq!(d.kept_skills, ["spec"]);
+    assert_eq!(std::fs::read_to_string(skill.join("SKILL.md")).unwrap(), "my own spec");
+    assert!(placed_states(&w).is_empty());
+
+    std::fs::remove_dir_all(skill).unwrap();
+    assert_eq!(adds(&w.plan()).1, ["spec"]);
+}
+
+#[test]
 fn a_user_agent_installed_after_a_crash_survives_a_failed_retry_even_with_identical_bytes() {
     let mut w = World::new("crash-user-agent", GOOD);
     let p = w.plan();
@@ -423,7 +446,8 @@ fn removal_leaves_anything_that_changed_since_it_was_placed() {
     std::fs::write(w.skills().join("spec/SKILL.md"), "replaced since").unwrap();
     let mut kept = Kept::default();
     assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut kept));
-    assert_eq!(kept, Kept { agents: vec!["arjuna.md".into()], skills: vec!["spec".into()] }, "both changed entries are named (bhishma L8)");
+    assert_eq!(kept.agents, ["arjuna.md"]);
+    assert_eq!(kept.skills, ["spec"], "the rollback notice includes the replacement folder");
     assert_eq!(names(&w.agents()), ["arjuna.md"]);
     assert_eq!(std::fs::read_to_string(w.agents().join("arjuna.md")).unwrap(), "edited since");
     assert_eq!(names(&w.skills()), ["spec"]);
