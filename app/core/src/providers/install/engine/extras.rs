@@ -27,6 +27,7 @@ pub const AGENTS: &str = "agents";
 const AGENTS_PREFIX: &str = "bundled-agents/";
 const SKILLS_PREFIX: &str = "bundled-skills/";
 const MAX_AGENT: u64 = 4 << 20;
+const MAX_WORKFLOW: u64 = 16 << 20;
 
 /// One file of a bundled skill: its path inside the skill folder, mode and bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -586,14 +587,14 @@ fn workflow_directory(home: &std::path::Path) -> Option<(Dir, bool)> {
     Some((checkout.open_dir("workflows").ok()?, true))
 }
 
-fn required_restores(workflows: &Dir, restore: &[String], prefix: &str) -> Option<Vec<String>> {
+fn required_restores(workflows: &Dir, restore: &[String], prefix: &str, read_link: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<String>> {
     if restore.is_empty() {
         return Some(Vec::new());
     }
     let mut required = BTreeSet::new();
     let complete = workflows.visit_names(|name| {
         if !name.starts_with('.') && name.starts_with(prefix) && name.ends_with(".js") {
-            let Ok(workflow) = workflows.read(name, 16 << 20) else { return false };
+            let Some(workflow) = workflows.read(name, MAX_WORKFLOW).ok().or_else(|| read_link(name)) else { return false };
             required.extend(restore.iter().filter(|name| workflow_requires(&workflow, name.strip_suffix(".md").unwrap_or(name))).cloned());
         }
         true
@@ -607,12 +608,13 @@ fn active_required_restores(home: &std::path::Path, candidates: &[String]) -> Op
     }
     let uid = super::place::uid();
     let home_dir = Dir::open_path(home, uid).ok()?;
-    let claude = home_dir.open_dir(".claude").ok().or_else(|| {
-        // Only the configured root may be resolved for this read-only scan.
+    let (claude, root) = if let Ok(dir) = home_dir.open_dir(".claude") {
+        (dir, home.join(".claude"))
+    } else {
         let target = home_dir.read_link_at(".claude").ok()?;
         let physical = home.join(target).canonicalize().ok()?;
-        Dir::open_path(&physical, uid).ok()
-    })?;
+        (Dir::open_path(&physical, uid).ok()?, physical)
+    };
     let Some(stat) = claude.stat_at(super::workflows::DIR).ok()? else {
         return Some(Vec::new());
     };
@@ -623,7 +625,14 @@ fn active_required_restores(home: &std::path::Path, candidates: &[String]) -> Op
     if !dir.stat().ok()?.private_dir(uid) {
         return None;
     }
-    required_restores(&dir, candidates, "vajra-")
+    let workflows = root.join(super::workflows::DIR);
+    required_restores(&dir, candidates, "vajra-", |name| {
+        // A saved workflow can be linked into Claude Code. Resolve it for
+        // classification only and reopen the physical file without links.
+        let target = workflows.join(dir.read_link_at(name).ok()?).canonicalize().ok()?;
+        let parent = Dir::open_path(target.parent()?, uid).ok()?;
+        parent.read(target.file_name()?.to_str()?, MAX_WORKFLOW).ok()
+    })
 }
 
 /// Welcome counts missing agents that Repair can add and removed agents required by a workflow.
@@ -666,7 +675,7 @@ pub fn agents_missing(home: &std::path::Path, data: &std::path::Path, shipped: O
     let candidates = if manual { &missing } else { &workflow_candidates };
     let mut required_restore = workflows.as_ref()
         .and_then(|(dir, _)| {
-            let mut required = required_restores(dir, candidates, "")?;
+            let mut required = required_restores(dir, candidates, "", |_| None)?;
             required.extend(active_required_restores(home, candidates)?);
             required.sort();
             required.dedup();
