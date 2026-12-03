@@ -558,8 +558,6 @@ fn workflow_requires(workflow: &[u8], agent: &str) -> bool {
 }
 
 fn workflow_directory(home: &std::path::Path) -> Option<(Dir, bool)> {
-    use std::path::{Component, PathBuf};
-
     let uid = super::place::uid();
     let skills = Dir::open_path(home, uid).ok()?.open_dir_path(&[".claude", "skills"]).ok()?;
     let skill = super::place::SKILL;
@@ -567,19 +565,11 @@ fn workflow_directory(home: &std::path::Path) -> Option<(Dir, bool)> {
         return Some((root.open_dir("workflows").ok()?, false));
     }
 
-    // Only the supported skill-root link is resolved. Verify each prefix before
-    // stepping back from it, then open the checkout and workflows without links.
+    // Resolve the user-selected checkout location only. Reopen its physical path
+    // through checked descriptors, and never resolve links inside its workflows.
     let target = skills.read_link_at(skill).ok()?;
-    target.to_str()?;
-    let mut path = if target.is_absolute() { PathBuf::new() } else { home.join(".claude/skills") };
-    for part in target.components() {
-        if part == Component::ParentDir {
-            Dir::open_path(&path, uid).ok()?;
-            path.pop();
-        } else {
-            path.push(part.as_os_str());
-        }
-    }
+    let path = home.join(".claude/skills").join(target).canonicalize().ok()?;
+    path.to_str()?;
     let checkout = Dir::open_path(&path, uid).ok()?;
     if !checkout.stat().ok()?.private_dir(uid) {
         return None;

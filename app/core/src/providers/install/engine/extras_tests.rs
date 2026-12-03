@@ -646,6 +646,16 @@ fn switching_to_a_linked_checkout_counts_only_required_agent_removals() {
     assert_eq!(optional.count, 0);
     assert_eq!(optional.manual_restore, ["arjuna.md"]);
     assert!(optional.required_manual_restore.is_empty());
+
+    let real_projects = w.home.join("real-projects");
+    std::fs::create_dir(&real_projects).unwrap();
+    let physical_checkout = real_projects.join("checkout");
+    std::fs::rename(&checkout, &physical_checkout).unwrap();
+    std::os::unix::fs::symlink(&real_projects, w.home.join("Projects")).unwrap();
+    std::fs::remove_file(&installed).unwrap();
+    std::os::unix::fs::symlink("../../Projects/checkout", &installed).unwrap();
+    assert_eq!(agents_missing(&w.home, &w.data), Some(optional));
+
     std::fs::remove_file(w.agents().join("bhima.md")).unwrap();
     let missing = agents_missing(&w.home, &w.data).unwrap();
     assert_eq!(missing.count, 1);
@@ -654,7 +664,7 @@ fn switching_to_a_linked_checkout_counts_only_required_agent_removals() {
     assert!(missing.restore.is_empty());
     assert!(placed::load(&w.data).agents.contains_key("bhima.md"));
 
-    let workflow = checkout.join("workflows/vajra-deliver.js");
+    let workflow = physical_checkout.join("workflows/vajra-deliver.js");
     let linked_workflow = w.home.join("workflow.js");
     std::fs::rename(&workflow, &linked_workflow).unwrap();
     std::os::unix::fs::symlink(&linked_workflow, &workflow).unwrap();
