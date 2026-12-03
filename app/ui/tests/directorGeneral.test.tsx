@@ -763,6 +763,20 @@ describe("a run drafted by the Director-General", () => {
     await waitFor(() => expect(f.calls.some((c) => c.cmd === "dismiss_proposal")).toBe(true));
   });
 
+  it("leaves seated Start to its launch gate when only the classic doctor fails", async () => {
+    const classic = proposal({ id: "proposal:classic" });
+    const seated = proposal({ id: "proposal:seated", seats_card: { max_in_flight: 1, seats: [], evidence: { seat: null, trust: "guarded" } } });
+    const { f } = mount({ start_proposal: { action_id: "x", state: "started", run: {} } },
+      cur({ proposals: [classic, seated], setup: true, setupNext: "other", setupDoctorOnly: true }));
+    const [classicCard, seatedCard] = await screen.findAllByRole("article", { name: S.dg.proposal });
+    expect(screen.getByText(S.dg.setup.next.other)).toBeTruthy();
+    expect(within(classicCard).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).toBe("true");
+    const start = within(seatedCard).getByRole("button", { name: S.dg.start });
+    expect(start.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(start);
+    await waitFor(() => expect(f.calls.find((c) => c.cmd === "start_proposal")?.args).toMatchObject({ id: seated.id }));
+  });
+
   it("with setup done, there is no setup line and Start run is on", async () => {
     mount({}, cur({ proposals: [proposal()] }));
     const card = await screen.findByRole("article", { name: S.dg.proposal });
