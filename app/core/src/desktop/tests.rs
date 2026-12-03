@@ -6690,39 +6690,49 @@ fn setup_requires_effective_hooks_without_changing_the_classic_launch_gate() {
 fn setup_checks_the_selected_projects_local_guard_override() {
     let t = Tmp::new();
     let app = t.app();
-    fs::write(t.home().join(".claude/settings.json"), crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
     let roots = repos(&t, &["guard-off", "guard-on"]);
     let off = app.launch_project(&roots[0]).unwrap().1.id;
     let on = app.launch_project(&roots[1]).unwrap().1.id;
     let settings = roots[0].join(".claude");
     fs::create_dir_all(&settings).unwrap();
-    fs::write(settings.join("settings.json"), r#"{"disableAllHooks":true}"#).unwrap();
     let check = |id| {
         let report = app.setup_preflight(Some(id)).unwrap();
         report["rows"].as_array().unwrap().iter().find(|r| r["name"] == "hooks registered").unwrap().clone()
     };
-    assert_eq!(check(&on)["ok"], true);
-    assert_eq!(check(&off)["fix_reason"], "project_hook_settings");
-    assert!(check(&off)["detail"].as_str().unwrap().contains("settings.json sets disableAllHooks"));
-    fs::write(settings.join("settings.local.json"), r#"{"disableAllHooks":false}"#).unwrap();
-    assert_eq!(check(&off)["ok"], true);
     let user_file = t.home().join(".claude/settings.json");
     let mut user: Value = serde_json::from_slice(crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
-    user["disableAllHooks"] = json!(true);
-    fs::write(&user_file, user.to_string()).unwrap();
-    assert_eq!(check(&off)["ok"], true);
-    assert_eq!(check(&off)["hooks_enabled_override"], true);
-    assert_eq!(check(&on)["ok"], false);
-    fs::write(&user_file, crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
-    fs::write(settings.join("settings.local.json"), r#"{"disableAllHooks":true}"#).unwrap();
-    assert!(check(&off)["detail"].as_str().unwrap().contains("settings.local.json sets disableAllHooks"));
     let remote = t.home().join(".claude/remote-settings.json");
-    fs::write(&remote, r#"{"disableAllHooks":false}"#).unwrap();
-    assert_eq!(check(&off)["ok"], true);
+    let shared = settings.join("settings.json");
+    let local = settings.join("settings.local.json");
+    let cases = [
+        // Managed, project-local, project-shared, user, and expected failure source in descending priority.
+        (None, None, None, false, None),
+        (None, None, None, true, Some("disabled all hooks")),
+        (None, None, Some(true), false, Some("settings.json sets disableAllHooks")),
+        (None, Some(true), Some(false), false, Some("settings.local.json sets disableAllHooks")),
+        (None, Some(false), Some(true), true, None),
+        (None, None, Some(false), true, None),
+        (Some(false), Some(true), Some(true), true, None),
+        (Some(true), Some(false), Some(false), false, Some("administrator")),
+    ];
+    for (managed, project_local, project_shared, user_off, failure) in cases {
+        for (path, flag) in [(&remote, managed), (&local, project_local), (&shared, project_shared)] {
+            fs::write(path, json!({"disableAllHooks": flag}).to_string()).unwrap();
+        }
+        user["disableAllHooks"] = json!(user_off);
+        fs::write(&user_file, user.to_string()).unwrap();
+        let row = check(&off);
+        assert_eq!(row["ok"], failure.is_none(), "{managed:?}/{project_local:?}/{project_shared:?}/{user_off}: {row}");
+        if let Some(detail) = failure {
+            assert!(row["detail"].as_str().unwrap().contains(detail), "{row}");
+        } else if user_off {
+            assert_eq!(row["hooks_enabled_override"], true, "{row}");
+        }
+    }
     fs::write(&remote, r#"{"disableAllHooks":"false"}"#).unwrap();
+    fs::write(&local, r#"{"disableAllHooks":true}"#).unwrap();
     assert_eq!(check(&off)["fix_reason"], "project_hook_settings");
-    fs::write(&remote, r#"{"disableAllHooks":true}"#).unwrap();
-    assert_eq!(check(&off)["fix_reason"], "managed_hook_policy");
+    assert_eq!(check(&on)["ok"], true);
     assert_eq!(app.start_gate(GateKind::Classic), Ok(()));
 }
 

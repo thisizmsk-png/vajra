@@ -535,6 +535,31 @@ describe("setup: the engine, safety and agents steps", () => {
     }
   });
 
+  it.each([true, false])("handles a missing sandbox policy with guard readiness %s", async (guardReady) => {
+    const repair = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [
+      { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] },
+    ] } };
+    let repaired = guardReady;
+    boot({ ...ALL_READY, extra: {
+      preflight: () => ({ rows: repaired ? GIT_OK : [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: repaired }),
+      sandbox_plan: (args?: Record<string, unknown>) => args?.guardOnly ? repair : SBX_NO_ENGINE,
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => {
+        repaired = true;
+        return { outcome: "applied", doctor: { active: false, hooks: true } };
+      },
+    } });
+    await pickFirstRepo();
+    if (!guardReady) {
+      expect(await within(rowHead(W.safety.title)).findByText(W.safety.guardOffSummary)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+      fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
+      expect(f.calls.find((call) => call.cmd === "sandbox_plan" && call.args?.guardOnly)?.args?.projectId).toBe(P);
+    }
+    expect(await within(rowHead(W.safety.title)).findByText(W.safety.previewUnread)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+  });
+
   it("clears a pending repair when fresh guard checks verify linked settings", async () => {
     let linked = false;
     const repair = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [

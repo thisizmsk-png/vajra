@@ -58,7 +58,8 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   const C = S.welcome;
   const safety = model.steps.safety;
   // Only the sandbox preview is advisory. A retained failed change and the guard verdict still determine readiness.
-  const m0 = sandbox === "unknown" && model.steps.engine.ready && safety.kind === "todo"
+  const previewUnavailable = sandbox === "unknown" || sandbox === "needsEngine";
+  const m0 = previewUnavailable && model.steps.engine.ready && safety.kind === "todo"
     ? reStep(model, { ...safety, kind: "warn", word: C.word.warn, summary: C.safety.previewUnread, ready: true })
     : model;
   // L9: the safety step reads On from the plan, so a clear "off" from the doctor's sandbox row (checked, not just
