@@ -1397,6 +1397,7 @@ impl App {
             l.engine.agents_to_restore = missing.restore;
             l.engine.required_agents_to_restore = missing.required_restore;
             l.engine.agents_occupied = missing.occupied;
+            l.engine.agents_manual_restore = missing.manual_restore;
         }
         l.engine.placed = crate::providers::install::engine::placed::status(&self.home, &self.data);
         (l.engine.line, l.engine.reason) = match line.source {

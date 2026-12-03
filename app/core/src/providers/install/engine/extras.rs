@@ -529,6 +529,7 @@ pub struct MissingAgents {
     pub restore: Vec<String>,
     pub required_restore: Vec<String>,
     pub occupied: Vec<String>,
+    pub manual_restore: Vec<String>,
 }
 
 // Match the doctor's literal agentType references and quoted Mahabharat roster names.
@@ -550,22 +551,21 @@ fn workflow_requires(workflow: &[u8], agent: &str) -> bool {
     })
 }
 
-fn required_restores(home: &std::path::Path, restore: &[String]) -> Vec<String> {
-    let Ok(workflows) = Dir::open_path(home, super::place::uid())
-        .and_then(|home| home.open_dir_path(&[".claude", "skills", super::place::SKILL, "workflows"]))
-    else {
-        return Vec::new();
-    };
+fn required_restores(home: &std::path::Path, restore: &[String]) -> Option<Vec<String>> {
+    let workflows = Dir::open_path(home, super::place::uid())
+        .and_then(|home| home.open_dir_path(&[".claude", "skills", super::place::SKILL, "workflows"])).ok()?;
+    if restore.is_empty() {
+        return Some(Vec::new());
+    }
     let mut required = std::collections::BTreeSet::new();
-    let _ = workflows.visit_names(|name| {
+    let complete = workflows.visit_names(|name| {
         if !name.starts_with('.') && name.ends_with(".js") {
-            if let Ok(workflow) = workflows.read(name, 16 << 20) {
-                required.extend(restore.iter().filter(|name| workflow_requires(&workflow, name.strip_suffix(".md").unwrap_or(name))).cloned());
-            }
+            let Ok(workflow) = workflows.read(name, 16 << 20) else { return false };
+            required.extend(restore.iter().filter(|name| workflow_requires(&workflow, name.strip_suffix(".md").unwrap_or(name))).cloned());
         }
         true
-    });
-    required.into_iter().collect()
+    }).ok()?;
+    complete.then(|| required.into_iter().collect())
 }
 
 /// Welcome counts missing agents that Repair can add and removed agents required by a workflow.
@@ -575,17 +575,24 @@ pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<
     let placed = super::placed::load(data);
     let names = std::fs::read_dir(bundled).ok()?.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|n| plain(n) && n.ends_with(".md"));
     let missing = agents_absent(home, names);
-    let mut count = missing.len();
+    if missing.is_empty() {
+        return Some(MissingAgents { count: 0, restore: vec![], required_restore: vec![], occupied: vec![], manual_restore: vec![] });
+    }
     let mut restore: Vec<_> = missing.iter().filter(|name| placed.agents.contains_key(*name)).cloned().collect();
+    let Some(mut required_restore) = required_restores(home, &restore) else {
+        let mut manual_restore = missing;
+        manual_restore.sort();
+        return Some(MissingAgents { count: manual_restore.len(), restore: vec![], required_restore: vec![], occupied: vec![], manual_restore });
+    };
+    let mut count = missing.len();
     restore.sort();
-    let mut required_restore = if restore.is_empty() { Vec::new() } else { required_restores(home, &restore) };
     count = count - restore.len() + required_restore.len();
     let dir = restore_dir(home);
     let mut occupied: Vec<_> = missing.into_iter().filter(|name| !dir.vacant(name)).collect();
     occupied.sort();
     restore.retain(|name| occupied.binary_search(name).is_err());
     required_restore.retain(|name| occupied.binary_search(name).is_err());
-    Some(MissingAgents { count, restore, required_restore, occupied })
+    Some(MissingAgents { count, restore, required_restore, occupied, manual_restore: vec![] })
 }
 
 #[cfg(test)]

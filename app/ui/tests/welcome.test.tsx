@@ -1313,6 +1313,19 @@ describe("setup: the engine, safety and agents steps", () => {
     await waitFor(() => expect(f.calls.filter((call) => call.cmd === "setup_consent").at(-1)?.args).toEqual({ id: "engine", hash: refreshHash }));
   });
 
+  it("keeps Agents blocked and names the manual doctor route when workflows cannot be scanned", async () => {
+    boot({
+      engine: engineRow(true, { one_click: false, agents_missing: 1, agents_manual_restore: ["arjuna.md"] }),
+      sandbox: SBX_ON,
+    });
+    await pickFirstRepo();
+    expect(await screen.findByText(S.setup.agentsManualRestore("arjuna.md"))).toBeTruthy();
+    expect(screen.getByText(S.setup.agentDoctorCommand)).toBeTruthy();
+    expect(within(rowHead(W.agents.title)).getByText(W.agents.missingSummary(1))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+  });
+
   it("all five ready: every step is closed, one line says so, and the way on is the Director-General", async () => {
     boot(ALL_READY);
     await pickFirstRepo();

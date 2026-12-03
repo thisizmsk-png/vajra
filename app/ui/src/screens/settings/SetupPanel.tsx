@@ -354,6 +354,11 @@ export function OccupiedAgents({ names }: { names: string[] }) {
   return <>{names.map((name) => <Text key={name} variant="body-sm">{C.agentDestinationOccupied(C.placedPath("agent", name))}</Text>)}</>;
 }
 
+export function ManualAgentRestore({ names }: { names: string[] }) {
+  if (names.length === 0) return null;
+  return <><Text variant="body-sm">{C.agentsManualRestore(names.join(", "))}</Text><code className="v-prov__path">{C.agentDoctorCommand}</code></>;
+}
+
 function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () => Promise<void> }) {
   const id = useId();
   const [opened, setOpened] = useState(false);
@@ -364,6 +369,7 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
   const chip = engine.state === "installed" ? "installed" : engine.state === "broken" ? "broken" : "manual";
   const placed = engine.placed ?? [];
   const occupied = engine.agents_occupied ?? [];
+  const manualRestore = engine.agents_manual_restore ?? [];
   // Unacknowledged removals already have an Add back button in the placement list.
   const agentsToRestore = engine.agents_to_restore?.filter((name) => !placed.some((item) => item.kind === "agent" && item.name === name && item.state === "removed"));
   return (
@@ -388,8 +394,9 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
         </div>
       )}
       <OccupiedAgents names={occupied} />
+      <ManualAgentRestore names={manualRestore} />
       {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} planRevision={JSON.stringify([placementRevision, occupied])} placementPending={placementPending} onPlacementPending={setPlacementPending} onInstallRunning={setInstallRunning} />}
-      {placed.length > 0 && <Placed items={placed} reload={reload} offered={() => setPlacementRevision((revision) => revision + 1)} pending={placementPending} onPending={setPlacementPending} occupied={occupied} installRunning={installRunning} />}
+      {placed.length > 0 && <Placed items={placed} reload={reload} offered={() => setPlacementRevision((revision) => revision + 1)} pending={placementPending} onPending={setPlacementPending} occupied={[...occupied, ...manualRestore]} installRunning={installRunning} />}
     </section>
   );
 }
