@@ -228,7 +228,7 @@ export function EngineBody({ engine, reload, why = C.engine.why, label }: { engi
 /** `guardOff`: Setup's checks say Vajra's own guard needs repair, whatever the sandbox says.
  *  The sandbox itself is advisory (owner, 2 Dec): off reads
  *  as a recommendation with the honest proof wording, never as a blocker. */
-export function SafetyBody({ sandbox, warnings = [], guardOff, failedHooks, recovered, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; warnings?: SandboxWarning[]; guardOff: boolean; failedHooks?: PreflightRow; recovered: SandboxResult | null; last?: { guardOnly: boolean } | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult, guardOnly: boolean) => void }) {
+export function SafetyBody({ sandbox, warnings = [], guardOff, guardCheck, failedHooks, recovered, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; warnings?: SandboxWarning[]; guardOff: boolean; guardCheck?: "pending" | "unread"; failedHooks?: PreflightRow; recovered: SandboxResult | null; last?: { guardOnly: boolean } | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult, guardOnly: boolean) => void }) {
   // After an apply the sheet stays, so what the check said (and the restart note) is still readable once the step reads
   // On. An applied change folds itself under "What changed" (G1, vajra-87), so it no longer reads like one to approve.
   const [applied, setApplied] = useState(false);
@@ -237,6 +237,10 @@ export function SafetyBody({ sandbox, warnings = [], guardOff, failedHooks, reco
   if (failedHooks?.fix_reason === "managed_hook_policy") {
     return <><Text variant="body-sm">{failedHooks.detail}</Text><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
   }
+  if (guardCheck === "unread") {
+    return <><Text variant="body-sm">{C.safety.guardUnread}</Text><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
+  }
+  if (guardCheck === "pending") return <Text variant="body-sm" muted>{C.checking}</Text>;
   if (sandbox === "loading" && !applied) return <Text variant="body-sm" muted>{C.checking}</Text>;
   const on = sandbox === "on" && !guardOff;
   // A retained apply that did not land keeps the sheet, even after a remount, so its check can be run again (codex-335).

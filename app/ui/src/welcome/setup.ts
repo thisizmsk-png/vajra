@@ -44,6 +44,7 @@ const COVERED = new Set(["claude", "vajra doctor", "hooks registered", "sandbox"
 export type Setup = Model & {
   /** Setup requires Vajra's guard even when the sandbox is off. */
   guardOff: boolean;
+  guardCheck?: "pending" | "unread";
   /** Failing Start checks that are no step's business (a refused projects folder, a missing tool). */
   other: Preflight["rows"];
 };
@@ -64,8 +65,9 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory &&
     (!COVERED.has(r.name) || (r.name === "vajra doctor" && m.steps.engine.ready && r.checked !== false)));
   if (m.steps.engine.ready && m.steps.safety.ready && (!hooks || hooks.checked === false) && !guardOff) {
-    const summary = f.pre || f.preFailed ? C.unread : C.checking;
-    return { ...reStep(m, { ...m.steps.safety, kind: "todo", word: C.word.todo, summary, ready: false }), guardOff, other };
+    const guardCheck = f.pre || f.preFailed ? "unread" : "pending";
+    const summary = guardCheck === "unread" ? C.unread : C.checking;
+    return { ...reStep(m, { ...m.steps.safety, kind: "todo", word: C.word.todo, summary, ready: false }), guardOff, guardCheck, other };
   }
   if (!guardOff || !m.steps.safety.ready) return { ...m, guardOff, other };
   const summary = m.steps.safety.kind === "pass" ? C.safety.guardSummary : C.safety.guardOffSummary;

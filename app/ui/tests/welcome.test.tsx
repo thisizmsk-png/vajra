@@ -522,6 +522,20 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
   });
 
+  it("retries an unread guard check from Safety when the sandbox is already on", async () => {
+    let recovered = false;
+    boot({ ...ALL_READY, extra: { preflight: () => recovered
+      ? { rows: GIT_OK, start_enabled: true }
+      : Promise.reject(new Error("preflight unavailable")) } });
+    await pickFirstRepo();
+    expect(await screen.findByText(W.safety.guardUnread)).toBeTruthy();
+    expect(screen.queryByText(W.safety.onWhy)).toBeNull();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    recovered = true;
+    fireEvent.click(screen.getByRole("button", { name: W.retry }));
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+  });
+
   it("offers the current guard-only repair after an older full sandbox rollback", async () => {
     const hooks = { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] };
     const guard = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [hooks] } };
