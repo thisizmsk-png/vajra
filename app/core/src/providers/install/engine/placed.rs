@@ -47,6 +47,8 @@ pub struct Entry {
     /// Rollback kept this entry. Setup names it even when its bytes still match the original.
     #[serde(default)]
     pub kept: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) kept_journal: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,15 +203,43 @@ pub fn note_placed(data: &Path, journal: &str, placed: Record) -> std::io::Resul
     }
     update(data, |r| {
         for (which, entries) in [(Which::Agent, placed.agents), (Which::Skill, placed.skills)] {
-            for (name, entry) in entries {
+            for (name, mut entry) in entries {
                 if !r.add_back_during(which, &name, journal) {
                     r.add_back_choices(which).remove(&name);
-                    r.list(which).entry(name).and_modify(|previous| previous.kept |= entry.kept).or_insert(entry);
+                    if entry.kept {
+                        entry.kept_journal = Some(journal.to_owned());
+                    }
+                    r.list(which).entry(name).and_modify(|previous| {
+                        if entry.kept {
+                            previous.kept = true;
+                            previous.kept_journal.clone_from(&entry.kept_journal);
+                        }
+                    }).or_insert(entry);
                 }
             }
         }
         Ok(())
     })
+}
+
+/// Recover confirmed keeps persisted separately when updating the rollback journal failed.
+pub fn merge_kept(data: &Path, journal: &str, kept: &mut extras::Kept) {
+    let record = load(data);
+    for (name, entry) in record.agents {
+        if entry.kept_journal.as_deref() == Some(journal) && !kept.agents.contains(&name) {
+            kept.agents.push(name);
+        }
+    }
+    for (name, entry) in record.skills {
+        if entry.kept_journal.as_deref() == Some(journal) {
+            if !kept.skills.contains(&name) {
+                kept.skills.push(name.clone());
+            }
+            if !kept.placed_skills.contains(&name) {
+                kept.placed_skills.push(name);
+            }
+        }
+    }
 }
 
 /// Record the changed entries that rollback confirmed this install placed, using the journal's original hashes.

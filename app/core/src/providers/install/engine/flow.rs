@@ -435,6 +435,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
             journal
         };
         let mut retained = journal.kept.clone();
+        placed::merge_kept(m.data, &journal.staged.0, &mut retained);
         let removed = extras::remove(&place.claude, &place.skills, &place.work, m.uid, added, &mut retained);
         if let Some(placements) = &journal.placements {
             for name in &retained.skills {

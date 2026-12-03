@@ -1082,6 +1082,41 @@ fn rollback_records_kept_placements_even_when_the_journal_rewrite_fails() {
     assert!(!w.skills().join("spec").exists());
 }
 
+#[test]
+fn rollback_preserves_an_acknowledged_skill_after_a_journal_write_failure() {
+    let w = World::new("kept-journal-acknowledgment", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+    let journal = place.swap_in(&staged, &p.found).unwrap();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    let journal = place.save_before(&journal, place::Before { workflows: Default::default(), sig: None, flag: false, added: added.clone() }).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    place.save_placements(&journal, &added).unwrap();
+    let skill = w.skills().join("spec/SKILL.md");
+    let original = std::fs::read(&skill).unwrap();
+    std::fs::write(&skill, "my edits").unwrap();
+
+    let obstruction = w.data.join(format!("{}.tmp", place::JOURNAL));
+    std::fs::create_dir(&obstruction).unwrap();
+    let failed = w.run(&w.plan());
+    assert_eq!((failed.report.outcome, failed.report.reason), (Outcome::Broken, Some("rollback_failed")));
+    assert_eq!(failed.kept_skills, ["spec"]);
+    assert!(place.journal().unwrap().kept.skills.is_empty());
+    assert!(placed::load(&w.data).skills.contains_key("spec"));
+
+    assert!(placed::decide(&w.data, placed::Which::Skill, "spec", true).unwrap());
+    std::fs::write(&skill, &original).unwrap();
+    std::fs::remove_dir(&obstruction).unwrap();
+    assert!(placed_states(&w).is_empty());
+    let retry = w.plan();
+    assert!(!adds(&retry).1.contains(&"spec".to_string()));
+    assert_eq!(w.run(&retry).report.outcome, Outcome::Installed);
+    assert!(place.journal().is_none());
+    assert_eq!(std::fs::read(skill).unwrap(), original);
+    assert!(placed_states(&w).is_empty());
+}
+
 /// bhishma L8 and L4: a committed install records exactly what it placed (never the user's own entries of the same
 /// names), Setup names an edit, and a deleted skill is not re-offered.
 #[test]
