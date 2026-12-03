@@ -6434,6 +6434,26 @@ fn setup_placed_audit_refuses_linked_directories_and_logs() {
 }
 
 #[test]
+fn setup_does_not_wait_for_a_pinned_bundle_fifo() {
+    use crate::providers::install::engine::{bundle, placed};
+
+    let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
+    let app = app_with_placement_bundle(&t);
+    fs::write(t.0.join("data").join(placed::FILE), r#"{"skills":{"spec":{"mine":true}}}"#).unwrap();
+    let resource = t.0.join("restore-resources").join(bundle::RESOURCE);
+    fs::remove_file(&resource).unwrap();
+    let path = std::ffi::CString::new(resource.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: the terminated path points into the test directory.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(app.setup_list()); });
+    let setup = rx.recv_timeout(Duration::from_secs(20)).expect("Setup waited for a bundle FIFO writer").unwrap();
+    assert_eq!(setup["engine"]["placement_repair_allowed"], false);
+    assert_eq!(setup["engine"]["skills_manual_restore"], json!(["spec"]));
+}
+
+#[test]
 fn setup_does_not_wait_for_an_ownership_record_fifo() {
     use crate::providers::install::engine::place;
 

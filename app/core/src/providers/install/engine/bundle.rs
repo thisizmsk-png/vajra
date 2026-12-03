@@ -1,6 +1,7 @@
 //! The bundled engine, read and checked in memory before anything is written (D7 design E2; bhishma C1, C10).
 //!
-//! The resource is read with `O_NOFOLLOW` under a size cap, its sha256 must equal the hash compiled into this binary,
+//! The resource is opened with `O_NOFOLLOW` and `O_NONBLOCK`, then checked and read under a size cap.
+//! Its sha256 must equal the hash compiled into this binary,
 //! and the archive must be exactly what `engine_pack` writes: ustar regular files only, safe names, each once (case
 //! folded), holding exactly the files its own `manifest.json` lists with those sha256s. Extraction later writes these
 //! verified bytes; nothing is read back from disk.
@@ -72,7 +73,9 @@ impl Refused {
 /// Read the resource at `path` (no symlink, a regular file, at most 64 MiB).
 pub fn read_resource(path: &Path) -> Result<Vec<u8>, Refused> {
     use std::os::unix::fs::OpenOptionsExt;
-    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path).map_err(|_| Refused::Missing)?;
+    let f = std::fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(path).map_err(|_| Refused::Missing)?;
     let meta = f.metadata().map_err(|_| Refused::Missing)?;
     if !meta.is_file() || meta.len() > MAX_TGZ {
         return Err(Refused::Missing);
