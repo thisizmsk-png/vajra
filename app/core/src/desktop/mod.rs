@@ -731,18 +731,21 @@ impl App {
         let Some(row) = report["rows"].as_array_mut().and_then(|rows| rows.iter_mut().find(|row| row["name"] == "hooks registered")) else {
             return Ok(report);
         };
-        if let Err(detail) = sandbox::check_managed_worker_guard(&self.home) {
-            row["ok"] = json!(false);
-            row["checked"] = json!(true);
-            row["detail"] = json!(detail);
-            row["fix_reason"] = json!("managed_hook_policy");
-            report["start_enabled"] = json!(false);
-            return Ok(report);
-        }
+        let managed_guard = match sandbox::check_managed_worker_guard(&self.home) {
+            Ok(guard) => guard,
+            Err(detail) => {
+                row["ok"] = json!(false);
+                row["checked"] = json!(true);
+                row["detail"] = json!(detail);
+                row["fix_reason"] = json!("managed_hook_policy");
+                report["start_enabled"] = json!(false);
+                return Ok(report);
+            }
+        };
         if row["ok"] != true {
             return Ok(report);
         }
-        if let Some(id) = project_id {
+        if let Some(id) = project_id && managed_guard != sandbox::ManagedGuard::HooksEnabled {
             let project_guard = self.projects.get(id).map_err(|_| "Could not read the selected project.".to_string())
                 .and_then(|p| sandbox::check_setup_project_hooks(Path::new(&p.root)));
             if let Err(detail) = project_guard {

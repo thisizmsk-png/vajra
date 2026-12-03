@@ -1137,6 +1137,7 @@ fn empty_managed_files_are_empty_policy_but_malformed_files_fail() {
 
 #[test]
 fn managed_guard_policy_matrix() {
+    use ManagedGuard::{HooksEnabled, Restricted, Unspecified};
     let h = Home::new();
     let base = h.root.join("managed-settings.json");
     let empty = "{}";
@@ -1149,25 +1150,26 @@ fn managed_guard_policy_matrix() {
     let profile_mode_only = r#"{"managedSourcesBehavior":"merge"}"#;
     let cases = [
         // Each case pairs remote policy and profile values with the presence of any other forced profile key.
-        ("zero-byte file", empty, empty, false, Some(""), Ok(false)),
+        ("zero-byte file", empty, empty, false, Some(""), Ok(Unspecified)),
         ("malformed nonempty file", empty, empty, false, Some("{"), Err(())),
-        ("profile wins over file", empty, hooks_on, false, None, Ok(false)),
-        ("remote wins over profile", managed_only, hooks_on, false, None, Ok(true)),
-        ("file supplies the policy", empty, empty, false, Some(hooks_off), Ok(true)),
-        ("remote merge shadows helpers", remote_merge, helper, false, Some(helper), Ok(false)),
-        ("selected profile supplies helper", empty, helper, false, None, Ok(true)),
-        ("selected file supplies helper", empty, empty, false, Some(helper), Ok(true)),
-        ("model-only profile shadows file helper", empty, profile_mode_only, true, Some(helper), Ok(false)),
-        ("merge includes file guard keys", remote_merge, helper, false, Some(hooks_off), Ok(true)),
-        ("merge keeps higher Boolean", empty, profile_merge, false, Some(hooks_off), Ok(false)),
-        ("merge keeps stricter lock", empty, profile_merge, false, Some(managed_only), Ok(true)),
-        ("quoted hook disable is ignored", empty, empty, false, Some(r#"{"disableAllHooks":"false"}"#), Ok(false)),
-        ("malformed customization locks hooks", empty, empty, false, Some(r#"{"strictPluginOnlyCustomization":"true"}"#), Ok(true)),
+        ("profile wins over file", empty, hooks_on, false, None, Ok(HooksEnabled)),
+        ("remote wins over profile", managed_only, hooks_on, false, None, Ok(Restricted)),
+        ("file supplies the policy", empty, empty, false, Some(hooks_off), Ok(Restricted)),
+        ("remote merge shadows helpers", remote_merge, helper, false, Some(helper), Ok(Unspecified)),
+        ("selected profile supplies helper", empty, helper, false, None, Ok(Restricted)),
+        ("selected file supplies helper", empty, empty, false, Some(helper), Ok(Restricted)),
+        ("model-only profile shadows file helper", empty, profile_mode_only, true, Some(helper), Ok(Unspecified)),
+        ("merge includes file guard keys", remote_merge, helper, false, Some(hooks_off), Ok(Restricted)),
+        ("merge keeps higher Boolean", empty, profile_merge, false, Some(hooks_off), Ok(HooksEnabled)),
+        ("merge keeps stricter lock", empty, profile_merge, false, Some(managed_only), Ok(Restricted)),
+        ("quoted hook disable is ignored", empty, empty, false, Some(r#"{"disableAllHooks":"false"}"#), Ok(Unspecified)),
+        ("malformed customization locks hooks", empty, empty, false, Some(r#"{"strictPluginOnlyCustomization":"true"}"#), Ok(Restricted)),
+        ("file false remains explicit under merge", remote_merge, empty, false, Some(hooks_on), Ok(HooksEnabled)),
     ];
     for (name, remote, profile, has_other_policy, file, expected) in cases {
         let remote = serde_json::from_str(remote).unwrap();
         let profile = ManagedProfile { guard: serde_json::from_str(profile).unwrap(), has_other_policy };
-        let result = managed_sources_restrict_guard(&remote, &profile, || {
+        let result = managed_guard_from_sources(&remote, &profile, || {
             std::fs::write(&base, file.expect("the lower file source must be skipped")).unwrap();
             file_guard_policy(&h.root)
         });
@@ -1180,12 +1182,12 @@ fn a_profile_with_only_an_unrelated_forced_key_still_selects_the_profile() {
     let remote = Map::new();
     let mut profile = ManagedProfile { guard: Map::new(), has_other_policy: true };
     let file = || Ok(json!({"disableAllHooks": true}).as_object().unwrap().clone());
-    assert_eq!(managed_sources_restrict_guard(&remote, &profile, || panic!("model-only profile takes precedence")), Ok(false));
+    assert_eq!(managed_guard_from_sources(&remote, &profile, || panic!("model-only profile takes precedence")), Ok(ManagedGuard::Unspecified));
     profile.guard.insert(MANAGED_SOURCES_BEHAVIOR.into(), json!("merge"));
-    assert_eq!(managed_sources_restrict_guard(&remote, &profile, file), Ok(true));
+    assert_eq!(managed_guard_from_sources(&remote, &profile, file), Ok(ManagedGuard::Restricted));
     profile.guard.clear();
     profile.has_other_policy = false;
-    assert_eq!(managed_sources_restrict_guard(&remote, &profile, file), Ok(true));
+    assert_eq!(managed_guard_from_sources(&remote, &profile, file), Ok(ManagedGuard::Restricted));
 }
 
 #[test]
@@ -1199,9 +1201,9 @@ fn only_a_boolean_true_disables_hooks_in_managed_policy() {
         assert_eq!(managed_policy_restricts_guard(&file), value == json!(true), "{value}");
     }
     let remote = json!({"managedSourcesBehavior": "merge", "disableAllHooks": "false"}).as_object().unwrap().clone();
-    assert_eq!(managed_sources_restrict_guard(&remote, &ManagedProfile::default(), || file_guard_policy(&h.root)), Ok(true));
+    assert_eq!(managed_guard_from_sources(&remote, &ManagedProfile::default(), || file_guard_policy(&h.root)), Ok(ManagedGuard::Restricted));
     let profile = ManagedProfile { guard: Map::new(), has_other_policy: true };
-    assert_eq!(managed_sources_restrict_guard(&Map::new(), &profile, || file_guard_policy(&h.root)), Ok(false));
+    assert_eq!(managed_guard_from_sources(&Map::new(), &profile, || file_guard_policy(&h.root)), Ok(ManagedGuard::Unspecified));
 }
 
 #[test]

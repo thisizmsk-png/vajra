@@ -698,16 +698,16 @@ fn managed_value_restricts_guard(key: &str, value: &Value) -> bool {
 }
 
 /// The user-installed guard cannot prove protection if policy suppresses it or delegates policy to
-/// a helper whose effective values this process cannot verify.
-pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<(), String> {
+/// a helper whose effective values this process cannot verify. An explicit managed `false` supersedes project settings.
+pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<ManagedGuard, String> {
     let system = if cfg!(target_os = "macos") { "/Library/Application Support/ClaudeCode" } else { "/etc/claude-code" };
     let unknown = || "Could not verify Vajra's worker guard under managed Claude Code policy. Ask your administrator to verify the guard policy.".to_string();
     let remote = read_settings(&home.join(".claude/remote-settings.json"), None).map_err(|_| unknown())?.unwrap_or_default();
     let profile = managed_guard_preferences().map_err(|_| unknown())?;
-    if managed_sources_restrict_guard(&remote, &profile, || file_guard_policy(Path::new(system))).map_err(|_| unknown())? {
-        return Err("Managed Claude Code policy may suppress Vajra's worker guard. Ask your administrator to allow Vajra's hooks.".into());
+    match managed_guard_from_sources(&remote, &profile, || file_guard_policy(Path::new(system))).map_err(|_| unknown())? {
+        ManagedGuard::Restricted => Err("Managed Claude Code policy may suppress Vajra's worker guard. Ask your administrator to allow Vajra's hooks.".into()),
+        guard => Ok(guard),
     }
-    Ok(())
 }
 
 fn has_managed_policy(settings: &Map<String, Value>) -> bool {
@@ -720,11 +720,28 @@ struct ManagedProfile {
     has_other_policy: bool,
 }
 
-fn managed_sources_restrict_guard(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ManagedGuard {
+    Restricted,
+    HooksEnabled,
+    Unspecified,
+}
+
+impl ManagedGuard {
+    fn from_policy(restricted: bool, disable_all_hooks: Option<bool>) -> Self {
+        match (restricted, disable_all_hooks) {
+            (true, _) | (_, Some(true)) => Self::Restricted,
+            (_, Some(false)) => Self::HooksEnabled,
+            (_, None) => Self::Unspecified,
+        }
+    }
+}
+
+fn managed_guard_from_sources(
     remote: &Map<String, Value>,
     profile: &ManagedProfile,
     file: impl FnOnce() -> Result<Map<String, Value>, ()>,
-) -> Result<bool, ()> {
+) -> Result<ManagedGuard, ()> {
     let remote_present = has_managed_policy(remote);
     let profile_present = profile.has_other_policy || has_managed_policy(&profile.guard);
     let sources = [(remote, remote_present), (&profile.guard, profile_present)];
@@ -733,24 +750,25 @@ fn managed_sources_restrict_guard(
     let selected = sources.into_iter().find(|(_, present)| *present).map(|(s, _)| s);
     let helper = |policy: &Map<String, Value>| policy.get(POLICY_HELPER).is_some_and(|value| managed_value_restricts_guard(POLICY_HELPER, value));
     if !merge && let Some(selected) = selected {
-        return Ok(managed_policy_restricts_guard(selected) || (!remote_present && helper(selected)));
+        return Ok(ManagedGuard::from_policy(
+            managed_policy_restricts_guard(selected) || (!remote_present && helper(selected)),
+            selected.get(HOOKS_OFF).and_then(Value::as_bool),
+        ));
     }
     let file = file()?;
     // Only a selected profile or file can supply a helper, including when guard keys merge across sources.
     if !remote_present && helper(selected.unwrap_or(&file)) {
-        return Ok(true);
+        return Ok(ManagedGuard::Restricted);
     }
     if !merge {
-        return Ok(managed_policy_restricts_guard(&file));
+        return Ok(ManagedGuard::from_policy(managed_policy_restricts_guard(&file), file.get(HOOKS_OFF).and_then(Value::as_bool)));
     }
     let sources = [remote, &profile.guard, &file];
-    Ok(MANAGED_GUARD_KEYS.into_iter().any(|key| {
-        let mut values = sources.iter().filter_map(|source| source.get(key)).filter(|value| !value.is_null());
-        match key {
-            "disableAllHooks" => values.find_map(Value::as_bool) == Some(true),
-            _ => values.any(|value| managed_value_restricts_guard(key, value)),
-        }
-    }))
+    let disable_all_hooks = sources.iter().filter_map(|source| source.get(HOOKS_OFF)).find_map(Value::as_bool);
+    let restricted = MANAGED_GUARD_KEYS.into_iter().filter(|key| *key != HOOKS_OFF).any(|key| {
+        sources.iter().filter_map(|source| source.get(key)).any(|value| managed_value_restricts_guard(key, value))
+    });
+    Ok(ManagedGuard::from_policy(restricted, disable_all_hooks))
 }
 
 fn managed_policy_restricts_guard(policy: &Map<String, Value>) -> bool {

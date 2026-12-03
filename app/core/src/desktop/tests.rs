@@ -6708,6 +6708,13 @@ fn setup_checks_the_selected_projects_local_guard_override() {
     assert_eq!(check(&off)["ok"], true);
     fs::write(settings.join("settings.local.json"), r#"{"disableAllHooks":true}"#).unwrap();
     assert!(check(&off)["detail"].as_str().unwrap().contains("settings.local.json sets disableAllHooks"));
+    let remote = t.home().join(".claude/remote-settings.json");
+    fs::write(&remote, r#"{"disableAllHooks":false}"#).unwrap();
+    assert_eq!(check(&off)["ok"], true);
+    fs::write(&remote, r#"{"disableAllHooks":"false"}"#).unwrap();
+    assert_eq!(check(&off)["fix_reason"], "project_hook_settings");
+    fs::write(&remote, r#"{"disableAllHooks":true}"#).unwrap();
+    assert_eq!(check(&off)["fix_reason"], "managed_hook_policy");
     assert_eq!(app.start_gate(GateKind::Classic), Ok(()));
 }
 
