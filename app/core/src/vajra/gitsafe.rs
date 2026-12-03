@@ -10,9 +10,13 @@
 //!
 //! So every bridged git call but `--version` (`needs_isolation`) runs `isolate`d: the repository's own config files
 //! are never read by it.
-//! - One `rev-parse` finds the git dir, common dir and top level, and one `config --list` reads the effective config
-//!   (system file off, as on every bridged call). Neither reads a working file, an object or an index, so neither runs
-//!   a filter, driver, hook or fetch.
+//! - The git dir, common dir and top level are found from the nearest `.git` entry without running git (`discover`:
+//!   git's own discovery would read the repo config and its includes). The config is then read once: the repo's local
+//!   `config` and, when enabled, the active checkout's `config.worktree` as bytes this code reads itself
+//!   (no FIFO wait, capped), parsed with their includes left unread
+//!   (`read_local`), and the user's global file with its conditional includes judged against this repository but no
+//!   repo-owned file read (`read_global`). The system file is off, as on every bridged call. None of
+//!   these reads a working file, an object or an index, so none runs a filter, driver, hook or fetch.
 //! - From that one read, only `PASSED` keys go on, as command-scope `GIT_CONFIG_KEY_<n>` pairs: data the output
 //!   depends on (case, unicode and mode handling, line endings, excludes, a branch's upstream). Never a key naming a
 //!   program, so no filter, driver, hook, signer or transport is defined at all; an attribute naming one does nothing.
@@ -26,7 +30,10 @@
 //!   leave out the other files. A config written after the one read is never seen.
 //! - Every call also gets `HARDENING` (`-c`, outranking any file) and `ENV`: no optional index write, no lazy fetch,
 //!   no system attributes file, no transport at all.
-//! - The folder asked about must be inside the top level git reports, so a moved work tree is refused.
+//! - The top level git reports must be the folder holding the `.git` nearest the folder asked about, so a moved work
+//!   tree is refused, an ancestor such as the home folder included.
+//! - `core.excludesFile` is passed as a private copy of the file it names (`pin_excludes`), never the path itself.
+//! - Private dirs a dead process left behind are swept from the scratch folder after an hour (`sweep`).
 //!
 //! What git then no longer does here, on purpose: run any filter (git LFS's included, so an LFS file whose stat
 //! changed reads as modified, and a diff shows its working bytes against the pointer), a textconv or external diff,
@@ -36,7 +43,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::bridge::{run_process_env, Output};
 
@@ -79,8 +86,8 @@ const CORE_PASSED: [&str; 16] = [
 
 /// The common-dir entries an isolated call links to: what read commands look up there besides `config` and `hooks`.
 /// `worktrees` is what `worktree list` reads (each linked worktree's `gitdir`, `HEAD` and lock file). A linked
-/// worktree's own `config.worktree` lives there too, but git reads it only when the common config sets
-/// `extensions.worktreeConfig`, which the private config never does.
+/// worktree's own `config.worktree` lives there too. Its allowed settings are captured separately when the
+/// extension is enabled in the common config.
 const LINKED: [&str; 8] = ["refs", "packed-refs", "objects", "info", "logs", "shallow", "reftable", "worktrees"];
 
 /// Whether a bridged subcommand runs `isolate`d: every one but `--version`, which reads no repository. `rev-parse` and
@@ -115,15 +122,20 @@ fn passed(key: &str) -> bool {
     }
 }
 
-/// The repository format a private common dir's config must name, from the effective config.
+/// Repository metadata used to prepare the private common dir.
 #[derive(Debug, Default, PartialEq)]
 struct Format {
     extensions: Vec<(&'static str, String)>,
+    /// `core.worktree`, never passed on: only checked against the top level (`isolate`).
+    worktree: Option<String>,
+    worktree_config: bool,
+    /// Used only to evaluate the user's global conditional includes.
+    remote_urls: Vec<String>,
 }
 
 /// Parse `config --list -z` (`key LF value NUL`, or `key NUL` for a bare boolean) into the passed pairs and the
 /// format. `None` on bad output or a format value this code does not know (git would refuse that repo too).
-fn parse(out: &[u8]) -> Option<(Vec<(String, String)>, Format)> {
+fn parse(out: &[u8], common_config: bool) -> Option<(Vec<(String, String)>, Format)> {
     let text = std::str::from_utf8(out).ok()?;
     let mut pieces: Vec<&str> = text.split('\0').collect();
     if pieces.pop() != Some("") {
@@ -131,15 +143,16 @@ fn parse(out: &[u8]) -> Option<(Vec<(String, String)>, Format)> {
     }
     let (mut pairs, mut fmt) = (Vec::new(), Format::default());
     for item in pieces {
-        let (key, value) = item.split_once('\n').unwrap_or((item, "true"));
+        let entry = item.split_once('\n');
+        let (key, value) = entry.unwrap_or((item, "true"));
         if key.is_empty() {
             return None;
         }
         let lower = key.to_ascii_lowercase();
-        let ext = match lower.as_str() {
-            "extensions.objectformat" => Some(("objectformat", &["sha1", "sha256"][..])),
-            "extensions.compatobjectformat" => Some(("compatobjectformat", &["sha1", "sha256"][..])),
-            "extensions.refstorage" => Some(("refstorage", &["files", "reftable"][..])),
+        let ext = match (common_config, lower.as_str()) {
+            (true, "extensions.objectformat") => Some(("objectformat", &["sha1", "sha256"][..])),
+            (true, "extensions.compatobjectformat") => Some(("compatobjectformat", &["sha1", "sha256"][..])),
+            (true, "extensions.refstorage") => Some(("refstorage", &["files", "reftable"][..])),
             _ => None,
         };
         if let Some((name, allowed)) = ext {
@@ -149,6 +162,12 @@ fn parse(out: &[u8]) -> Option<(Vec<(String, String)>, Format)> {
             }
             fmt.extensions.retain(|(n, _)| *n != name);
             fmt.extensions.push((name, v));
+        } else if common_config && lower == "extensions.worktreeconfig" {
+            fmt.worktree_config = true;
+        } else if common_config && lower == "core.worktree" {
+            fmt.worktree = Some(value.to_string());
+        } else if entry.is_some() && lower.strip_prefix("remote.").is_some_and(|rest| rest.ends_with(".url")) {
+            fmt.remote_urls.push(value.to_string());
         } else if passed(key) {
             pairs.push((key.to_string(), value.to_string()));
         }
@@ -223,6 +242,174 @@ fn scratch_root(scratch: &Path) -> Option<()> {
     (md.file_type().is_dir() && md.uid() == unsafe { libc::geteuid() } && md.mode() & 0o022 == 0).then_some(())
 }
 
+/// A private dir older than this is left over from a call whose process died before its `Drop` ran (a crash, a kill):
+/// no live call takes anywhere near it (one call's deadline is the bridge timeout, seconds).
+const STALE_AFTER: Duration = Duration::from_secs(60 * 60);
+/// At most one sweep of the scratch folder per this long, per process.
+const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// Remove the private dirs in `scratch` (#299) that are this user's own real directories, named as `isolate` names
+/// them, and last changed more than `older_than` ago. Anything else (a link, a file, another user's folder, a fresh
+/// dir) is left alone. `remove_dir_all` removes the links inside, never what they point at.
+pub(crate) fn sweep(scratch: &Path, older_than: Duration) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(scratch) else { return };
+    // SAFETY: geteuid has no preconditions.
+    let me = unsafe { libc::geteuid() };
+    for e in entries.flatten() {
+        if !e.file_name().to_string_lossy().starts_with("vajra-git-") {
+            continue;
+        }
+        let path = e.path();
+        let Ok(md) = std::fs::symlink_metadata(&path) else { continue };
+        let old = md.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|age| age > older_than);
+        if md.file_type().is_dir() && md.uid() == me && old {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// `sweep` at most once per `SWEEP_EVERY` in this process, the first call included.
+fn sweep_now_and_then(scratch: &Path) {
+    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    let Ok(mut last) = LAST.lock() else { return };
+    if last.is_some_and(|t| t.elapsed() < SWEEP_EVERY) {
+        return;
+    }
+    *last = Some(Instant::now());
+    drop(last);
+    sweep(scratch, STALE_AFTER);
+}
+
+/// Where an isolated call's repository is, all real paths.
+struct Discovered {
+    gitdir: PathBuf,
+    common: PathBuf,
+    top: PathBuf,
+}
+
+/// The repository `cwd` is in, found from the `.git` entry nearest it (walking up its real path) without running git
+/// (#299): git's own discovery reads the repo config with its includes, so an include naming a FIFO stalled it, and
+/// its top level follows `core.worktree`. The top level is the folder holding that `.git`; the git dir is that
+/// directory, or the one a `.git` file names (a linked worktree, a submodule); the common dir is the git dir, or the
+/// one its `commondir` file names. Each small file is read by `read_capped` (no FIFO wait). A folder inside the git
+/// dir, or outside any work tree, is refused, as git refuses it.
+fn discover(cwd: &Path) -> Result<Discovered, Output> {
+    let none = || not_run("not a git work tree", false);
+    let real = cwd.canonicalize().map_err(|_| none())?;
+    let top = real.ancestors().find(|a| std::fs::symlink_metadata(a.join(".git")).is_ok()).ok_or_else(none)?.to_path_buf();
+    let named = |file: &Path, prefix: &str| -> Option<PathBuf> {
+        let text = String::from_utf8(read_capped(file).ok()?).ok()?;
+        let line = text.lines().next()?;
+        let value = line.strip_prefix(prefix)?.trim();
+        (!value.is_empty()).then(|| PathBuf::from(value))
+    };
+    let dot = top.join(".git");
+    let gitdir = if dot.is_dir() { dot.clone() } else { top.join(named(&dot, "gitdir:").ok_or_else(none)?) };
+    let gitdir = gitdir.canonicalize().ok().filter(|g| g.is_dir()).ok_or_else(none)?;
+    let common = match std::fs::symlink_metadata(gitdir.join("commondir")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => gitdir.clone(),
+        _ => gitdir.join(named(&gitdir.join("commondir"), "").ok_or_else(none)?),
+    };
+    let common = common.canonicalize().ok().filter(|c| c.is_dir()).ok_or_else(none)?;
+    if std::fs::symlink_metadata(gitdir.join("HEAD")).is_err() || real.starts_with(&gitdir) || real.starts_with(&common) {
+        return Err(none());
+    }
+    Ok(Discovered { gitdir, common, top })
+}
+
+/// The largest config or excludes file an isolated call reads.
+const READ_CAP: u64 = 1 << 20;
+
+/// `path`'s bytes, read once: never blocking on a FIFO (`O_NONBLOCK`), a regular file only (checked on the opened
+/// descriptor), at most `READ_CAP` bytes.
+fn read_capped(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
+    let md = f.metadata()?;
+    if !md.file_type().is_file() || md.len() > READ_CAP {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut buf = Vec::new();
+    f.take(READ_CAP + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > READ_CAP {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(buf)
+}
+
+/// One `git config` in the private dir, with `env` on top of `ENV`. The config is read without git ever opening
+/// a file the repository names (#299: an `include.path` naming a FIFO stalled the read until the deadline):
+/// `read_local` for the repo's config files, `read_global` for the user's.
+fn config_output(git: &Path, home: Option<&Path>, dir: &Path, env: &[(&str, &Path)], args: &[&str], deadline: Instant) -> Result<Vec<u8>, Output> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(not_run("git ran out of time", true));
+    }
+    let argv: Vec<String> = prefix().into_iter().chain(std::iter::once("config").chain(args.iter().copied()).map(String::from)).collect();
+    let mut all: Vec<(&str, &Path)> = base_env();
+    all.extend_from_slice(env);
+    let o = run_process_env(git, &argv, Some(dir), left, home, None, &all).map_err(|e| not_run(&e.to_string(), false))?;
+    // A cut or killed run is never whole (`exit` is `None`): the caller gets that output as the answer.
+    if o.exit() == Some(0) { Ok(o.stdout_raw) } else { Err(o) }
+}
+
+fn unreadable() -> Output {
+    not_run("the repository config could not be read", false)
+}
+
+/// Snapshot and parse a repository config file with includes and discovery disabled.
+/// Only the common config supplies the repository format. The excludes file comes from the user's global config.
+fn read_local(git: &Path, path: &Path, home: Option<&Path>, dir: &Path, deadline: Instant) -> Result<(Vec<(String, String)>, Format), Output> {
+    let local = match read_capped(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), Format::default())),
+        Err(_) => return Err(unreadable()),
+    };
+    let common_config = path.ends_with("config");
+    let copy = dir.join(if common_config { "repo-config" } else { "worktree-config" });
+    write_new(&copy, &local).map_err(|_| not_run("the private git dir could not be written", false))?;
+    let ceiling = dir.parent().unwrap_or(dir);
+    let env = [("GIT_CEILING_DIRECTORIES", ceiling)];
+    let copy = copy.to_string_lossy();
+    let out = config_output(git, home, dir, &env, &["--no-includes", "--file", &copy, "--list", "-z"], deadline)?;
+    let (mut pairs, mut fmt) = parse(&out, common_config).ok_or_else(unreadable)?;
+    if fmt.worktree_config {
+        // Use Git's own boolean conversion and last-value precedence on the same snapshot.
+        let enabled = config_output(git, home, dir, &env, &["--no-includes", "--file", &copy, "--type=bool", "--get", "extensions.worktreeConfig"], deadline)?;
+        fmt.worktree_config = enabled == b"true\n";
+    }
+    pairs.retain(|(k, _)| !k.eq_ignore_ascii_case("core.excludesfile"));
+    Ok((pairs, fmt))
+}
+
+/// The user's global config, includes followed. The real `GIT_DIR` supplies the gitdir and branch context.
+/// The private `GIT_COMMON_DIR` supplies the repository format and captured remote URLs for `hasconfig:`
+/// conditions. Git never opens the repository's own config or follows its includes.
+fn read_global(git: &Path, gitdir: &Path, home: Option<&Path>, dir: &Path, deadline: Instant) -> Result<Vec<(String, String)>, Output> {
+    let out = config_output(git, home, dir, &[("GIT_DIR", gitdir), ("GIT_COMMON_DIR", dir)], &["--list", "-z"], deadline)?;
+    Ok(parse(&out, false).ok_or_else(unreadable)?.0)
+}
+
+/// `core.excludesFile` pinned to a checked copy (#299): the file it names is read once (`read_capped`: a regular file,
+/// no FIFO wait, capped) into the private dir, and git is pointed at that copy, so it never opens the named path
+/// itself. A value that is not absolute or `~/`-relative, or a file that cannot be read that way, drops the key: git
+/// then ignores only by the `.gitignore` files, `info/exclude` and its default excludes file.
+fn pin_excludes(pairs: &mut Vec<(String, String)>, home: Option<&Path>, dir: &Path) {
+    let is_key = |k: &str| k.eq_ignore_ascii_case("core.excludesfile");
+    let Some(value) = pairs.iter().rev().find(|(k, _)| is_key(k)).map(|(_, v)| v.clone()) else { return };
+    pairs.retain(|(k, _)| !is_key(k));
+    let named = match value.strip_prefix("~/") {
+        Some(rest) => home.map(|h| h.join(rest)),
+        None => Some(PathBuf::from(&value)).filter(|p| p.is_absolute()),
+    };
+    let copy = dir.join("excludes");
+    if named.and_then(|p| read_capped(&p).ok()).is_some_and(|bytes| write_new(&copy, &bytes).is_ok()) {
+        pairs.push(("core.excludesFile".into(), copy.to_string_lossy().into_owned()));
+    }
+}
+
 /// Set up an isolated call for `cwd` (module doc), within `deadline`, with its private dir made inside `scratch`
 /// (`None`: no such folder is configured, and nothing runs). `Err` holds what the caller should see instead of the
 /// command's output: the failing step's own output (`cwd` is not in a work tree: git's exit 128 and message), or
@@ -230,30 +417,9 @@ fn scratch_root(scratch: &Path) -> Option<()> {
 pub fn isolate(git: &Path, cwd: &Path, home: Option<&Path>, scratch: Option<&Path>, deadline: Instant) -> Result<Isolated, Output> {
     let scratch = scratch.ok_or_else(|| not_run("no private git folder is configured", false))?;
     scratch_root(scratch).ok_or_else(|| not_run("the private git folder is not a private directory", false))?;
-    let step = |args: &[&str]| -> Result<Output, Output> {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(not_run("git ran out of time", true));
-        }
-        let argv: Vec<String> = prefix().into_iter().chain(args.iter().map(|a| a.to_string())).collect();
-        let o = run_process_env(git, &argv, Some(cwd), left, home, None, &base_env()).map_err(|e| not_run(&e.to_string(), false))?;
-        if o.exit() == Some(0) { Ok(o) } else { Err(o) }
-    };
-    let found = step(&["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--show-toplevel"])?;
-    let lines: Vec<&str> = found.stdout.strip_suffix('\n').unwrap_or(&found.stdout).split('\n').collect();
-    let dirs: Vec<PathBuf> = lines.iter().filter_map(|l| Path::new(l).is_absolute().then(|| Path::new(l).canonicalize().ok()).flatten()).filter(|p| p.is_dir()).collect();
-    let [gitdir, common, top] = <[PathBuf; 3]>::try_from(dirs).map_err(|_| not_run("git did not name a work tree", false))?;
-    // A work tree moved elsewhere (`core.worktree`, a `GIT_WORK_TREE` in config) would point the call at files the
-    // caller never named: the folder asked about must be inside the top level git reports.
-    if !cwd.canonicalize().is_ok_and(|c| c.starts_with(&top)) {
-        return Err(not_run("the repository's work tree is not the folder asked about", false));
-    }
+    sweep_now_and_then(scratch);
+    let Discovered { gitdir, common, top } = discover(cwd)?;
     let objects = common.join("objects").canonicalize().ok().filter(|p| p.is_dir()).ok_or_else(|| not_run("the repository has no object store", false))?;
-    let listed = step(&["config", "--list", "-z"])?;
-    if listed.truncated {
-        return Err(not_run("the repository config is too large", false));
-    }
-    let (pairs, fmt) = parse(&listed.stdout_raw).ok_or_else(|| not_run("the repository config could not be read", false))?;
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
@@ -266,13 +432,62 @@ pub fn isolate(git: &Path, cwd: &Path, home: Option<&Path>, scratch: Option<&Pat
     // From here the guard removes the dir on every return.
     let mut iso = Isolated { dir: dir.clone(), env: Vec::new() };
     let fail = |_| not_run("the private git dir could not be written", false);
-    write_new(&dir.join("config"), format_config(&fmt).as_bytes()).map_err(fail)?;
+    let (mut local, mut fmt) = read_local(git, &common.join("config"), home, &dir, deadline)?;
+    if fmt.worktree_config {
+        let (worktree, metadata) = read_local(git, &gitdir.join("config.worktree"), home, &dir, deadline)?;
+        local.extend(worktree);
+        fmt.remote_urls.extend(metadata.remote_urls);
+    }
+    // A work tree moved elsewhere (`core.worktree` in the repo config) would point the call at files the caller never
+    // named. It must name the top level found above (#299): an ancestor such as the home folder is refused too.
+    // Relative, it is relative to the git dir, as git reads it. Git applies the common config's `core.worktree` to the
+    // main checkout only (no `extensions.worktreeConfig` here), so a linked checkout is not held to it (Codex P2 on #347).
+    if let Some(wt) = fmt.worktree.as_ref().filter(|_| gitdir == common) {
+        if gitdir.join(wt).canonicalize().ok().as_deref() != Some(top.as_path()) {
+            return Err(not_run("the repository's work tree is not the folder asked about", false));
+        }
+    }
+    let config = dir.join("config");
+    let format = format_config(&fmt);
+    if fmt.remote_urls.is_empty() {
+        write_new(&config, format.as_bytes()).map_err(fail)?;
+    } else {
+        // Git matches URL values independently of the remote name, so use one fixed subsection.
+        // Quote the values so they cannot add any config keys or includes.
+        let mut context = format.clone();
+        context.push_str("[remote \"isolation\"]\n");
+        for url in &fmt.remote_urls {
+            context.push_str("\turl = \"");
+            for ch in url.chars() {
+                match ch {
+                    '\\' => context.push_str("\\\\"),
+                    '"' => context.push_str("\\\""),
+                    '\n' => context.push_str("\\n"),
+                    '\t' => context.push_str("\\t"),
+                    '\u{0008}' => context.push_str("\\b"),
+                    _ => context.push(ch),
+                }
+            }
+            context.push_str("\"\n");
+        }
+        write_new(&config, context.as_bytes()).map_err(fail)?;
+    }
     for name in LINKED {
         let real = common.join(name);
         if std::fs::symlink_metadata(&real).is_ok() {
             std::os::unix::fs::symlink(&real, dir.join(name)).map_err(fail)?;
         }
     }
+    // Global first, then local, as git's own order (a later entry wins).
+    let mut pairs = read_global(git, &gitdir, home, &dir, deadline)?;
+    if !fmt.remote_urls.is_empty() {
+        // The isolated read itself needs only the format. Replace the context before launching it.
+        let format_only = dir.join("format-config");
+        write_new(&format_only, format.as_bytes()).map_err(fail)?;
+        std::fs::rename(format_only, config).map_err(fail)?;
+    }
+    pairs.extend(local);
+    pin_excludes(&mut pairs, home, &dir);
     let mut env: Vec<(String, OsString)> = vec![
         ("GIT_DIR".into(), gitdir.into()),
         ("GIT_COMMON_DIR".into(), dir.into()),
@@ -321,6 +536,37 @@ mod tests {
         assert_eq!(std::fs::read(d.join("config3")).unwrap(), b"old");
         write_new(&d.join("fresh"), b"ok").unwrap();
         assert_eq!(std::fs::metadata(d.join("fresh")).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_sweep_removes_only_old_private_dirs_of_this_user() {
+        // #299: a private dir whose process died before `Drop` stayed in the scratch folder for good.
+        let d = tmp("sweep");
+        let outside = d.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "x").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+        let age = |p: &Path| std::fs::File::open(p).unwrap().set_modified(old).unwrap();
+        let stale = d.join("vajra-git-1-0-0");
+        std::fs::create_dir(&stale).unwrap();
+        std::os::unix::fs::symlink(&outside, stale.join("objects")).unwrap();
+        age(&stale);
+        let fresh = d.join("vajra-git-2-0-0");
+        std::fs::create_dir(&fresh).unwrap();
+        let other = d.join("not-ours");
+        std::fs::create_dir(&other).unwrap();
+        age(&other);
+        let file = d.join("vajra-git-3-0-0");
+        std::fs::write(&file, "x").unwrap();
+        age(&file);
+        let link = d.join("vajra-git-4-0-0");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        sweep(&d, STALE_AFTER);
+        assert!(!stale.exists(), "an old private dir is removed");
+        assert!(outside.join("keep").exists(), "never what a link inside points at");
+        assert!(fresh.exists() && other.exists() && file.exists(), "a fresh dir, another name and a file stay");
+        assert!(std::fs::symlink_metadata(&link).is_ok() && outside.exists(), "a link is never followed or removed");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -413,7 +659,7 @@ mod tests {
     }
 
     /// US-1.4: `worktree list` in an isolated call sees the linked worktrees (the `worktrees` link), and a linked
-    /// worktree's own `config.worktree` is still never read (the private config sets no `worktreeConfig`).
+    /// worktree's own `config.worktree` is ignored when the common config leaves the extension disabled.
     #[test]
     fn an_isolated_worktree_list_sees_linked_worktrees_but_not_their_config() {
         let d = tmp("wtlist");
@@ -470,7 +716,7 @@ mod tests {
     #[test]
     fn parse_keeps_passed_pairs_and_the_format() {
         let out = b"core.ignorecase\ntrue\0filter.x.clean\ntouch /tmp/p\0core.bare\nfalse\0extensions.objectformat\nSHA256\0core.symlinks\0branch.t.merge\nrefs/heads/main\0";
-        let (pairs, fmt) = parse(out).unwrap();
+        let (pairs, fmt) = parse(out, true).unwrap();
         assert_eq!(pairs, [("core.ignorecase".into(), "true".into()), ("core.symlinks".into(), "true".into()), ("branch.t.merge".into(), "refs/heads/main".into())]);
         assert_eq!(fmt.extensions, [("objectformat", "sha256".to_string())]);
         assert_eq!(format_config(&fmt), "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n");
@@ -479,10 +725,10 @@ mod tests {
 
     #[test]
     fn parse_refuses_bad_output_and_unknown_formats() {
-        assert!(parse(b"core.ignorecase\ntrue").is_none(), "no final NUL");
-        assert!(parse(b"extensions.objectformat\nmd5\0").is_none());
-        assert!(parse(b"extensions.refstorage\nweird\0").is_none());
-        assert!(parse(b"\0").is_none());
-        assert_eq!(parse(b"").map(|(p, f)| (p.len(), f)), Some((0, Format::default())));
+        assert!(parse(b"core.ignorecase\ntrue", true).is_none(), "no final NUL");
+        assert!(parse(b"extensions.objectformat\nmd5\0", true).is_none());
+        assert!(parse(b"extensions.refstorage\nweird\0", true).is_none());
+        assert!(parse(b"\0", true).is_none());
+        assert_eq!(parse(b"", true).map(|(p, f)| (p.len(), f)), Some((0, Format::default())));
     }
 }

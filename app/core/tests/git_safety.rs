@@ -315,6 +315,163 @@ fn a_work_tree_moved_elsewhere_is_refused() {
 }
 
 #[test]
+fn a_work_tree_moved_to_an_ancestor_is_refused_but_a_subfolder_call_still_runs() {
+    // #299: `core.worktree` naming a folder that CONTAINS the one asked about (the home folder, say) passed the old
+    // "asked folder is inside the top level" check, and status then listed the whole ancestor.
+    let t = T::new();
+    let (repo, _) = hostile_repo(&t);
+    fs::create_dir_all(repo.join("sub")).unwrap();
+    let b = t.bridge();
+    assert_eq!(run(&b, &repo.join("sub"), &["rev-parse", "HEAD"]).exit(), Some(0), "a call from a subfolder of the work tree runs");
+    fs::write(t.root.join("secret"), "key\n").unwrap();
+    t.git(&repo, &["-c", "core.hooksPath=/dev/null", "config", "core.worktree", t.root.to_str().unwrap()]);
+    for cwd in [repo.clone(), repo.join("sub")] {
+        for args in [&["status", "--porcelain", "-uall"][..], &["ls-files", "--others", "-z"], &["rev-parse", "HEAD"]] {
+            let o = run(&b, &cwd, args);
+            assert_eq!(o.exit(), Some(128), "{cwd:?} {args:?}: {o:?}");
+            assert!(!o.stdout.contains("secret"), "{args:?}");
+        }
+    }
+    assert!(t.marks().is_empty(), "{:?}", t.marks());
+}
+
+/// A FIFO with no writer at `path`.
+fn fifo(path: &Path) {
+    let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    // SAFETY: a valid NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+}
+
+#[test]
+fn an_include_or_excludes_file_naming_a_fifo_never_stalls_the_call() {
+    // #299: git opened the file a repo's `include.path` or `core.excludesFile` names, so a FIFO there held every
+    // bridged call until the deadline. The include is never followed now, and the excludes file is read without waiting.
+    let t = T::new();
+    let (repo, _) = hostile_repo(&t);
+    fifo(&t.root.join("inc-fifo"));
+    fifo(&t.root.join("ex-fifo"));
+    // Appended as text: any plain git run after this would itself wait on the FIFO, with no deadline.
+    let mut cfg = fs::read_to_string(repo.join(".git/config")).unwrap();
+    cfg.push_str(&format!("[include]\n\tpath = {}\n[core]\n\texcludesFile = {}\n", t.root.join("inc-fifo").display(), t.root.join("ex-fifo").display()));
+    fs::write(repo.join(".git/config"), cfg).unwrap();
+    let mut b = t.bridge();
+    b.timeout = std::time::Duration::from_secs(20);
+    for args in [&["status", "--porcelain"][..], &["rev-parse", "HEAD"], &["ls-files", "--others", "-z"]] {
+        let start = std::time::Instant::now();
+        let o = run(&b, &repo, args);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "{args:?} waited on a FIFO: {o:?}");
+        assert_eq!(o.exit(), Some(0), "{args:?}: {o:?}");
+    }
+    assert!(t.marks().is_empty(), "{:?}", t.marks());
+}
+
+#[test]
+fn a_global_excludes_file_is_honoured_through_a_private_copy() {
+    // #299: `core.excludesFile` stays (the user's ignores still apply) but git reads a copy in the private dir, never
+    // the path itself. A non-regular file named there is dropped, not waited on.
+    let t = T::new();
+    let (repo, _) = hostile_repo(&t);
+    fs::write(t.home().join("ignores"), "new.txt\n").unwrap();
+    fs::write(t.home().join(".gitconfig"), "[core]\n\texcludesFile = ~/ignores\n").unwrap();
+    let b = t.bridge();
+    let listed = ok(&b, &repo, &["ls-files", "--others", "--exclude-standard"]);
+    assert!(!listed.contains("new.txt"), "the global excludes file was not applied: {listed}");
+    // A directory in its place: the key is dropped and the file shows as untracked again.
+    fs::remove_file(t.home().join("ignores")).unwrap();
+    fs::create_dir(t.home().join("ignores")).unwrap();
+    let listed = ok(&b, &repo, &["ls-files", "--others", "--exclude-standard"]);
+    assert!(listed.contains("new.txt"), "{listed}");
+    assert!(t.marks().is_empty(), "{:?}", t.marks());
+}
+
+#[test]
+fn a_global_conditional_include_is_judged_against_the_repository() {
+    // Codex P2 on #347: the global config was read outside every repository, so an `includeIf "gitdir:..."` never
+    // matched and the settings it supplies (here the excludes file) were lost.
+    let t = T::new();
+    let (repo, _) = hostile_repo(&t);
+    fs::write(t.home().join("ignores"), "new.txt\n").unwrap();
+    fs::write(t.home().join("work.inc"), "[core]\n\texcludesFile = ~/ignores\n").unwrap();
+    fs::write(t.home().join(".gitconfig"), format!("[includeIf \"gitdir:{}/\"]\n\tpath = ~/work.inc\n", repo.display())).unwrap();
+    let listed = ok(&t.bridge(), &repo, &["ls-files", "--others", "--exclude-standard"]);
+    assert!(!listed.contains("new.txt"), "the conditional include did not apply: {listed}");
+    assert!(t.marks().is_empty(), "{:?}", t.marks());
+}
+
+#[test]
+fn a_global_conditional_include_matches_a_local_remote_url() {
+    let t = T::new();
+    let (repo, _) = hostile_repo(&t);
+    t.git(&repo, &["config", "--add", "remote.team.origin.url", "https://example.invalid/other"]);
+    t.git(&repo, &["config", "--add", "remote.team.origin.url", "https://example.invalid/team/project"]);
+    fs::write(t.home().join("ignores"), "new.txt\n").unwrap();
+    fs::write(t.home().join("work.inc"), "[core]\n\texcludesFile = ~/ignores\n").unwrap();
+    fs::write(
+        t.home().join(".gitconfig"),
+        "[includeIf \"hasconfig:remote.*.url:https://example.invalid/team/**\"]\n\tpath = ~/work.inc\n",
+    ).unwrap();
+    let listed = ok(&t.bridge(), &repo, &["ls-files", "--others", "--exclude-standard"]);
+    assert!(!listed.contains("new.txt"), "the remote URL conditional include did not apply: {listed}");
+    assert!(t.marks().is_empty(), "{:?}", t.marks());
+}
+
+#[test]
+fn a_linked_checkout_is_not_held_to_the_main_checkouts_worktree_setting() {
+    // Codex P2 on #347: git applies the common config's `core.worktree` to the main checkout only, so a repo that sets
+    // it to the main checkout still has working linked checkouts.
+    let t = T::new();
+    let (repo, _) = hostile_repo(&t);
+    let wt = t.root.join("linked");
+    t.git(&repo, &["-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--no-checkout", "--detach", wt.to_str().unwrap()]);
+    t.git(&repo, &["-c", "core.hooksPath=/dev/null", "config", "core.worktree", repo.to_str().unwrap()]);
+    let b = t.bridge();
+    assert_eq!(run(&b, &wt, &["rev-parse", "HEAD"]).exit(), Some(0), "the linked checkout");
+    assert_eq!(run(&b, &repo, &["rev-parse", "HEAD"]).exit(), Some(0), "the main checkout it names");
+    assert!(t.marks().is_empty(), "{:?}", t.marks());
+}
+
+#[test]
+fn active_worktree_config_overrides_common_settings_without_following_includes() {
+    let t = T::new();
+    let repo = t.root.join("repo");
+    let wt = t.root.join("linked");
+    fs::create_dir(&repo).unwrap();
+    t.git(&repo, &["init", "-q"]);
+    fs::write(repo.join("f.txt"), "one\ntwo\n").unwrap();
+    t.git(&repo, &["add", "f.txt"]);
+    t.git(&repo, &["commit", "-qm", "base"]);
+    t.git(&repo, &["-c", "core.autocrlf=true", "worktree", "add", "-q", "--detach", wt.to_str().unwrap()]);
+    t.git(&repo, &["config", "core.autocrlf", "false"]);
+    t.git(&repo, &["config", "extensions.worktreeConfig", "yes"]);
+    let config = repo.join(".git/worktrees/linked/config.worktree");
+    fs::write(config.with_file_name("ignored.inc"), "[core]\n\tautocrlf = false\n").unwrap();
+    fs::write(&config, "[core]\n\tautocrlf = true\n[include]\n\tpath = ignored.inc\n").unwrap();
+    fs::write(repo.join("f.txt"), "one\r\ntwo\r\n").unwrap();
+    let tracked = wt.join("f.txt");
+    assert_eq!(fs::read(&tracked).unwrap(), b"one\r\ntwo\r\n");
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    fs::File::options().write(true).open(tracked).unwrap().set_modified(old).unwrap();
+    let b = t.bridge();
+    assert_eq!(ok(&b, &wt, &["status", "--porcelain"]), "");
+    assert!(ok(&b, &repo, &["status", "--porcelain"]).contains("f.txt"));
+    t.git(&repo, &["config", "extensions.worktreeConfig", "off"]);
+    assert!(ok(&b, &wt, &["status", "--porcelain"]).contains("f.txt"));
+}
+
+#[test]
+fn a_repo_local_excludes_file_is_not_read() {
+    // bhishma L2 on #347: a cloned repo's own config could name any readable file as its excludes file (a file-name
+    // oracle). Only the user's global config may name it.
+    let t = T::new();
+    let (repo, _) = hostile_repo(&t);
+    fs::write(t.root.join("ignores"), "new.txt\n").unwrap();
+    t.git(&repo, &["-c", "core.hooksPath=/dev/null", "config", "core.excludesFile", t.root.join("ignores").to_str().unwrap()]);
+    let listed = ok(&t.bridge(), &repo, &["ls-files", "--others", "--exclude-standard"]);
+    assert!(listed.contains("new.txt"), "the repo-local excludes file was read: {listed}");
+    assert!(t.marks().is_empty(), "{:?}", t.marks());
+}
+
+#[test]
 fn a_bridge_with_no_scratch_folder_runs_no_repo_call() {
     let t = T::new();
     let (repo, _) = hostile_repo(&t);
