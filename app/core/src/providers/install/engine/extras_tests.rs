@@ -17,6 +17,10 @@ use crate::providers::install::plan::Pin;
 use crate::providers::install::run::{Ctx, Outcome};
 use crate::sessions::Supervisor;
 
+fn agents_missing(home: &Path, data: &Path) -> Option<MissingAgents> {
+    super::agents_missing(home, data, None)
+}
+
 /// A fake installer that signs, and records which agents were there when it ran.
 const GOOD: &str = "#!/bin/bash\nset -e\nV=\"$HOME/.claude/vajra\"\nmkdir -p \"$V\"\nchmod 700 \"$V\"\n[ -f \"$V/.hmac-key\" ] || { printf '%064d\\n' 0 > \"$V/.hmac-key\"; chmod 600 \"$V/.hmac-key\"; }\necho signed > \"$V/manifest.sig\"\nls \"$HOME/.claude/agents\" > \"$HOME/agents-seen\" 2>/dev/null || true\n";
 const FAILS: &str = "#!/bin/bash\nexit 3\n";

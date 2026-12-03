@@ -13,7 +13,7 @@
 //! What will be added is part of the plan's hash, so the consent names it. Both lists are saved in the journal before
 //! anything is placed, so a crash is recovered by the next consented run the same way a failure is undone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -531,9 +531,12 @@ fn agents_absent(home: &std::path::Path, names: impl IntoIterator<Item = String>
 /// Settings can schedule recorded agents even when the installed copy cannot enumerate them.
 pub fn recorded_agent_restores(home: &std::path::Path, data: &std::path::Path, shipped: &Shipped) -> (Vec<String>, Vec<String>) {
     let record = super::placed::load_for_setup(data);
-    let names = shipped.agents.keys().filter(|name| record.agents.contains_key(*name)).cloned();
     let dir = restore_dir(home);
-    agents_absent(home, names).into_iter().partition(|name| dir.vacant(name))
+    agents_absent(home, recorded_shipped_agents(&record, shipped)).into_iter().partition(|name| dir.vacant(name))
+}
+
+fn recorded_shipped_agents<'a>(record: &'a placed::Record, shipped: &'a Shipped) -> impl Iterator<Item = String> + 'a {
+    shipped.agents.keys().filter(|name| record.agents.contains_key(*name)).cloned()
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -600,10 +603,14 @@ fn required_restores(workflows: &Dir, restore: &[String]) -> Option<Vec<String>>
 
 /// Welcome counts missing agents that Repair can add and removed agents required by a workflow.
 /// Settings offers targeted restore for every removed bundled placement.
-pub fn agents_missing(home: &std::path::Path, data: &std::path::Path) -> Option<MissingAgents> {
+pub fn agents_missing(home: &std::path::Path, data: &std::path::Path, shipped: Option<&Shipped>) -> Option<MissingAgents> {
     let bundled = home.join(".claude/skills").join(super::place::SKILL).join("bundled-agents");
     let placed = super::placed::load_for_setup(data);
-    let names = std::fs::read_dir(bundled).ok()?.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|n| plain(n) && n.ends_with(".md"));
+    let mut names: BTreeSet<_> = std::fs::read_dir(bundled).ok()?.flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok()).filter(|n| plain(n) && n.ends_with(".md")).collect();
+    if let Some(shipped) = shipped {
+        names.extend(recorded_shipped_agents(&placed, shipped));
+    }
     let missing = agents_absent(home, names);
     if missing.is_empty() {
         return Some(MissingAgents::default());

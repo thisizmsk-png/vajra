@@ -6354,10 +6354,12 @@ fn setup_preserves_restore_for_a_missing_required_agent_with_an_occupied_destina
 
     let source = skill.join("bundled-agents/arjuna.md");
     fs::remove_file(&source).unwrap();
+    fs::write(data.join(placed::FILE), r#"{"agents":{"arjuna.md":{"mine":true},"bhima.md":{"mine":true}}}"#).unwrap();
     let incomplete = app.setup_list().unwrap()["engine"].clone();
-    assert_eq!(incomplete["agents_missing"], 0, "the installed listing still succeeds");
+    assert_eq!(incomplete["agents_missing"], 1, "only the recorded agent required by the workflow counts in Welcome");
     assert_eq!(incomplete["placed"], json!([]));
-    assert_eq!(incomplete["agents_to_restore"], json!(["arjuna.md"]));
+    assert_eq!(incomplete["agents_to_restore"], json!(["arjuna.md", "bhima.md"]));
+    assert_eq!(incomplete["required_agents_to_restore"], json!(["arjuna.md"]));
     app.setup_placed("agent", "arjuna.md", "offer").unwrap();
     assert!(!placed::load(&data).agents.contains_key("arjuna.md"));
     fs::write(&source, "bundled").unwrap();

@@ -1399,24 +1399,16 @@ impl App {
         let repair = self.placement_restore_bundle();
         let shipped = repair.as_ref().map(|(shipped, _)| shipped);
         let workflow_block = repair.as_ref().and_then(|(_, block)| *block);
-        if let Some(missing) = extras::agents_missing(&self.home, &self.data) {
+        if let Some(missing) = extras::agents_missing(&self.home, &self.data, shipped) {
             l.engine.agents_missing = Some(missing.count);
             l.engine.agents_to_restore = missing.restore;
             l.engine.required_agents_to_restore = missing.required_restore;
             l.engine.agents_occupied = missing.occupied;
             l.engine.agents_manual_restore = missing.manual_restore;
             l.engine.required_agents_manual_restore = missing.required_manual_restore;
-        }
-        if let Some(bundle) = shipped {
-            let (available, blocked) = extras::recorded_agent_restores(&self.home, &self.data, bundle);
-            for (names, recorded) in [
-                (&mut l.engine.agents_to_restore, available),
-                (&mut l.engine.agents_occupied, blocked),
-            ] {
-                names.extend(recorded.into_iter().filter(|name| !l.engine.agents_manual_restore.contains(name)));
-                names.sort();
-                names.dedup();
-            }
+        } else if let Some(bundle) = shipped {
+            (l.engine.agents_to_restore, l.engine.agents_occupied) =
+                extras::recorded_agent_restores(&self.home, &self.data, bundle);
         }
         l.engine.placement_repair_allowed = shipped.is_some();
         l.engine.placement_workflow_block = workflow_block;
