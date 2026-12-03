@@ -181,6 +181,9 @@ impl App {
         let base = self.resolve_base(&repo, &input.base)?;
         let doc = self.read_run_seats(run).ok().flatten().ok_or_else(|| fail("io", "the run's seats were not recorded"))?;
         let (lead_seat, seats) = seats_of(&doc)?;
+        // bhishma on #337 (L1, L2): the Start checks this run's harnesses need, under the launching lock with the spawn.
+        let harnesses: Vec<crate::adapter::Engine> = std::iter::once(&lead_seat.account).chain(seats.iter().map(|s| &s.account)).filter_map(|a| crate::providers::launch::harness_of(a)).collect();
+        self.start_gate(super::GateKind::Seated(&harnesses))?;
         let engine = crate::providers::launch::harness_of(&lead_seat.account).ok_or_else(|| fail("harness_unsupported", "the lead's account has no harness"))?;
         if let Err(u) = profiles::profile(engine, RoleKind::Lead).supported {
             return Err(json!({"error": "harness_unsupported", "reason": u.reason, "detail": u.detail}));

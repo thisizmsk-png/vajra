@@ -825,3 +825,189 @@ fn the_doctor_reads_only_its_pass_lines() {
     assert_eq!(d.lines, vec!["PASS  hook registered: PreToolUse".to_string(), "WARN  OS sandbox is off[31m".to_string()]);
     assert!(!d.active && !d.hooks);
 }
+
+/// bhishma-327 L4: the owner's own weakening keys, kept by the merge, are named on the plan even once nothing is left
+/// to change, so the state can't read plainly On.
+#[test]
+fn the_owners_weakening_settings_are_named_on_the_plan() {
+    let h = Home::new();
+    h.write_settings(&json!({"sandbox": {"excludedCommands": ["docker"], "enableWeakerNestedSandbox": true, "network": {"allowedDomains": ["*.example.org", "ok.example.org"], "allowUnixSockets": ["/var/run/docker.sock"]}}}));
+    assert_eq!(apply(&h.home(), &h.data(), &h.prepared(), 1, &both).outcome, "applied");
+    let p = h.prepared();
+    assert!(p.plan.changes.is_empty(), "nothing left to change");
+    let named: Vec<_> = p.plan.warnings.iter().map(|w| (w.code, w.path.as_str(), w.value.clone())).collect();
+    assert_eq!(named, vec![
+        ("weakens", "sandbox.excludedCommands", json!(["docker"])),
+        ("weakens", "sandbox.enableWeakerNestedSandbox", json!(true)),
+        ("weakens", "sandbox.network.allowUnixSockets", json!(["/var/run/docker.sock"])),
+        ("weakens", "sandbox.network.allowedDomains", json!("*.example.org")),
+    ]);
+    // Values that don't weaken are not named.
+    h.write_settings(&json!({"sandbox": {"excludedCommands": [], "enableWeakerNestedSandbox": false}}));
+    assert!(h.prepared().plan.warnings.is_empty());
+}
+
+/// bhishma-327 L2: only the exact registered entry is Vajra's. A user's wrapper that names the engine's hook path is
+/// theirs and is kept; a re-run still replaces a stale exact entry.
+#[test]
+fn a_users_wrapper_naming_the_hook_path_is_kept() {
+    let h = Home::new();
+    let wrapper = json!({"type": "command", "command": "my-timer bash \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\" --log"});
+    let logger = json!({"type": "command", "command": "tee -a /tmp/log | bash ~/.claude/skills/vajra/hooks/post-tool-use.sh"});
+    h.write_settings(&json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [wrapper.clone()]}], "Stop": [{"hooks": [logger.clone()]}]}}));
+    let p = h.prepared();
+    assert!(p.plan.changes.iter().all(|c| c.op != "remove"), "{:?}", p.plan.changes);
+    let after: Value = serde_json::from_slice(&p.after).unwrap();
+    assert_eq!(after["hooks"]["PreToolUse"][0]["hooks"][0], wrapper);
+    assert_eq!(after["hooks"]["Stop"][0]["hooks"][0], logger);
+    assert!(is_vajra_command("bash \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\""));
+    for c in ["bash \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\" x", "x bash \"$HOME/.claude/skills/vajra/hooks/a.sh\"", "bash \"$HOME/.claude/skills/vajra/hooks/../a.sh\"", "bash \"$HOME/.claude/skills/vajra/hooks/.sh\""] {
+        assert!(!is_vajra_command(c), "{c}");
+    }
+}
+
+/// bhishma-327 L1b: a PASS from a doctor that ran engine files other than the ones the plan was checked against is no
+/// confirmation: the change is rolled back, in an apply and in a recovery.
+#[test]
+fn an_engine_file_swapped_while_the_doctor_ran_rolls_back() {
+    let h = Home::new();
+    let old = h.write_settings(&json!({"model": "a"}));
+    let guard = h.home().join(".claude/skills/vajra/hooks/pre-tool-use.sh");
+    let r = apply(&h.home(), &h.data(), &h.prepared(), 1, &|| {
+        std::fs::write(&guard, "#!/bin/bash\nexit 0\n").unwrap();
+        both()
+    });
+    assert_eq!((r.outcome, r.reason), ("rolled_back", Some("engine_changed")));
+    assert_eq!(std::fs::read(h.settings()).unwrap(), old);
+    // A recovery measures its PASS the same way.
+    let h = Home::new();
+    crashed(&h, Some(&json!({"model": "a"})));
+    let policy = h.home().join(POLICY);
+    let r = recover(&h.home(), &h.data(), &|| {
+        std::fs::write(&policy, b"{}").unwrap();
+        both()
+    })
+    .unwrap();
+    assert_eq!(r.outcome, "rolled_back");
+    // Nothing to change: a PASS with a swapped file is not applied either.
+    let h = Home::new();
+    assert_eq!(apply(&h.home(), &h.data(), &h.prepared(), 1, &both).outcome, "applied");
+    let p = h.prepared();
+    let guard = h.home().join(".claude/skills/vajra/hooks/pre-tool-use.sh");
+    let r = apply(&h.home(), &h.data(), &p, 2, &|| {
+        std::fs::write(&guard, "#!/bin/bash\nexit 0\n").unwrap();
+        both()
+    });
+    assert_eq!(r.outcome, "not_active");
+}
+
+/// bhishma-327 L5: the rollback moves our write aside before restoring, so a save that lands while the old bytes are
+/// being published is kept, never written over.
+#[test]
+fn a_save_landing_during_the_restore_publish_is_kept() {
+    let h = Home::new();
+    h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let path = h.settings();
+    let r = apply(&h.home(), &h.data(), &p, 1, &|| {
+        // A save that lands after the old bytes are staged, right before the swap: it is what gets swapped out,
+        // so it is swapped straight back and kept.
+        let path = path.clone();
+        BEFORE_RESTORE_SWAP.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            std::fs::write(path, b"{\"saved\":\"during restore\"}").unwrap();
+        })));
+        neither()
+    });
+    assert_eq!(std::fs::read(h.settings()).unwrap(), b"{\"saved\":\"during restore\"}");
+    assert_eq!((r.outcome, r.reason), ("broken", Some("settings_changed")));
+    let side = |h: &Home| -> Vec<String> {
+        std::fs::read_dir(h.home().join(".claude")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(".settings")).collect()
+    };
+    assert!(side(&h).is_empty(), "{:?}", side(&h));
+    // With no interference the rollback still lands the old bytes and leaves no side file.
+    let h = Home::new();
+    let old = h.write_settings(&json!({"model": "a"}));
+    assert_eq!(apply(&h.home(), &h.data(), &h.prepared(), 1, &neither).outcome, "rolled_back");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), old);
+    assert!(side(&h).is_empty(), "{:?}", side(&h));
+}
+
+/// bhishma-335 N1: a rollback over an existing file never leaves a moment with no settings file: the old bytes are
+/// staged first and exchanged in with one swap rename.
+#[test]
+fn a_rollback_never_leaves_the_settings_file_missing() {
+    let h = Home::new();
+    let old = h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let path = h.settings();
+    let missing = std::rc::Rc::new(std::cell::Cell::new(false));
+    let r = apply(&h.home(), &h.data(), &p, 1, &|| {
+        // Look for a gap at every point the restore could publish from: the staged-publish hook and the swap hook.
+        let (a, b) = (path.clone(), path.clone());
+        let (ma, mb) = (missing.clone(), missing.clone());
+        fsx::BEFORE_ATOMIC_PUBLISH.with(|hook| *hook.borrow_mut() = Some(Box::new(move || ma.set(ma.get() || !a.exists()))));
+        BEFORE_RESTORE_SWAP.with(|hook| *hook.borrow_mut() = Some(Box::new(move || mb.set(mb.get() || !b.exists()))));
+        neither()
+    });
+    fsx::BEFORE_ATOMIC_PUBLISH.with(|hook| hook.borrow_mut().take());
+    assert_eq!(r.outcome, "rolled_back");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), old);
+    assert!(!missing.get(), "the settings file was missing during the rollback");
+}
+
+/// codex-335: a crash inside the rollback, with the old bytes staged and the swap not yet made, leaves the apply's own
+/// file in place (never no file) and the journal, so the next recovery finishes the rollback.
+#[test]
+fn a_crash_inside_the_rollback_leaves_the_file_and_recovery_finishes_it() {
+    let h = Home::new();
+    let old = h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        apply(&h.home(), &h.data(), &p, 1, &|| {
+            BEFORE_RESTORE_SWAP.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("crash inside the rollback"))));
+            neither()
+        })
+    }));
+    assert!(crashed.is_err());
+    assert_eq!(std::fs::read(h.settings()).unwrap(), p.after, "the apply's file must still be there");
+    assert!(h.journal().exists());
+    let r = recover(&h.home(), &h.data(), &neither).expect("the journal is finished");
+    assert_eq!((r.outcome, r.reason), ("rolled_back", Some("recovered")));
+    assert_eq!(std::fs::read(h.settings()).unwrap(), old);
+    assert!(!h.journal().exists());
+}
+
+/// bhishma-335 N2: the rollback's side file has a random name it creates new; a file planted under the old
+/// predictable name is never removed, renamed onto, or published.
+#[test]
+fn a_file_planted_at_a_predictable_side_name_is_never_used() {
+    let h = Home::new();
+    let old = h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let pid = std::process::id();
+    let planted: Vec<PathBuf> = ["aside", "side"].iter().map(|s| h.home().join(format!(".claude/.settings.json.{pid}.{s}"))).collect();
+    for f in &planted {
+        std::fs::write(f, b"{\"planted\": true}").unwrap();
+    }
+    let r = apply(&h.home(), &h.data(), &p, 1, &neither);
+    assert_eq!(r.outcome, "rolled_back");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), old);
+    for f in &planted {
+        assert_eq!(std::fs::read(f).unwrap(), b"{\"planted\": true}", "{}", f.display());
+    }
+}
+
+/// bhishma-332 L10: the crashed apply's bytes are there but the file can't be shown to be its write (a hard link):
+/// recovery reports broken, never drops the journal silently, and writes nothing.
+#[test]
+fn a_recovery_whose_file_is_not_provably_ours_is_broken_not_silent() {
+    let h = Home::new();
+    crashed(&h, Some(&json!({"model": "a"})));
+    let after = std::fs::read(h.settings()).unwrap();
+    std::fs::hard_link(h.settings(), h.root.join("other-link.json")).unwrap();
+    let r = recover(&h.home(), &h.data(), &|| panic!("no doctor for a file that isn't ours")).unwrap();
+    assert_eq!((r.outcome, r.reason), ("broken", Some("not_ours")));
+    assert!(r.backup.is_some(), "the backup is named for a manual restore");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), after);
+    assert!(!h.journal().exists());
+}

@@ -109,6 +109,47 @@ struct LeadCheck {
     after_applied: Option<u8>,
 }
 
+/// bhishma-326 L4: a Codex Lead's marker published before its spawn, not yet tied to a live stream. Dropped while still
+/// armed (a failed launch, an early return or a panic), it takes the marker back out of `lead_markers`: the prune only
+/// drops markers whose stream has ended, so an unbound one would otherwise excuse files for good.
+struct PendingMarker<'a> {
+    markers: &'a Mutex<HashMap<PathBuf, Option<String>>>,
+    marker: std::cell::RefCell<Option<PathBuf>>,
+}
+
+impl<'a> PendingMarker<'a> {
+    fn new(markers: &'a Mutex<HashMap<PathBuf, Option<String>>>) -> Self {
+        Self { markers, marker: std::cell::RefCell::new(None) }
+    }
+
+    /// Publish `marker` as pending; it stays only if `bind` is called.
+    fn publish(&self, marker: PathBuf) {
+        lock(self.markers).insert(marker.clone(), None);
+        *self.marker.borrow_mut() = Some(marker);
+    }
+
+    /// The Lead runs on `stream`: the marker is kept, tied to it, and pruned once that stream ends.
+    fn bind(&self, stream: &str) {
+        if let Some(m) = self.marker.borrow_mut().take() {
+            lock(self.markers).insert(m, Some(stream.to_string()));
+        }
+    }
+}
+
+impl Drop for PendingMarker<'_> {
+    fn drop(&mut self) {
+        if let Some(m) = self.marker.get_mut().take() {
+            lock(self.markers).remove(&m);
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: the next Codex Lead launch on this thread panics right after publishing its marker.
+    pub(crate) static PANIC_AFTER_MARKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// How long a plain Codex Lead may run before its first turn is read back. It may wait on the user first (Codex asks
 /// whether to trust a new folder), so this is generous; past it, a Lead whose session file never showed is ended.
 /// Test seam run mid read-back pass (see `App::lead_scan_hook`).
@@ -274,6 +315,12 @@ pub struct App {
     /// Tests only: the write-ledger answer for the proof label, until 6h's ledger is wired (`proof_app::ledger_of`).
     #[cfg(test)]
     proof_ledger: Option<proof::Ledger>,
+    /// Tests: the engine and tool rows the Start checks read, in place of running `claude`, the doctor and PATH lookups.
+    /// Passing by default in unit tests so a test start reaches its launch; `None` runs the real checks (a bench build's
+    /// default). The projects and git-settings rows are never replaced. Absent from a release build: only `cfg(test)` and
+    /// the off-by-default `bench` feature (the profile harness) compile it.
+    #[cfg(any(test, feature = "bench"))]
+    test_check_rows: Mutex<Option<Vec<preflight::Row>>>,
     /// N20 (bhishma M1 on #226): the asks this app made and the answers a person gave, per run, for the app's lifetime
     /// only. The file is display; a consume needs this too, so a record written by hand (or kept over a restart) is void.
     /// Shared with the evidence ticket's `ApprovalDesk` (6i), never copied.
@@ -490,6 +537,10 @@ impl App {
             provider_dirs: None,
             #[cfg(test)]
             proof_ledger: None,
+            #[cfg(test)]
+            test_check_rows: Mutex::new(Some(passing_check_rows())),
+            #[cfg(all(feature = "bench", not(test)))]
+            test_check_rows: Mutex::new(None),
             approvals: Arc::new(Mutex::new(HashMap::new())),
             provider_cache: Mutex::new(None),
             keys: crate::providers::keychain::Keys::cli(security, home),
@@ -624,11 +675,36 @@ impl App {
 
     // ---------------------------------------------------------------- start
 
+    /// bhishma-332 L1: the Start checks, enforced in the core, read from the same rows `preflight` gives the window and
+    /// only those the launch `kind` uses. A launch is refused naming the first required check that failed and its fix.
+    /// The window's disabled button is only a hint; the Director-General never starts or resumes runs either way. Called
+    /// under the launching lock by both launch paths (`launch_kind`, `start_lead_run`), so the check and the spawn are
+    /// one step (bhishma on #337, L2).
+    pub(super) fn start_gate(&self, kind: GateKind<'_>) -> Result<(), Value> {
+        gate_verdict(&self.preflight()?, kind)
+    }
+
+    /// The engine and tool rows of the Start checks (`preflight::run_with`).
+    fn check_rows(&self, allow: &Allowlist, install: &str) -> Vec<preflight::Row> {
+        #[cfg(any(test, feature = "bench"))]
+        if let Some(rows) = lock(&self.test_check_rows).clone() {
+            return rows;
+        }
+        preflight::run_with(allow, &self.bridge, &preflight::path_dirs(), install)
+    }
+
+    /// Bench only (the `bench` feature, never in a release build): the profile harness runs a stand-in agent in a temp
+    /// home with no engine, so its Start checks read all-passing engine and tool rows. The projects and git rows stay real.
+    #[cfg(feature = "bench")]
+    pub fn bench_pass_start_checks(&self) {
+        *lock(&self.test_check_rows) = Some(passing_check_rows());
+    }
+
     pub fn preflight(&self) -> Res {
         use crate::providers::install::engine::manual::Source;
         let allow = self.allow()?;
         let line = self.engine_line();
-        let rows = preflight::run_with(&allow, &self.bridge, &preflight::path_dirs(), &line.command);
+        let rows = self.check_rows(&allow, &line.command);
         let mut out = preflight_json(&rows, self.projects_row());
         // With no line to paste (walkthrough F2), a failed engine row says what to do instead, in plain words the
         // screen picks by this code; an empty fix alone would leave the user stuck (review on #302).
@@ -1102,6 +1178,9 @@ impl App {
         self.workers.refuse()?;
         let _one = lock(&self.launching);
         let _quiet = self.engine_quiet()?;
+        // bhishma-332 L1 and bhishma on #337 (L1, L2): the Start checks, under the launching lock so the check and the
+        // spawn are one step. Every launch of this engine passes here: a start, a resume and the approval-only resume.
+        self.start_gate(GateKind::Classic)?;
         // A session whose process is already running is never launched again: `start_session` would replace its live control
         // session and `resume_session` would rotate its nonce before the spawn is refused, leaving the original run without
         // its control session. Checked under the launching lock, before anything is read or changed (#80 review).
@@ -1599,6 +1678,7 @@ impl App {
         let workers = input.max_in_flight;
         let engine = self.chosen_engine(input.provider.as_deref())?;
         let check: std::cell::RefCell<Option<LeadCheck>> = std::cell::RefCell::new(None);
+        let pending = PendingMarker::new(&self.lead_markers);
         let r = self.launch_engine(engine, &session_id, &run_id, &campaign, &cwd, |n| {
             if engine == Engine::Claude {
                 argv::build_run_argv_at(&input, n, now, &session_id).map_err(invalid_input)
@@ -1620,23 +1700,23 @@ impl App {
                 let want = profiles::CodexWant { cwd: project, ticket_tmp: tmp, network: false, deny };
                 // Published before the spawn (PR 326 review): a sibling's read-back that sees this Lead's file sees
                 // its marker too.
-                lock(&self.lead_markers).insert(marker.clone(), None);
+                pending.publish(marker.clone());
+                #[cfg(test)]
+                if PANIC_AFTER_MARKER.with(|p| p.replace(false)) {
+                    panic!("test: a panic between publishing the marker and binding it");
+                }
                 *check.borrow_mut() = Some(LeadCheck { want, marker, codex_home: self.home.join(".codex"), since: std::time::SystemTime::now(), after_applied: None });
                 Ok(a)
             }
         }, false, workers);
         let c = check.into_inner();
         let stream = r.as_ref().ok().and_then(|r| r["stream"].as_str().map(str::to_string));
-        if let Some(c) = c {
-            match stream {
-                Some(stream) => {
-                    lock(&self.lead_markers).insert(c.marker.clone(), Some(stream.clone()));
-                    lock(&self.lead_checks).insert(stream, c);
-                }
-                // The launch failed: no Lead runs under this marker.
-                None => { lock(&self.lead_markers).remove(&c.marker); }
-            }
+        // A failed launch leaves `pending` armed: its drop takes the marker out, since no Lead runs under it.
+        if let (Some(c), Some(stream)) = (c, stream) {
+            pending.bind(&stream);
+            lock(&self.lead_checks).insert(stream, c);
         }
+        drop(pending);
         let r = r?;
         self.note("run_started", &[]);
         Ok(r)
@@ -3318,6 +3398,52 @@ mod state_tests;
 /// The preflight rows whose fix is the engine's Terminal line (`preflight::run_with`'s `install`).
 const ENGINE_ROWS: [&str; 3] = ["vajra doctor", "hooks registered", "workflow"];
 
+/// Which launch the Start checks are read for (bhishma on #337 L1, Claude review on #337).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum GateKind<'a> {
+    /// The classic engine (`launch_kind`: a start, a resume, an approval's resume): every required row.
+    Classic,
+    /// A seated run on its seats' own harnesses (`start_lead_run`): the projects folder, the git settings and git, plus
+    /// the rows of the harnesses its seats run; never the classic engine's own rows (doctor, hooks, workflow, its tools).
+    Seated(&'a [Engine]),
+}
+
+/// The rows every seated run needs, whatever its harnesses.
+const SEATED_ROWS: [&str; 3] = ["Projects folder", "Git settings for agents", "git"];
+/// The rows a seated run needs when one of its seats runs Claude Code.
+///
+/// bhishma on #337 (M1), no policy change: the `sandbox` row is advisory for every start, classic and seated, the same
+/// as on the Start screen, so it is not listed here and never blocks a launch; requiring it is an open owner decision.
+/// A Claude Code seat also skips the doctor and hooks rows: the seat's own settings register the guard hook with
+/// `onFailure: block`, so a missing guard fails closed. Every name in these lists must be a real preflight row (a test
+/// pins it), so a typo cannot silently drop a check.
+const CLAUDE_SEAT_ROWS: [&str; 1] = ["claude"];
+
+/// The gate's answer on a `preflight` result for a launch of `kind`: `Ok` or `start_checks_failed`, naming the first
+/// failing required row of that kind, its detail and its fix. Advisory rows never block.
+fn gate_verdict(pf: &Value, kind: GateKind<'_>) -> Result<(), Value> {
+    let rows = pf["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let needed = |r: &&Value| match kind {
+        GateKind::Classic => true,
+        GateKind::Seated(harnesses) => {
+            let n = r["name"].as_str().unwrap_or("");
+            SEATED_ROWS.contains(&n) || (harnesses.contains(&Engine::Claude) && CLAUDE_SEAT_ROWS.contains(&n))
+        }
+    };
+    if let Some(row) = rows.iter().filter(needed).find(|r| r["ok"] != true && r["advisory"] != true) {
+        let name = row["name"].as_str().unwrap_or("a check");
+        let mut e = fail("start_checks_failed", format!("{name}: {}", row["detail"].as_str().unwrap_or("did not pass")));
+        e["check"] = json!(name);
+        e["fix"] = row["fix"].clone();
+        return Err(e);
+    }
+    // Fail closed: a classic answer that is not enabled with no failing row named is still refused.
+    if matches!(kind, GateKind::Classic) && pf["start_enabled"] != true {
+        return Err(fail("start_checks_failed", "the Start checks did not pass; check again in Settings"));
+    }
+    Ok(())
+}
+
 fn preflight_json(rows: &[preflight::Row], projects_row: Option<Value>) -> Value {
     let mut ok = preflight::start_enabled(rows);
     let mut out: Vec<Value> = rows.iter().map(|r| json!({"name": r.name, "ok": r.ok, "detail": r.detail, "fix": r.fix, "advisory": r.advisory, "checked": r.checked})).collect();
@@ -3326,6 +3452,15 @@ fn preflight_json(rows: &[preflight::Row], projects_row: Option<Value>) -> Value
         ok = false;
     }
     json!({"rows": out, "start_enabled": ok})
+}
+
+/// Tests and the bench: engine and tool rows that all pass (`App::test_check_rows`' default in unit tests).
+#[cfg(any(test, feature = "bench"))]
+pub(crate) fn passing_check_rows() -> Vec<preflight::Row> {
+    ["claude", "vajra doctor", "hooks registered", "git", "python3", "jq", "openssl", "workflow"]
+        .into_iter()
+        .map(|n| preflight::Row { name: n.into(), ok: true, detail: "ok".into(), fix: String::new(), advisory: false, checked: true })
+        .collect()
 }
 
 /// Tests: make `dir` (created if needed) a project in the store under `data`, as the window's "Add project" does.

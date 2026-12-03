@@ -48,6 +48,9 @@ fn main() {
     std::fs::create_dir_all(&data).unwrap();
     println!("PID {}", std::process::id());
     let app = App::open(&data, &home).unwrap();
+    // The stand-in agent needs no engine, and this temp home has none: the core's Start checks read passing engine and
+    // tool rows (the `bench` feature only). What is measured is unchanged: the same launch, session and bus.
+    app.bench_pass_start_checks();
     let sub = app.bus.subscribe();
 
     let (runs, workers, terms) = match scenario.as_str() {

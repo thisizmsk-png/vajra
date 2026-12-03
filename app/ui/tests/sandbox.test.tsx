@@ -8,6 +8,7 @@ import { setTransport } from "../src/ipc";
 import { diffLines, parseSandboxPlan, parseSandboxResult } from "../src/sandboxContract";
 import { SandboxPanel, SandboxSheet, sandboxState } from "../src/screens/settings/SandboxSheet";
 import { failure } from "../src/screens/orch/dgApi";
+import { noteSandboxApply } from "../src/welcome/facts";
 import { derive } from "../src/welcome/model";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
@@ -93,6 +94,28 @@ describe("state of the sandbox", () => {
     expect(at("on", "broken")).toMatchObject({ kind: "fail", ready: false });
     expect(at("on", "rolled_back")).toMatchObject({ kind: "warn", ready: false });
     expect(at("on", "applied")).toMatchObject({ kind: "pass", ready: true });
+  });
+
+  it("reads the owner's weakening settings as 'your settings weaken this', never On (L4)", () => {
+    const weak = parseSandboxPlan({ ...PLAN, plan: { ...PLAN.plan, changes: [], warnings: [{ path: "sandbox.excludedCommands", code: "weakens", value: ["docker"] }] } });
+    expect(sandboxState(weak.ok ? weak.value : null)).toBe("weakened");
+    const engine = { installed: true, command: "", state: "installed" as const, one_click: true, reason: null, line: null, agents_missing: 0 };
+    const claude = { row: { id: "claude", name: "Claude Code", state: "installed" as const, version: "2.1", path: null, reason_code: null, commands: [], docs_url: "https://x.y", can_sign_in: true, one_click: false }, login: "signed_in" as const, startable: true };
+    const s = derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [claude], engine, sandbox: "weakened" }).steps.safety;
+    expect(s).toMatchObject({ kind: "warn", word: S.welcome.safety.weakenedWord, summary: S.welcome.safety.weakenedSummary });
+    expect(s.summary).not.toBe(S.welcome.safety.onSummary);
+    expect(C.state.weakened).toBe("Your settings weaken this");
+    expect(C.warning.weakens).toBeTruthy();
+  });
+
+  it("keeps a direct apply's non-applied result over a plan that reads On (L9)", () => {
+    const engine = { installed: true, command: "", state: "installed" as const, one_click: true, reason: null, line: null, agents_missing: 0 };
+    const claude = { row: { id: "claude", name: "Claude Code", state: "installed" as const, version: "2.1", path: null, reason_code: null, commands: [], docs_url: "https://x.y", can_sign_in: true, one_click: false }, login: "signed_in" as const, startable: true };
+    const at = (lastApply: "broken" | "rolled_back" | "not_active" | null) => derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [claude], engine, sandbox: "on", lastApply }).steps.safety;
+    expect(at("broken")).toMatchObject({ kind: "fail", ready: false, summary: S.welcome.safety.applyBroken });
+    expect(at("rolled_back")).toMatchObject({ kind: "warn", ready: false, summary: S.welcome.safety.applyUndone });
+    expect(at("not_active")).toMatchObject({ ready: false });
+    expect(at(null)).toMatchObject({ kind: "pass", ready: true });
   });
 });
 
@@ -321,6 +344,32 @@ describe("Settings > Providers > OS sandbox", () => {
     expect(within(panel).getByLabelText(C.doctorLines).textContent).toContain("denyWrite active");
     expect(within(panel).getByText(C.backup("/data/sandbox-backups/settings-1.json"))).toBeTruthy();
     expect(within(panel).getByText(C.restart)).toBeTruthy();
+  });
+
+  // bhishma-335 N5: a broken apply can leave every rule in the file (the doctor didn't confirm, the rollback couldn't
+  // land). Setup's Safety step then fails; the Settings chip must not read On off the plan alone.
+  it("never reads On after a broken apply, even when the plan has no changes left", async () => {
+    let applied = false;
+    setTransport(fakeIpc({
+      sandbox_plan: () => (applied ? { ...PLAN, plan: { ...PLAN.plan, changes: [] } } : PLAN),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => { applied = true; return { outcome: "broken", reason: "restore_failed", backup: "/b.json", doctor: { active: false, hooks: false, lines: [] } }; },
+    }).transport);
+    try {
+      render(<SandboxPanel />);
+      const panel = screen.getByRole("region", { name: C.title });
+      fireEvent.click(await within(panel).findByRole("button", { name: C.review }));
+      fireEvent.click(await within(panel).findByRole("button", { name: C.apply }));
+      await waitFor(() => expect(within(panel).getByText(C.state.failed)).toBeTruthy());
+      expect(within(panel).queryByText(C.state.on)).toBeNull();
+      expect(within(panel).getByText(C.state.failed).getAttribute("data-state")).toBe("broken");
+      // The same rule as setup's Safety step: broken fails, an undone apply is Off, an applied one clears it.
+      expect(sandboxState({ kind: "plan", plan: { ...PLAN.plan, changes: [], warnings: [] } } as never, "broken")).toBe("failed");
+      expect(sandboxState({ kind: "plan", plan: { ...PLAN.plan, changes: [], warnings: [] } } as never, "rolled_back")).toBe("off");
+      expect(sandboxState({ kind: "plan", plan: { ...PLAN.plan, changes: [], warnings: [] } } as never, "applied")).toBe("on");
+    } finally {
+      noteSandboxApply({ outcome: "applied", reason: null, backup: null, doctor: null });
+    }
   });
 });
 

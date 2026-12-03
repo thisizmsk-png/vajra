@@ -162,6 +162,44 @@ fn a_seats_start_checks_again_writes_seats_json_then_requested_and_uses_max_in_f
     assert!(!serde_json::to_string(&file).unwrap().contains("key_exposed"));
 }
 
+/// #337 review: a seated proposal runs on its lead seat's own harness, so the classic engine's rows (Claude Code, the
+/// doctor, the hooks, the workflow) never refuse it.
+#[test]
+fn a_seated_proposal_starts_while_the_classic_engine_rows_fail() {
+    let t = Tmp::new();
+    let (app, pid) = app_for(&t, true);
+    // Every seat on Codex, the required checker seats too.
+    propose(&app, &pid, json!({"lead": {"account": "codex"}, "workers": [w("w1", "backend", "codex"), w("w2", "verifier", "codex"), w("w3", "reviewer", "codex")]})).unwrap();
+    let (id, sha) = open_one(&app);
+    let mut rows = crate::desktop::passing_check_rows();
+    for r in rows.iter_mut().filter(|r| ["claude", "vajra doctor", "hooks registered", "workflow", "jq", "python3", "openssl"].contains(&r.name.as_str())) {
+        r.ok = false;
+    }
+    *crate::lock(&app.test_check_rows) = Some(rows);
+    let seen = RefCell::new(Vec::new());
+    let r = app.start_proposal_inner(&id, &sha, StartOptions::default(), starter(&seen)).unwrap();
+    assert_eq!(r["state"], "started", "{r}");
+    assert_eq!(seen.borrow().len(), 1, "the lead was started");
+}
+
+/// #337 review: a seated proposal with a Claude Code seat needs the claude row; any seated one needs git. Refused before
+/// anything is written, and the proposal stays open.
+#[test]
+fn a_seated_proposal_is_refused_on_the_rows_its_harnesses_use() {
+    for (worker, broken) in [("claude", "claude"), ("codex", "git")] {
+        let t = Tmp::new();
+        let (app, pid) = app_for(&t, true);
+        propose(&app, &pid, json!({"lead": {"account": "codex"}, "workers": [w("w1", "backend", worker), w("w2", "verifier", "codex"), w("w3", "reviewer", "codex")]})).unwrap();
+        let (id, sha) = open_one(&app);
+        let mut rows = crate::desktop::passing_check_rows();
+        rows.iter_mut().find(|r| r.name == broken).unwrap().ok = false;
+        *crate::lock(&app.test_check_rows) = Some(rows);
+        let e = app.start_proposal_inner(&id, &sha, StartOptions::default(), |_, _, _| panic!("refused before the start")).unwrap_err();
+        assert_eq!((e["error"].as_str(), e["check"].as_str()), (Some("start_checks_failed"), Some(broken)), "{worker}: {e}");
+        assert_eq!(states(&t), Vec::<String>::new(), "{worker}: nothing was written");
+    }
+}
+
 #[test]
 fn every_start_refusal_is_worker_unavailable_before_the_requested_line_and_the_proposal_stays_open() {
     let t = Tmp::new();

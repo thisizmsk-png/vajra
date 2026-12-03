@@ -226,11 +226,12 @@ export function EngineBody({ engine, reload, why = C.engine.why, label }: { engi
 
 /** `guardOff`: the sandbox is on and the Start checks say Vajra's own guard is not registered. `line` is the Terminal
  *  way to turn it on, the only way there is today, kept under Details. */
-export function SafetyBody({ sandbox, guardOff, line, recovered, reload, onApplied }: { sandbox: Read<Sandbox>; guardOff: boolean; line: string; recovered: SandboxResult | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult) => void }) {
+export function SafetyBody({ sandbox, guardOff, line, recovered, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; guardOff: boolean; line: string; recovered: SandboxResult | null; last?: SandboxResult | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult) => void }) {
   // After an apply the sheet stays, so what the check said (and the restart note) is still readable once the step reads On.
   const [applied, setApplied] = useState(false);
   if (sandbox === "loading" && !applied) return <Text variant="body-sm" muted>{C.checking}</Text>;
-  if (sandbox === "on" && !guardOff && !applied && (!recovered || recovered.outcome === "applied")) {
+  // A retained apply that did not land keeps the sheet, even after a remount, so its check can be run again (codex-335).
+  if (sandbox === "on" && !guardOff && !applied && !last && (!recovered || recovered.outcome === "applied")) {
     return (
       <>
         <Text variant="body-sm" muted>{C.safety.onWhy}</Text>
@@ -242,10 +243,10 @@ export function SafetyBody({ sandbox, guardOff, line, recovered, reload, onAppli
   return (
     <>
       {/* The sentence first here: the change under it is long, and its Apply button sits at its end. */}
-      <Text variant="body-sm">{guardOff ? C.safety.guardWhy : sandbox === "on" ? C.safety.onWhy : C.safety.why}</Text>
+      <Text variant="body-sm">{guardOff ? C.safety.guardWhy : sandbox === "on" ? C.safety.onWhy : sandbox === "weakened" ? C.safety.weakenedWhy : C.safety.why}</Text>
       {recovered && <Recovered r={recovered} />}
       {guardOff && line && <Details label={C.safety.guardDetails}><pre className="v-wel__code" tabIndex={0} aria-label={C.engine.lines}>{line}</pre></Details>}
-      {sandbox !== "needsEngine" && <SandboxSheet start reload={reload} autoFocus done={(r) => { setApplied(true); onApplied?.(r); }} />}
+      {sandbox !== "needsEngine" && <SandboxSheet start reload={reload} autoFocus verify={last !== null} done={(r) => { setApplied(true); onApplied?.(r); }} />}
     </>
   );
 }

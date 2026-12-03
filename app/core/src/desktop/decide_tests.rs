@@ -382,6 +382,22 @@ fn a_live_approval_is_refused_for_a_run_lead_the_director_general_messaged() {
     app.sup.kill(&format!("run-{SID}")).unwrap();
 }
 
+/// bhishma on #337, L1: approving a plan whose run has ended resumes it, which launches a harness, so a failing Start
+/// check refuses it like a start. The plan is marked failed with the check's code and nothing spawns.
+#[test]
+fn an_approval_resume_is_refused_while_a_start_check_fails() {
+    let t = Tmp::new();
+    let app = t.app();
+    let sha = ready(&t, &app);
+    let mut rows = crate::desktop::passing_check_rows();
+    rows.iter_mut().find(|r| r.name == "vajra doctor").unwrap().ok = false;
+    *lock(&app.test_check_rows) = Some(rows);
+    let e = app.approve_plan(PLAN, &sha).unwrap_err();
+    assert_eq!((code_of(&e), e["check"].as_str()), ("start_checks_failed".to_string(), Some("vajra doctor")), "{e}");
+    assert!(!app.sup.is_running(&format!("run-{SID}")).unwrap_or(false), "nothing spawned");
+    assert_eq!(states(&t, "approve").last().map(String::as_str), Some("failed"), "the approval did not go through");
+}
+
 /// bhishma on #308, L2: the path M2 sends a steered run down: steer, stop, approve. The approval resumes the ended
 /// session; the resume clears the marker and rotates the nonce, and the resumed Run lead's turn carries the new nonce
 /// (never the retired one), so the Execute workflow it starts hands its workers the nonce the hook now signs with.

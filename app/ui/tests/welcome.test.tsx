@@ -397,6 +397,82 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(await screen.findByText(W.readyLine)).toBeTruthy();
   });
 
+  it("safety (L9): a kept external save makes the plan read On, but the broken apply keeps the step from Ready", async () => {
+    let applied = false;
+    boot({ engine: engineRow(true), extra: {
+      // The owner's own save already holds Vajra's rules: the next plan has nothing left to change.
+      sandbox_plan: () => (applied ? SBX_ON : SBX_OFF),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => { applied = true; return { outcome: "broken", reason: "settings_changed", backup: "/b.json", doctor: null }; },
+    } });
+    await pickFirstRepo();
+    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
+    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.applyBroken)).toBeTruthy());
+    expect(within(rowHead(W.safety.title)).queryByText(W.safety.onSummary)).toBeNull();
+    expect(screen.queryByText(W.readyLine)).toBeNull();
+  });
+
+  it("safety (codex-335): after a retained broken apply the empty plan offers the check again, and a pass clears it", async () => {
+    let applied = 0;
+    boot({ engine: engineRow(true), extra: {
+      sandbox_plan: () => (applied > 0 ? SBX_ON : SBX_OFF),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => {
+        applied += 1;
+        return applied === 1
+          ? { outcome: "broken", reason: "settings_changed", backup: "/b.json", doctor: null }
+          : { outcome: "applied", reason: "nothing_to_change", backup: null, doctor: { active: true, hooks: true, lines: ["PASS  x (denyWrite active)"] } };
+      },
+    } });
+    await pickFirstRepo();
+    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
+    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.applyBroken)).toBeTruthy());
+    // Read the plan again: nothing left to write, so the only way forward is to run the check again.
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.review }));
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.verify }));
+    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.onSummary)).toBeTruthy());
+    expect(applied).toBe(2);
+    expect(await screen.findByText(W.readyLine)).toBeTruthy();
+  });
+
+  it("safety (codex-335): a remounted step with a retained failure keeps the sheet and its check, though the plan reads On", async () => {
+    const { SafetyBody } = await import("../src/welcome/Bodies");
+    setTransport(fakeIpc({ sandbox_plan: SBX_ON }).transport);
+    const broken = { outcome: "broken" as const, reason: "settings_changed", backup: "/b.json", doctor: null };
+    render(<SafetyBody sandbox="on" guardOff={false} line="" recovered={null} last={broken} reload={async () => undefined} />);
+    expect(await screen.findByRole("button", { name: S.sandbox.verify })).toBeTruthy();
+    cleanup();
+    // With nothing retained, an On plan shows no sheet and so no check.
+    setTransport(fakeIpc({ sandbox_plan: SBX_ON }).transport);
+    render(<SafetyBody sandbox="on" guardOff={false} line="" recovered={null} last={null} reload={async () => undefined} />);
+    expect(screen.queryByRole("button", { name: S.sandbox.verify })).toBeNull();
+    expect(screen.queryByRole("button", { name: S.sandbox.review })).toBeNull();
+  });
+
+  it("safety (L9): the doctor's sandbox row is required, so a plan that reads On never makes setup Ready when it says off", async () => {
+    const SBX_ROW_OFF = { name: "sandbox", ok: false, checked: true, advisory: true, detail: "Off.", fix: "/sandbox" };
+    boot({ engine: engineRow(true), sandbox: SBX_ON, pre: { rows: [...GIT_OK, SBX_ROW_OFF], start_enabled: true } });
+    await pickFirstRepo();
+    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.doctorOff)).toBeTruthy());
+    expect(screen.queryByText(W.readyLine)).toBeNull();
+  });
+
+  it("safety (L9): a sandbox row the doctor didn't report on is not a clear off and doesn't block", async () => {
+    const unread = { name: "sandbox", ok: false, checked: false, advisory: true, detail: "Not checked", fix: "/sandbox" };
+    boot({ engine: engineRow(true), sandbox: SBX_ON, pre: { rows: [...GIT_OK, unread], start_enabled: true } });
+    await pickFirstRepo();
+    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.onSummary)).toBeTruthy());
+  });
+
+  it("safety (L4): the owner's own weakening settings read Weakened, never On", async () => {
+    boot({ engine: engineRow(true), sandbox: { ...SBX_ON, plan: { ...SBX_ON.plan, warnings: [{ path: "sandbox.excludedCommands", code: "weakens", value: ["docker"] }] } } });
+    await pickFirstRepo();
+    await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.weakenedSummary)).toBeTruthy());
+    expect(within(rowHead(W.safety.title)).queryByText(W.safety.onSummary)).toBeNull();
+  });
+
   it("safety, sandbox on but Vajra's guard not registered: stays the one blocker and says so plainly, with the Terminal way under Details", async () => {
     boot({ engine: engineRow(true), sandbox: SBX_ON, pre: { rows: [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: false } });
     await pickFirstRepo();
