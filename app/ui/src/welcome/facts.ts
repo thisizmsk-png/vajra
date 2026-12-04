@@ -84,8 +84,8 @@ function observeSupersededPreview(at: number, answer: SandboxAnswer) {
   else if (answer.recovered || facts.sandboxRecoveryPending) void refreshFacts();
 }
 
-/** Settings can finish the same machine-wide recovery while Welcome is out of view. */
-export function noteSettingsRecovery(answer: SandboxAnswer) {
+/** Other views can finish the same machine-wide recovery while Welcome is out of view. */
+export function noteExternalSandboxRecovery(answer: SandboxAnswer) {
   if (!asked || answer.recoveryPending !== false ||
       (!answer.recovered && !facts.sandboxRecoveryPending && !sandboxRecoveryNeedsRetry(facts.sandboxRecovered))) return;
   recoveryRevision += 1;

@@ -246,23 +246,19 @@ export function SafetyBody({ sandbox, hasSandboxChanges, missingSafetyAssets, wa
       <Button size="sm" onClick={() => void reload()}>{C.retry}</Button>
     </>
   ) : guardCheck === "pending" ? <Text variant="body-sm" muted>{C.checking}</Text> : null;
-  const recoveryOrPolicy = recoveryStatus ?? policyStatus;
-  const blockedStatus = recoveryOrPolicy
-    ? <>{recoveryOrPolicy}<Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>
-    : guardStatus;
   const activeScope = applying?.projectId === projectId ? applying?.guardOnly : undefined;
   const hasCurrentReport = applied && appliedProjectId === projectId;
-  const guardOnly = activeScope ?? (blockedStatus && hasCurrentReport ? appliedGuardOnly
-    : guardOff || (last?.guardOnly ?? (recoveryNeedsVerify ? recovered.guardOnly === true : appliedGuardOnly)));
   const keepSheet = hasCurrentReport || activeScope !== undefined;
+  const nextGuardOnly = guardOff || (last?.guardOnly ?? (recoveryNeedsVerify ? recovered.guardOnly === true : appliedGuardOnly));
+  const previewStatus = missingSafetyAssets && !nextGuardOnly ? C.safety.missingAssets
+    : sandboxCheck && !hasSandboxChanges && !guardOff && !last && !recoveryNeedsVerify && !appliedGuardOnly
+      ? manualRepair ?? (sandboxCheck === "off" ? C.safety.offWhy : C.safety.previewUnread) : null;
+  const retryStatus = recoveryStatus ?? policyStatus ?? (!guardStatus && previewStatus ? <Text variant="body-sm">{previewStatus}</Text> : null);
+  const blockedStatus = retryStatus
+    ? <>{retryStatus}<Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>
+    : guardStatus ?? (sandbox === "loading" ? <Text variant="body-sm" muted>{C.checking}</Text> : null);
+  const guardOnly = activeScope ?? (blockedStatus && hasCurrentReport ? appliedGuardOnly : nextGuardOnly);
   if (blockedStatus && !keepSheet) return blockedStatus;
-  if (sandbox === "loading" && !keepSheet) return <Text variant="body-sm" muted>{C.checking}</Text>;
-  if (!blockedStatus && missingSafetyAssets && !guardOnly) {
-    return <><Text variant="body-sm">{C.safety.missingAssets}</Text><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
-  }
-  if (!blockedStatus && sandboxCheck && !hasSandboxChanges && !guardOff && !last && !recoveryNeedsVerify && !appliedGuardOnly) {
-    return <><Text variant="body-sm">{manualRepair ?? (sandboxCheck === "off" ? C.safety.offWhy : C.safety.previewUnread)}</Text><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
-  }
   const on = sandbox === "on" && !guardOff;
   // A retained apply that did not land keeps the sheet, even after a remount, so its check can be run again (codex-335).
   if (on && !keepSheet && !last && (!recovered || recovered.outcome === "applied")) {

@@ -23,6 +23,7 @@ import { Empty, LoadingRows, Problem } from "../states";
 import type { ProposalOverride } from "../../accountsContract";
 import { Home } from "../home/Home";
 import { SandboxSheet } from "../settings/SandboxSheet";
+import { noteExternalSandboxRecovery } from "../../welcome/facts";
 import { actionId, dg, envelope, useDgReload } from "./dgApi";
 import type { Outcome, Target } from "./dgApi";
 import { toolCalls, turnRows } from "./transcript";
@@ -451,7 +452,7 @@ function SandboxOffer({ onOn }: { onOn: () => void }) {
   return (
     <Card className="v-dgv__sandbox">
       {!open && <Button size="sm" onClick={() => setOpen(true)}>{S.sandbox.turnOn}</Button>}
-      {open && <SandboxSheet start done={(r) => { if (r.outcome === "applied") setOn(true); }} />}
+      {open && <SandboxSheet start onPreview={noteExternalSandboxRecovery} done={(r) => { if (r.outcome === "applied") setOn(true); }} />}
       {on && <Button size="sm" variant="ghost" onClick={onOn}>{S.dg.sandboxAskAgain}</Button>}
     </Card>
   );

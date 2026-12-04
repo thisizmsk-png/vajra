@@ -9,7 +9,7 @@ import { S } from "../../../strings";
 import { api, isIpcError } from "../../ipc";
 import { diffLines, isHookNote, parseSandboxPlan, parseSandboxResult, sandboxRecovery, sandboxRecoveryNeedsRetry, sandboxRecoveryPending } from "../../sandboxContract";
 import type { SandboxAnswer, SandboxPlan, SandboxResult, SandboxWarning } from "../../sandboxContract";
-import { noteSandboxApply, noteSettingsRecovery, useFacts } from "../../welcome/facts";
+import { noteSandboxApply, noteExternalSandboxRecovery, useFacts } from "../../welcome/facts";
 import { LoadingRows, Problem, problemDetail } from "../states";
 import "./sandbox.css";
 
@@ -32,7 +32,7 @@ export function useSandboxPlan(on = true) {
   const [s, setS] = useState<{ answer: SandboxAnswer | null; error: string; recovered: SandboxResult | null; pending: boolean }>({ answer: null, error: "", recovered: null, pending: false });
   const reload = useCallback((): Promise<void> => api.sandboxPlan().then((v) => {
     const r = parseSandboxPlan(v);
-    if (r.ok) noteSettingsRecovery(r.value);
+    if (r.ok) noteExternalSandboxRecovery(r.value);
     setS((prev) => r.ok
       ? { answer: r.value, error: "", recovered: sandboxRecovery(prev.recovered, r.value), pending: sandboxRecoveryPending(prev.pending, r.value) }
       : { ...prev, answer: null, error: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable });
@@ -62,7 +62,7 @@ export function sandboxState(a: SandboxAnswer | null, last?: SandboxResult["outc
 
 /** The sheet. `start` opens it on its plan at once (the Director-General's action); `done` fires after an apply with
  *  its result; `reload` (the setup step's refresh, same shape as the engine's one-click sheet) runs after any apply. */
-export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false, guardOnly = false, guardProjectId, recheckGuard, onApplying, readOnly = false }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean; guardOnly?: boolean; guardProjectId?: string; recheckGuard?: () => Promise<void>; readOnly?: boolean; onApplying?: (active: boolean) => void }) {
+export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false, guardOnly = false, guardProjectId, recheckGuard, onApplying, onPreview, readOnly = false }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean; guardOnly?: boolean; guardProjectId?: string; recheckGuard?: () => Promise<void>; readOnly?: boolean; onApplying?: (active: boolean) => void; onPreview?: (answer: SandboxAnswer) => void }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const titleId = useId();
   const recovery = useRef<{ pending: boolean; recovered: SandboxResult | null }>({ pending: false, recovered: null });
@@ -85,6 +85,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
         return;
       }
       const answer = r.value;
+      onPreview?.(answer);
       const pending = sandboxRecoveryPending(recovery.current.pending, answer);
       const recovered = sandboxRecovery(recovery.current.recovered, answer);
       recovery.current = { pending, recovered: sandboxRecoveryNeedsRetry(recovered) ? recovered : null };
@@ -97,7 +98,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
           : { at: "manual", code: answer.code, recovered: recovered ?? undefined });
       }
     }, (e) => failed(problemDetail(e)));
-  }, [guardOnly, guardProjectId]);
+  }, [guardOnly, guardProjectId, onPreview]);
   useEffect(() => { if (start) plan(); }, [start, plan]);
   const apply = async (p: SandboxPlan) => {
     setS({ at: "applying", plan: p });
