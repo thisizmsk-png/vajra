@@ -71,13 +71,17 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
       summary: sandboxCheck === "off" ? C.safety.doctorOff : C.safety.previewUnread, ready: false })
     : model;
   const sandboxBlocked = (sbxRow?.ok === false && sbxRow.checked !== false) ||
-    (f.sandbox?.kind === "plan" && f.sandbox.plan.changes.some((change) => change.block === "sandbox"));
+    (f.sandbox?.kind === "plan" && f.sandbox.plan.blocks.includes("sandbox"));
   // The guard is required. The plan can detect a hook repair even when the doctor sees registered commands.
   const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
   const settingsUnread = hooks?.fix_reason === "project_hook_settings_unread" || hooks?.fix_reason === "managed_hook_policy_unread" || hooks?.fix_reason === "user_hook_settings_unread";
   const guardOff = m.steps.engine.ready && !settingsUnread && (f.hookRepairPending || (!!hooks && !hooks.ok && hooks.checked !== false));
   const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory &&
     (!COVERED.has(r.name) || (r.name === "vajra doctor" && m.steps.engine.ready && r.checked !== false)));
+  if (f.sandboxRecoveryPending && m.steps.safety.kind !== "fail") {
+    const summary = f.sandboxRecovered?.reason === "doctor_interrupted" ? C.safety.recoveredBroken : C.safety.recoveryPending;
+    return { ...reStep(m, { ...m.steps.safety, kind: "warn", word: C.word.warn, summary, ready: false }), guardOff, other };
+  }
   if (m.steps.engine.ready && m.steps.safety.kind !== "fail" && (!hooks || hooks.checked === false) && !guardOff) {
     const guardCheck = f.pre || f.preFailed ? "unread" : "pending";
     if (sandboxBlocked) return { ...m, guardOff, guardCheck, sandboxCheck, other };

@@ -730,6 +730,29 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(count("sandbox_apply")).toBe(0);
   });
 
+  it("keeps cold-start Setup pending until a busy guard recovery finishes", async () => {
+    let pending: boolean | undefined = true;
+    boot({ ...ALL_READY, extra: {
+      sandbox_plan: () => ({ ...SBX_ON, busy: pending === true, recovery_pending: pending,
+        ...(pending === false ? { recovered: { outcome: "applied", reason: "recovered", guard_only: true } } : {}) }),
+    } });
+    await pickFirstRepo();
+    expect(await screen.findByText(W.safety.recoveryPendingWhy)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
+
+    pending = undefined;
+    await act(() => refreshFacts());
+    expect(screen.getByText(W.safety.recoveryPendingWhy)).toBeTruthy();
+    expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
+
+    pending = false;
+    fireEvent.click(screen.getByRole("button", { name: W.retry }));
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(screen.queryByText(W.safety.recoveryPendingWhy)).toBeNull();
+    expect(window.localStorage.getItem("vajra.setup.done")).toBe("1");
+  });
+
   it("verifies an empty guard-only plan after broken crash recovery with the sandbox off", async () => {
     let recovered = false;
     boot({ ...ALL_READY, extra: {
@@ -1155,6 +1178,30 @@ describe("setup: beside the Director-General's chat, never in place of it", () =
       expect(await screen.findByText(W.safety.guardUnread)).toBeTruthy();
       expect(screen.getByRole("button", { name: W.retry })).toBeTruthy();
     }
+  });
+
+  it("holds seated Start on a different project while its preflight is pending", async () => {
+    const other = { ...project, id: "p_01JC5X8Z3A9K2M4N6P7Q8R9S1T", name: "billing-api", root: REPOS[1].root };
+    const proposal = { id: "proposal:seated", kind: "run_proposal", project_id: other.id, title: "A seated run", body: "Implement the plan", actions: ["start", "dismiss"],
+      seats_card: { max_in_flight: 1, seats: [{ seat: "w1", harness: "codex" }], evidence: { seat: null, trust: "guarded" } } };
+    let previewUnread = false;
+    let reply!: (value: unknown) => void;
+    const nextPreflight = new Promise((resolve) => { reply = resolve; });
+    const passing = { rows: [...GIT_OK, { name: "sandbox", ok: true, checked: true, advisory: true, detail: "", fix: "" }], start_enabled: true };
+    boot({ ...ALL_READY, sandbox: SBX_OFF, listed: true, extra: {
+      project_list: { projects: [project, other], skipped: 0, truncated: false },
+      preflight: (args?: Record<string, unknown>) => args?.projectId === other.id ? nextPreflight : passing,
+      inbox: { count: 1, items: [proposal] },
+      sandbox_plan: () => previewUnread ? Promise.reject(new Error("preview unavailable")) : SBX_OFF,
+    } }, `#/p/${P}/orch`);
+    await screen.findByText(S.dg.setup.next.safety);
+    previewUnread = true;
+    goto(`#/p/${other.id}/orch`);
+    await waitFor(() => expect(f.calls.some((call) => call.cmd === "preflight" && call.args?.projectId === other.id)).toBe(true));
+    const card = await screen.findByRole("article", { name: S.dg.proposal });
+    expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText(S.dg.setup.next.safety)).toBeTruthy();
+    await act(async () => { reply(passing); });
   });
 
   it("the Director-General tab is a working chat before setup is finished, with one line naming the step that needs you", async () => {

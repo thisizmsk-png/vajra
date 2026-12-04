@@ -357,6 +357,8 @@ export const S = {
       guardUnread: "Couldn't verify Vajra's guard. Check again to finish Setup.",
       previewUnread: "Couldn't verify the sandbox settings",
       missingAssets: "The installed Vajra engine is missing sandbox policy or hook files required for this review. Restore the missing engine files from the matching Vajra release, then select Check again.",
+      recoveryPending: "Safety repair still pending",
+      recoveryPendingWhy: "Vajra still needs to check an interrupted Safety repair. Close any open runs, agent sessions, or terminals, then check again.",
       recoveredBroken: "An interrupted change couldn't be confirmed or undone. Open to see what to do",
       recoveredUndone: "An interrupted change was undone. Open to turn it on again",
       weakenedWord: "Weakened",

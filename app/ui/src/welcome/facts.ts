@@ -37,6 +37,10 @@ export interface Facts {
   hookPreviewPending: boolean;
   /** A confirmed guard repair survives a failed preview refresh until a fresh plan or successful apply. */
   hookRepairPending: boolean;
+  /** The last full preview found machine-wide sandbox edits. Unread previews do not clear it during project checks. */
+  sandboxRepairPending: boolean;
+  /** The core found a recovery journal that it has not finished. */
+  sandboxRecoveryPending: boolean;
   /** The first plan can finish a crashed apply; retain that outcome until a successful apply supersedes it. */
   sandboxRecovered: SandboxResult | null;
   /** The last apply from this app, kept while it was not applied (L9): a later plan alone can read On after it. */
@@ -45,7 +49,7 @@ export interface Facts {
   settled: boolean;
 }
 
-const EMPTY: Facts = { repos: { at: "loading" }, pre: null, preProjectId: null, preFailed: false, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, hookPreviewPending: false, hookRepairPending: false, sandboxRecovered: null, sandboxLastApply: null, settled: false };
+const EMPTY: Facts = { repos: { at: "loading" }, pre: null, preProjectId: null, preFailed: false, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, hookPreviewPending: false, hookRepairPending: false, sandboxRepairPending: false, sandboxRecoveryPending: false, sandboxRecovered: null, sandboxLastApply: null, settled: false };
 let facts: Facts = EMPTY;
 let asked = false;
 let scanned = false;
@@ -100,6 +104,8 @@ export function refreshFacts(): Promise<void> {
         set({
           sandbox: r.ok ? r.value : null,
           hookRepairPending: r.ok && r.value.kind === "plan" ? r.value.plan.blocks.includes("hooks") : facts.hookRepairPending,
+          sandboxRepairPending: r.ok && r.value.kind === "plan" ? r.value.plan.blocks.includes("sandbox") : facts.sandboxRepairPending,
+          sandboxRecoveryPending: (r.ok ? r.value.recoveryPending : undefined) ?? facts.sandboxRecoveryPending,
           sandboxRecovered: r.ok ? sandboxRecovery(facts.sandboxRecovered, r.value) : facts.sandboxRecovered,
         });
         return r.ok ? r.value : undefined;
@@ -116,7 +122,10 @@ export function refreshFacts(): Promise<void> {
         if (!live()) return;
         if (answer?.ok) {
           guardPlan = answer.value;
-          set({ sandboxRecovered: sandboxRecovery(facts.sandboxRecovered, answer.value) });
+          set({
+            sandboxRecoveryPending: answer.value.recoveryPending ?? facts.sandboxRecoveryPending,
+            sandboxRecovered: sandboxRecovery(facts.sandboxRecovered, answer.value),
+          });
         }
       }
       let hookRepairPending = facts.hookRepairPending;
@@ -148,7 +157,7 @@ export function scanRepos(again = false) {
 }
 
 export function noteSandboxApply(result: SandboxResult, guardOnly: boolean) {
-  if (result.outcome === "applied") set({ sandboxRecovered: null, sandboxLastApply: null, hookRepairPending: false });
+  if (result.outcome === "applied") set({ sandboxRecovered: null, sandboxRecoveryPending: false, sandboxLastApply: null, hookRepairPending: false });
   else set({ sandboxLastApply: { result, guardOnly } });
 }
 

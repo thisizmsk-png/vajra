@@ -187,9 +187,9 @@ function Frame() {
   const facts = useFacts(P.state === "ok" && (noProjects || !everDone));
   const setupProjectId = savedFolder(project)?.id ?? null;
   const setup = useMemo(() => setupModel(facts, savedFolder(project)), [facts, project]);
-  // A step clearly needs you. Only a settled, clear answer says so: a check that could not be read never sends anyone
-  // to setup and never claims setup is unfinished.
-  const needsYou = !!project?.registered && !everDone && facts.settled && setupNeedsYou(setup);
+  // Project checks can become pending while a Mac-wide sandbox change is still required.
+  const sandboxHoldWhileChecking = (!facts.settled || facts.preProjectId !== setupProjectId) && facts.sandboxRepairPending;
+  const needsYou = !!project?.registered && !everDone && (sandboxHoldWhileChecking || (facts.settled && setupNeedsYou(setup)));
   // The setup view: the whole screen while there is no project, the launch view while a step needs you, and whenever
   // it is asked for by name (`setup=1`: the Start screen's and the chat's "Continue setup"). Once it is showing it
   // stays until you leave it, so finishing the last step shows "Ready" there instead of swapping the screen under you.
@@ -210,8 +210,8 @@ function Frame() {
   const doneNow = !!project?.registered && facts.settled && setupDone(setup);
   useEffect(() => { if (doneNow) rememberSetupDone(); }, [doneNow]);
   // In a project, the Director-General's chat stays the top view; while a step needs you it carries one line naming it.
-  const setupNext = needsYou ? setup.first ?? "other" : null;
-  const setupClassicOnly = setup.other.every((row) => row.name === "vajra doctor") &&
+  const setupNext = needsYou ? (sandboxHoldWhileChecking ? "safety" : setup.first ?? "other") : null;
+  const setupClassicOnly = !sandboxHoldWhileChecking && setup.other.every((row) => row.name === "vajra doctor") &&
     (setupNext === "other" || (setupNext === "safety" && setup.guardOnlyBlocker && setup.ready === 4));
   const view = useMemo(() => ({ ...current, setup: setupNext !== null, setupNext, setupClassicOnly }), [current, setupNext, setupClassicOnly]);
   // The steps change while you are elsewhere (a sign-in finishing in its tab): keep reading on the same events.
