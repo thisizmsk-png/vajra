@@ -94,7 +94,6 @@ pub(crate) fn run_for(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf], inst
     }));
     let fails: Vec<&str> = text.lines().filter(|l| l.starts_with("FAIL")).collect();
     rows.push(match &doctor {
-        Ok(_) if custom_references_only => row("vajra doctor", true, "Stock Vajra hooks passed. Missing script references belong to retained custom commands.", ""),
         Ok(_) if doctor_ok => row("vajra doctor", true, "PASS", ""),
         Ok(o) if o.timed_out => row("vajra doctor", false, "timed out", "/vajra doctor"),
         Ok(o) if o.truncated => row("vajra doctor", false, "output over the cap", "/vajra doctor"),
@@ -169,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_reuses_guard_verdict_for_both_doctor_rows_only() {
+    fn setup_confirms_stock_hooks_but_keeps_the_doctor_failure() {
         use crate::providers::install::sandbox::{HOOKS, Pinned, SETTINGS};
         use serde_json::{Value, json};
 
@@ -195,9 +194,10 @@ mod tests {
             exe(&doctor, &format!("#!/bin/sh\n/bin/cat <<'EOF'\nPASS  OS sandbox enabled\nFAIL  hook registered: PreToolUse points at missing file: hooks/retired.sh\nPASS  PreToolUse guard fails closed (onFailure: block)\nPASS  guard blocks a dangerous command (exit 2)\nPASS  guard allows a safe command (exit 0)\n{extra}\nEOF\nexit 1\n"));
             for (setup, expected) in [(Some(dir.as_path()), expected_setup_pass), (None, false)] {
                 let rows = run_for(&allow, &bridge, &[], INSTALL_CMD, setup);
-                for name in ["vajra doctor", "hooks registered"] {
-                    assert_eq!(rows.iter().find(|row| row.name == name).unwrap().ok, expected, "{rows:?}");
-                }
+                let doctor = rows.iter().find(|row| row.name == "vajra doctor").unwrap();
+                assert!(!doctor.ok && doctor.detail.contains("hooks/retired.sh"), "{rows:?}");
+                assert!(!start_enabled(&rows));
+                assert_eq!(rows.iter().find(|row| row.name == "hooks registered").unwrap().ok, expected, "{rows:?}");
                 assert!(rows.iter().find(|row| row.name == "sandbox").unwrap().ok);
             }
         }

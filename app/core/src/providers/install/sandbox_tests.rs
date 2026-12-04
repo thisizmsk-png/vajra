@@ -89,10 +89,12 @@ impl Drop for Home {
 }
 
 const SANDBOX_PASS: &str = "PASS  OS sandbox enabled\nPASS  Vajra Desktop app dir write-protected by the OS sandbox (denyWrite active)\n";
-const HOOKS_PASS: &str = "PASS  hook registered: PreToolUse\nPASS  hook registered: SessionStart\nPASS  PreToolUse guard fails closed (onFailure: block)\n";
+const HOOKS_REGISTERED: &str = "PASS  hook registered: PreToolUse\nPASS  hook registered: SessionStart\nPASS  PreToolUse guard fails closed (onFailure: block)\n";
+
+const SMOKE_PASS: &str = "PASS  guard blocks a dangerous command (exit 2)\nPASS  guard allows a safe command (exit 0)\n";
 
 fn both() -> Doctor {
-    Doctor::read(&format!("{SANDBOX_PASS}{HOOKS_PASS}"), Some(0))
+    Doctor::read(&format!("{SANDBOX_PASS}{HOOKS_REGISTERED}{SMOKE_PASS}"), Some(0))
 }
 
 fn sandbox_only() -> Doctor {
@@ -100,7 +102,7 @@ fn sandbox_only() -> Doctor {
 }
 
 fn hooks_only() -> Doctor {
-    Doctor::read(&format!("WARN  Vajra Desktop denyWrite not active\n{HOOKS_PASS}"), Some(0))
+    Doctor::read(&format!("WARN  Vajra Desktop denyWrite not active\n{HOOKS_REGISTERED}{SMOKE_PASS}"), Some(0))
 }
 
 fn neither() -> Doctor {
@@ -272,6 +274,32 @@ fn invalid_user_settings_block_guard_preview_apply_verify_and_recovery() {
     repair.before = Some(std::fs::read(h.settings()).unwrap());
     repair.plan.changes.clear();
     assert_eq!(apply(&h.home(), &h.data(), &repair, 3, &hooks_only).outcome, "not_active");
+}
+
+#[test]
+fn failed_safe_command_smoke_blocks_guard_apply_verify_and_recovery() {
+    let h = Home::new();
+    let failed_smoke = || Doctor::read(&format!(
+        "{HOOKS_REGISTERED}PASS  guard blocks a dangerous command (exit 2)\nFAIL  guard returned 2 for 'ls', want 0\n"
+    ), Some(1));
+    let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    assert!(failed_smoke().hooks, "registration passed despite the failed smoke test");
+    assert_eq!(apply(&h.home(), &h.data(), &repair, 1, &failed_smoke).outcome, "rolled_back");
+    assert!(!h.settings().exists());
+
+    let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        apply(&h.home(), &h.data(), &repair, 2, &|| panic!("crash after publish"));
+    }));
+    assert!(crash.is_err() && h.journal().exists());
+    assert_eq!(recover(&h.home(), &h.data(), &failed_smoke).unwrap().outcome, "rolled_back");
+    assert!(!h.settings().exists());
+    assert!(!h.journal().exists());
+
+    std::fs::write(h.settings(), &repair.after).unwrap();
+    let Offer::Plan(verify) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("verify plan") };
+    assert!(verify.plan.changes.is_empty());
+    assert_eq!(apply(&h.home(), &h.data(), &verify, 3, &failed_smoke).outcome, "not_active");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), repair.after);
 }
 
 #[test]
@@ -949,7 +977,7 @@ fn incomplete_doctor_pass_lines_cannot_confirm_apply_verify_or_recovery() {
             (Some(0), false, true),
             (None, false, false),
         ].map(|(code, timed_out, truncated)| Output {
-            code, timed_out, truncated, stdout: format!("{SANDBOX_PASS}{HOOKS_PASS}"),
+            code, timed_out, truncated, stdout: format!("{SANDBOX_PASS}{HOOKS_REGISTERED}{SMOKE_PASS}"),
             stdout_raw: Vec::new(), stderr: String::new(),
         });
         for output in &partial {
@@ -1039,10 +1067,10 @@ fn a_crashed_apply_whose_file_changed_since_or_whose_backup_is_wrong_is_never_wr
 fn the_doctor_reads_only_its_pass_lines() {
     assert!(rule_active("PASS  Vajra Desktop app dir write-protected by the OS sandbox (denyWrite active)"));
     assert!(!rule_active("WARN  Vajra Desktop denyWrite not active (... denyWrite active)"));
-    assert!(hooks_registered(HOOKS_PASS));
+    assert!(hooks_registered(HOOKS_REGISTERED));
     assert!(!hooks_registered("PASS  hook registered: PreToolUse\n"), "the guard must fail closed");
-    assert!(!hooks_registered(&format!("{HOOKS_PASS}FAIL  hook registered: PreCompact (run scripts/install.sh)\n")));
-    assert!(!hooks_registered(&format!("{HOOKS_PASS}FAIL  hook registered: Stop points at missing file: hooks/x.sh\n")));
+    assert!(!hooks_registered(&format!("{HOOKS_REGISTERED}FAIL  hook registered: PreCompact (run scripts/install.sh)\n")));
+    assert!(!hooks_registered(&format!("{HOOKS_REGISTERED}FAIL  hook registered: Stop points at missing file: hooks/x.sh\n")));
     assert!(!hooks_registered("PASS  PreToolUse guard fails closed (onFailure: block)\n"), "no hook line at all");
     let d = Doctor::read("PASS  hook script: hooks/x.sh\nPASS  hook registered: PreToolUse\nWARN  OS sandbox is off\x1b[31m\nFAIL  agent missing\n", Some(1));
     assert_eq!(d.lines, vec!["PASS  hook registered: PreToolUse".to_string(), "WARN  OS sandbox is off[31m".to_string()]);

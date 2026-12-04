@@ -128,8 +128,10 @@ describe("setup: five steps, the one that needs you is open", () => {
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
   });
 
-  it("shows a failed doctor detail when the sandbox is configured", async () => {
-    const detail = "FAIL: signing key is missing";
+  it.each([
+    "FAIL: signing key is missing",
+    "FAIL: hook registered: PreToolUse points at missing file: hooks/retired.sh",
+  ])("keeps Setup blocked with a configured sandbox and a failed doctor: %s", async (detail) => {
     boot({ ...ALL_READY, pre: { start_enabled: false, rows: [...GIT_OK, { name: "vajra doctor", ok: false, detail, fix: "" }] } });
     await pickFirstRepo();
     expect(await screen.findByText(detail)).toBeTruthy();

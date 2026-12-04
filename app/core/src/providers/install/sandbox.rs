@@ -616,6 +616,8 @@ pub struct Doctor {
     pub lines: Vec<String>,
     #[serde(skip)]
     missing_hook_references: Vec<String>,
+    #[serde(skip)]
+    guard_smoke_passed: bool,
 }
 
 impl Doctor {
@@ -635,10 +637,11 @@ impl Doctor {
             .take(12)
             .map(|l| l.chars().filter(|c| !c.is_control()).take(300).collect())
             .collect();
-        let missing_hook_references = if exit == Some(1)
-            && ["PASS  PreToolUse guard fails closed (onFailure: block)",
-                "PASS  guard blocks a dangerous command (exit 2)",
-                "PASS  guard allows a safe command (exit 0)"].into_iter().all(|pass| stdout.lines().any(|line| line == pass))
+        let has_pass = |pass| stdout.lines().any(|line| line == pass);
+        let guard_smoke_passed = has_pass("PASS  guard blocks a dangerous command (exit 2)")
+            && has_pass("PASS  guard allows a safe command (exit 0)");
+        let missing_hook_references = if exit == Some(1) && guard_smoke_passed
+            && has_pass("PASS  PreToolUse guard fails closed (onFailure: block)")
         {
             // Any other failure, including a failed smoke test, rules out this exception.
             stdout.lines().filter_map(|line| line.strip_prefix("FAIL  ")).map(|failure| {
@@ -647,7 +650,7 @@ impl Doctor {
         } else {
             Vec::new()
         };
-        Doctor { active: rule_active(stdout), hooks: hooks_registered(stdout), exit, lines, missing_hook_references }
+        Doctor { active: rule_active(stdout), hooks: hooks_registered(stdout), exit, lines, missing_hook_references, guard_smoke_passed }
     }
 
     fn confirms_stock_hooks(&self, settings: &mut Map<String, Value>, hooks_enabled_override: bool) -> bool {
@@ -1198,6 +1201,13 @@ pub(crate) fn setup_hooks_override(home: &Path, project: Option<&str>, check_pro
 
 fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor, guard_only: bool, project: Option<&str>, check_project_hooks: &dyn Fn(&str) -> Result<(), SetupHookError>) -> Doctor {
     let mut d = doctor();
+    if guard_only && !d.guard_smoke_passed {
+        d.hooks = false;
+        if d.exit.is_some() {
+            d.lines.push("FAIL  The guard smoke tests did not confirm that Vajra blocks the unsafe check and allows the safe one.".into());
+        }
+        return d;
+    }
     let hooks_override = if guard_only {
         match setup_hooks_override(home, project, check_project_hooks) {
             Ok(enabled) => enabled,
@@ -1579,7 +1589,7 @@ pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() ->
     if d.exit.is_none() && engine_matches {
         return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("doctor_interrupted"), backup: shown, doctor: Some(d) });
     }
-    if engine_matches && d.confirms(&j.blocks) {
+    if engine_matches && (!j.guard_only || d.hooks) && d.confirms(&j.blocks) {
         clear_journal(data);
         return Some(Applied { guard_only: j.guard_only, outcome: "applied", reason: Some("recovered"), backup: shown, doctor: Some(d) });
     }
