@@ -157,6 +157,8 @@ function Frame() {
   // Import existing worktrees (US-1.4): beside Add project in the title bar and in the palette.
   const [importing, setImporting] = useState(false);
   const onLauncher = route.screen === "orch" && !!route.params.new;
+  // Leaving the launcher drops a focus request that hasn't landed: coming back later must not take focus then.
+  useEffect(() => { if (!onLauncher) setAdding(false); }, [onLauncher]);
   useEffect(() => {
     if (!adding || !onLauncher) return;
     const root = main.current;
