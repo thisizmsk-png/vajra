@@ -15,17 +15,23 @@ const NONE: Tokens = { fresh: null, cache_write: null, cache_read: null, output:
 const T = S.tokens;
 
 /** The run's token use, from its log's `worker_receipt` entries: the total, and one row per worker. Shown once the
- *  run has logged any; the total is the sum of the rows, as the core's `run_receipt` entry is. */
+ *  run has logged a receipt or an unreported worker. */
 export function RunTokens({ entries }: { entries: readonly RunLogEntry[] }) {
   const uses = workerUses(entries);
-  if (!uses.length) return null;
+  const missing = entries.filter((e) => e.kind === "worker_unreported" && e.body && typeof e.body === "object").map((e) => str((e.body as Record<string, unknown>).task));
+  if (!uses.length) {
+    return missing.length > 0 ? (
+      <Section title={T.title}>
+        <Text variant="body-sm">{T.unreported(missing.join(", "))}</Text>
+      </Section>
+    ) : null;
+  }
   const rows = addTokens(uses.map((u) => u.tokens));
   // The total is the one the core logged (the run_receipt entry, inside the signed record); the rows are only checked
   // against it. With no run_receipt yet (the run is live), the rows' sum is shown.
   const logged = runTotal(entries);
   const total = logged ?? rows;
   const differs = logged !== null && totalOf(logged) !== totalOf(rows);
-  const missing = entries.filter((e) => e.kind === "worker_unreported" && e.body && typeof e.body === "object").map((e) => str((e.body as Record<string, unknown>).task));
   return (
     <Section title={T.title}>
       <Text variant="body-sm">{T.runTotal(tokensText(totalOf(total)), uses.length)}</Text>

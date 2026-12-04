@@ -95,4 +95,9 @@ describe("the run log's own lines", () => {
     render(<RunTokens entries={log} />);
     expect(screen.queryByText(/Not counted/)).toBeNull();
   });
+  it("names an unreported worker even when there are no receipts", () => {
+    const gone = entry(1, "worker_unreported", { task: "t9" });
+    render(<RunTokens entries={[gone]} />);
+    expect(screen.getByText(S.tokens.unreported("t9"))).toBeTruthy();
+  });
 });
