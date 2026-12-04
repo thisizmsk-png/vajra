@@ -2,7 +2,7 @@
 // chat's setup line and the Start screen, so they can never disagree about what is left. Pure and small: the shell
 // imports it without loading the setup view.
 import type { Preflight } from "../ipc";
-import { isHookNote } from "../sandboxContract";
+import { isHookNote, sandboxRecoveryNeedsRetry } from "../sandboxContract";
 import type { EngineRow } from "../setupContract";
 import { S } from "../../strings";
 import type { Facts } from "./facts";
@@ -79,7 +79,7 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory &&
     (!COVERED.has(r.name) || (r.name === "vajra doctor" && m.steps.engine.ready && r.checked !== false)));
   if (f.sandboxRecoveryPending) {
-    const summary = f.sandboxRecovered?.reason === "doctor_interrupted" ? C.safety.recoveredBroken : C.safety.recoveryPending;
+    const summary = sandboxRecoveryNeedsRetry(f.sandboxRecovered) ? C.safety.recoveredBroken : C.safety.recoveryPending;
     return { ...reStep(m, { ...m.steps.safety, kind: "warn", word: C.word.warn, summary, ready: false }), guardOff, other };
   }
   if (m.steps.engine.ready && m.steps.safety.kind !== "fail" && (!hooks || hooks.checked === false) && !guardOff) {

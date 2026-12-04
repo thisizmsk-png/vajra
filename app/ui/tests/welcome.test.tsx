@@ -730,6 +730,55 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(count("sandbox_apply")).toBe(0);
   });
 
+  it("refreshes the current project when a superseded preview completes recovery", async () => {
+    const other = { ...project, id: "p_01JC5X8Z3A9K2M4N6P7Q8R9S1T", name: "billing-api", root: REPOS[1].root };
+    let checking: unknown;
+    let finish!: (value: unknown) => void;
+    let done = false;
+    boot({ ...ALL_READY, listed: true, extra: {
+      project_list: { projects: [project, other], skipped: 0, truncated: false },
+      preflight: (args?: Record<string, unknown>) => {
+        checking = args?.projectId;
+        return { rows: GIT_OK, start_enabled: true };
+      },
+      sandbox_plan: () => checking === P
+        ? new Promise((resolve) => { finish = resolve; })
+        : { ...SBX_ON, recovery_pending: !done },
+    } }, `#/p/${P}/launch?setup=1`);
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    goto(`#/p/${other.id}/launch?setup=1`);
+    expect(await screen.findByText(W.safety.recoveryPendingWhy)).toBeTruthy();
+    expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
+    const previews = count("sandbox_plan");
+    done = true;
+    await act(async () => {
+      finish({ ...SBX_OFF, recovery_pending: false, recovered: { outcome: "applied", reason: "recovered", guard_only: true } });
+    });
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(count("sandbox_plan")).toBeGreaterThan(previews);
+    expect(f.calls.filter(({ cmd }) => cmd === "preflight").at(-1)?.args?.projectId).toBe(other.id);
+  });
+
+  it("offers guard-only Verify after manually fixing hooks following a recovery rollback", async () => {
+    let verified = false;
+    boot({ ...ALL_READY, extra: {
+      sandbox_plan: () => verified ? SBX_ON : {
+        ...SBX_ON, recovery_pending: false, recovered: { outcome: "rolled_back", reason: "recovered", guard_only: true },
+      },
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => {
+        verified = true;
+        return { outcome: "applied", reason: "nothing_to_change", guard_only: true };
+      },
+    } });
+    await pickFirstRepo();
+    await openSafety();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.verify }));
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(f.calls.find(({ cmd }) => cmd === "sandbox_apply")?.args).toMatchObject({ guardOnly: true, projectId: P });
+  });
+
   it("keeps Setup incomplete when a project switches during guard Apply and the write rolls back", async () => {
     const other = { ...project, id: "p_01JC5X8Z3A9K2M4N6P7Q8R9S1T", name: "billing-api", root: REPOS[1].root };
     const repair = { ...SBX_ON, plan: { ...SBX_ON.plan, changes: [

@@ -61,9 +61,12 @@ export function sandboxRecoveryPending(previous: boolean, answer: SandboxAnswer)
   return answer.recoveryPending === undefined ? previous : answer.recoveryPending !== false;
 }
 
+export const sandboxRecoveryNeedsRetry = (result: SandboxResult | null): boolean =>
+  result?.reason === "doctor_interrupted" || result?.reason === "journal_unreadable";
+
 /** Keep the last outcome unless a new result arrives or the core confirms an interrupted recovery no longer exists. */
 export function sandboxRecovery(previous: SandboxResult | null, answer: SandboxAnswer): SandboxResult | null {
-  return answer.recovered ?? (answer.recoveryPending === false && previous?.reason === "doctor_interrupted" ? null : previous);
+  return answer.recovered ?? (answer.recoveryPending === false && sandboxRecoveryNeedsRetry(previous) ? null : previous);
 }
 
 export function parseSandboxResult(v: unknown): SandboxResult | null {

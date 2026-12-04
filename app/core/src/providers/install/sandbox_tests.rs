@@ -929,6 +929,33 @@ fn no_journal_means_no_write() {
 }
 
 #[test]
+fn unreadable_recovery_journal_preserves_settings_backup_and_evidence() {
+    for directory in [true, false] {
+        let h = Home::new();
+        h.write_settings(&json!({"model": "keep"}));
+        let settings = std::fs::read(h.settings()).unwrap();
+        std::fs::create_dir_all(h.journal().parent().unwrap()).unwrap();
+        let backup = h.journal().with_file_name("settings-1.json");
+        std::fs::write(&backup, b"saved settings").unwrap();
+        if directory {
+            std::fs::create_dir(h.journal()).unwrap();
+        } else {
+            std::fs::write(h.journal(), b"malformed journal").unwrap();
+        }
+
+        let result = recover(&h.home(), &h.data(), &|| panic!("unknown journals never reach the doctor")).unwrap();
+        assert_eq!((result.outcome, result.reason), ("broken", Some("journal_unreadable")));
+        assert_eq!(std::fs::read(h.settings()).unwrap(), settings);
+        assert_eq!(std::fs::read(&backup).unwrap(), b"saved settings");
+        if directory {
+            assert!(h.journal().is_dir());
+        } else {
+            assert_eq!(std::fs::read(h.journal()).unwrap(), b"malformed journal");
+        }
+    }
+}
+
+#[test]
 fn a_link_planted_after_the_plan_is_not_written_through() {
     let h = Home::new();
     h.write_settings(&json!({"model": "a"}));

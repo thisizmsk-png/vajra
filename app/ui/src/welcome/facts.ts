@@ -56,12 +56,13 @@ let scanned = false;
 let flight: Promise<void> | null = null;
 let projectId: string | null = null;
 let runningProject: string | null = null;
+let refreshAfterRecovery = false;
 /** Bumped on a reset, so an answer that was in flight for the old core is dropped. */
 let epoch = 0;
 const subs = new Set<() => void>();
 const set = (patch: Partial<Facts>) => { facts = { ...facts, ...patch }; subs.forEach((fn) => fn()); };
 
-onTransportReset(() => { epoch += 1; facts = EMPTY; asked = false; scanned = false; flight = null; projectId = null; subs.forEach((fn) => fn()); });
+onTransportReset(() => { epoch += 1; facts = EMPTY; asked = false; scanned = false; flight = null; projectId = null; refreshAfterRecovery = false; subs.forEach((fn) => fn()); });
 
 /** A project change invalidates only the checks that are reported for the selected project. */
 export function selectSetupProject(id: string | null) {
@@ -69,6 +70,14 @@ export function selectSetupProject(id: string | null) {
   projectId = id;
   set({ pre: null, preProjectId: id, preFailed: false, settled: false });
   void refreshFacts();
+}
+
+function observeSupersededRecovery(at: number, answer: SandboxAnswer) {
+  if (at !== epoch || !answer.recovered) return;
+  set({ sandboxRecovered: answer.recovered });
+  if (answer.recoveryPending !== false) return;
+  if (flight) refreshAfterRecovery = true;
+  else void refreshFacts();
 }
 
 /** Read everything again (not the repository scan). One read at a time: callers during a read share it. Never rejects. */
@@ -98,7 +107,7 @@ export function refreshFacts(): Promise<void> {
       api.sandboxPlan().then((v) => {
         const r = parseSandboxPlan(v);
         if (!live()) {
-          if (at === epoch && r.ok && r.value.recovered) set({ sandboxRecovered: r.value.recovered });
+          if (r.ok) observeSupersededRecovery(at, r.value);
           return;
         }
         set({
@@ -119,7 +128,10 @@ export function refreshFacts(): Promise<void> {
       if (facts.setup?.engine.installed && sandbox?.kind !== "plan" && sandbox?.code !== "settings_link") {
         // The full plan can fail on its sandbox policy before inspecting the guard settings.
         const answer = await api.sandboxPlan(true, selected ?? undefined).then(parseSandboxPlan, () => undefined);
-        if (!live()) return;
+        if (!live()) {
+          if (answer?.ok) observeSupersededRecovery(at, answer.value);
+          return;
+        }
         if (answer?.ok) {
           guardPlan = answer.value;
           set({
@@ -137,7 +149,14 @@ export function refreshFacts(): Promise<void> {
       }
       set({ settled: true, hookRepairPending, hookPreviewPending: false });
     })
-    .finally(() => { if (flight === run) flight = null; });
+    .finally(() => {
+      if (flight !== run) return;
+      flight = null;
+      if (refreshAfterRecovery) {
+        refreshAfterRecovery = false;
+        void refreshFacts();
+      }
+    });
   flight = run;
   runningProject = selected;
   set({ hookPreviewPending: true });

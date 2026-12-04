@@ -109,9 +109,14 @@ impl App {
             Err(std::sync::TryLockError::WouldBlock) => return Err(fail("sandbox_in_use", "a run, a terminal or an install is starting")),
         };
         // A crashed apply is finished first; if that changed the file, the consent below no longer matches.
-        if self.sandbox_recover().is_some_and(|r| r.reason == Some("doctor_interrupted")) {
+        let blocked_recovery = match self.sandbox_recover().and_then(|r| r.reason) {
+            Some("doctor_interrupted") => Some(("doctor_interrupted", "the interrupted change still needs a completed engine self-check")),
+            Some("journal_unreadable") => Some(("journal_unreadable", "the recovery journal is unreadable")),
+            _ => None,
+        };
+        if let Some((code, detail)) = blocked_recovery {
             let _ = self.consents.take(token, sandbox::ID, "", std::time::Instant::now());
-            return Err(fail("doctor_interrupted", "the interrupted change still needs a completed engine self-check"));
+            return Err(fail(code, detail));
         }
         let prep = match self.sandbox_offer(include_sandbox, project_id) {
             Offer::Plan(p) => p,

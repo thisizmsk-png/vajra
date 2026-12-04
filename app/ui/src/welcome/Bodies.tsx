@@ -230,13 +230,14 @@ export function SafetyBody({ sandbox, missingSafetyAssets, warnings = [], guardO
   // On. An applied change folds itself under "What changed" (G1, vajra-87), so it no longer reads like one to approve.
   const [applied, setApplied] = useState(false);
   const [appliedGuardOnly, setAppliedGuardOnly] = useState(false);
-  const recoveryNeedsVerify = recovered?.outcome === "broken";
+  const recoveryNeedsVerify = recovered?.outcome === "broken" ||
+    (recovered?.outcome === "rolled_back" && recovered.reason === "recovered" && recovered.guardOnly === true);
   const guardOnly = guardOff || (last?.guardOnly ?? (recoveryNeedsVerify ? recovered.guardOnly === true : appliedGuardOnly));
+  if (recovered?.reason === "doctor_interrupted" || recovered?.reason === "journal_unreadable") {
+    return <><Recovered r={recovered} /><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
+  }
   if (failedHooks?.fix_reason === "managed_hook_policy" || failedHooks?.fix_reason === "project_hook_settings") {
     return <><Text variant="body-sm">{failedHooks.detail}</Text><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
-  }
-  if (recovered?.reason === "doctor_interrupted") {
-    return <><Recovered r={recovered} /><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
   }
   if (recoveryPending) {
     return <><Text variant="body-sm">{C.safety.recoveryPendingWhy}</Text><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;

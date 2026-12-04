@@ -1659,6 +1659,8 @@ export const S = {
       broken: "The change couldn't be confirmed or undone. Restore your settings file from the copy below.",
     } as Record<string, string>,
     settingsChanged: "The settings file changed during the check. Your newer changes were left alone. Review the change again.",
+    journalUnreadable: "Vajra couldn’t read the Safety recovery journal.",
+    moveUnreadableJournal: "Close all agent sessions and runs. In Vajra’s data folder, open sandbox-backups and move pending.json to a safe location. Keep your settings and backups, then check again.",
     doctorInterrupted: "Vajra's check did not finish. Check again to retry verification.",
     restoreInterrupted: "If the check keeps failing, close any open agent sessions, copy the saved backup over ~/.claude/settings.json, then check again.",
     doctorLines: "What Vajra's check reported",
@@ -1687,6 +1689,7 @@ export const S = {
     refused: {
       consent_required: "The settings file changed or the approval expired. Review the change again.",
       doctor_interrupted: "Vajra's check did not finish. Review the change again to retry verification.",
+      journal_unreadable: "Vajra couldn’t read the Safety recovery journal. Check Safety for recovery instructions.",
       sandbox_in_use: "A run, session or terminal opened. Close them, then review again.",
       setup_running: "The change is already being applied.",
     } as Record<string, string>,

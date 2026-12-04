@@ -439,6 +439,22 @@ describe("Settings > Providers > OS sandbox", () => {
     expect(panel.queryByText(C.doctorInterrupted)).toBeNull();
   });
 
+  it("shows how to preserve an unreadable journal and retries after it is moved", async () => {
+    let unreadable = true;
+    setTransport(fakeIpc({ sandbox_plan: () => ({
+      ...PLAN, plan: { ...PLAN.plan, changes: [] }, recovery_pending: unreadable,
+      ...(unreadable ? { recovered: { outcome: "broken", reason: "journal_unreadable" } } : {}),
+    }) }).transport);
+    render(<SandboxPanel />);
+    expect(await screen.findByText(C.journalUnreadable)).toBeTruthy();
+    expect(screen.getByText(C.moveUnreadableJournal)).toBeTruthy();
+    expect(screen.queryByText(C.state.on)).toBeNull();
+    unreadable = false;
+    fireEvent.click(screen.getByRole("button", { name: C.checkAgain }));
+    expect(await screen.findByText(C.state.on)).toBeTruthy();
+    expect(screen.queryByText(C.journalUnreadable)).toBeNull();
+  });
+
   it("shows pending recovery after Settings remounts while recovery is busy", async () => {
     let phase: "interrupted" | "busy" | "unresolved" | "done" = "interrupted";
     const ipc = fakeIpc({ sandbox_plan: () => ({

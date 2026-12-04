@@ -7,7 +7,7 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { Button, Text } from "../../../components/ui/base";
 import { S } from "../../../strings";
 import { api, isIpcError } from "../../ipc";
-import { diffLines, isHookNote, parseSandboxPlan, parseSandboxResult, sandboxRecovery, sandboxRecoveryPending } from "../../sandboxContract";
+import { diffLines, isHookNote, parseSandboxPlan, parseSandboxResult, sandboxRecovery, sandboxRecoveryNeedsRetry, sandboxRecoveryPending } from "../../sandboxContract";
 import type { SandboxAnswer, SandboxPlan, SandboxResult, SandboxWarning } from "../../sandboxContract";
 import { noteSandboxApply, useFacts } from "../../welcome/facts";
 import { LoadingRows, Problem, problemDetail } from "../states";
@@ -206,6 +206,12 @@ export function SandboxWarnings({ warnings }: { warnings: SandboxWarning[] }) {
 /** How an apply a crash cut short was finished, before this plan was read. Welcome and Settings show it from
  *  `useSandboxPlan`'s `recovered`. */
 export function Recovered({ r }: { r: SandboxResult }) {
+  if (r.reason === "journal_unreadable") return (
+    <div role="status">
+      <Text variant="body-sm">{C.journalUnreadable}</Text>
+      <Text variant="body-sm" muted>{C.moveUnreadableJournal}</Text>
+    </div>
+  );
   if (r.reason === "doctor_interrupted") return (
     <div role="status">
       <Text variant="body-sm">{C.doctorInterrupted}</Text>
@@ -250,7 +256,7 @@ export function SandboxPanel() {
   const sb = useSandboxPlan();
   // The session's last apply, shared with the setup Safety step: after a broken one the chip never reads On.
   const last = useFacts(false).sandboxLastApply?.result.outcome ?? null;
-  const recoveryInterrupted = sb.recovered?.reason === "doctor_interrupted";
+  const recoveryInterrupted = sandboxRecoveryNeedsRetry(sb.recovered);
   const recoveryPending = sb.pending || recoveryInterrupted;
   const state = recoveryInterrupted ? "failed" : recoveryPending ? "unknown" : sandboxState(sb.answer, last);
   // Once an apply ran, the sheet stays so its result (the check's lines, the backup, the restart note) is still there

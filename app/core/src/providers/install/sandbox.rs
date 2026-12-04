@@ -1559,10 +1559,14 @@ pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<
 pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor, check_project_hooks: &dyn Fn(&str) -> Result<(), SetupHookError>) -> Option<Applied> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = data.join(BACKUPS);
-    let bytes = fsx::read_nofollow_capped(&dir.join(JOURNAL), ENGINE_CAP).ok()?;
+    let unreadable = || Applied { guard_only: false, outcome: "broken", reason: Some("journal_unreadable"), backup: None, doctor: None };
+    let bytes = match fsx::read_nofollow_capped(&dir.join(JOURNAL), ENGINE_CAP) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(unreadable()),
+    };
     let Ok(j) = serde_json::from_slice::<Journal>(&bytes) else {
-        clear_journal(data);
-        return None;
+        return Some(unreadable());
     };
     let path = home.join(SETTINGS);
     let owner = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path).ok();
