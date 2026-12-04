@@ -10,7 +10,7 @@ import { api, onTransportReset } from "../ipc";
 import type { Preflight } from "../ipc";
 import { parseProviderList } from "../providerContract";
 import type { ProviderInfo } from "../providerContract";
-import { parseSandboxPlan, sandboxRecovery } from "../sandboxContract";
+import { parseSandboxPlan, sandboxRecovery, sandboxRecoveryPending } from "../sandboxContract";
 import type { SandboxAnswer, SandboxResult } from "../sandboxContract";
 import { parseSetupList } from "../setupContract";
 import type { SetupList } from "../setupContract";
@@ -39,8 +39,8 @@ export interface Facts {
   hookRepairPending: boolean;
   /** The last full preview found machine-wide sandbox edits. Unread previews do not clear it during project checks. */
   sandboxRepairPending: boolean;
-  /** True for an unfinished journal, null while the core cannot establish whether recovery is pending. */
-  sandboxRecoveryPending: boolean | null;
+  /** An unfinished journal or a recovery status the core could not establish. */
+  sandboxRecoveryPending: boolean;
   /** The first plan can finish a crashed apply; retain that outcome until a successful apply supersedes it. */
   sandboxRecovered: SandboxResult | null;
   /** The last apply from this app, kept while it was not applied (L9): a later plan alone can read On after it. */
@@ -105,7 +105,7 @@ export function refreshFacts(): Promise<void> {
           sandbox: r.ok ? r.value : null,
           hookRepairPending: r.ok && r.value.kind === "plan" ? r.value.plan.blocks.includes("hooks") : facts.hookRepairPending,
           sandboxRepairPending: r.ok && r.value.kind === "plan" ? r.value.plan.blocks.includes("sandbox") : facts.sandboxRepairPending,
-          sandboxRecoveryPending: r.ok && r.value.recoveryPending !== undefined ? r.value.recoveryPending : facts.sandboxRecoveryPending,
+          sandboxRecoveryPending: r.ok ? sandboxRecoveryPending(facts.sandboxRecoveryPending, r.value) : facts.sandboxRecoveryPending,
           sandboxRecovered: r.ok ? sandboxRecovery(facts.sandboxRecovered, r.value) : facts.sandboxRecovered,
         });
         return r.ok ? r.value : undefined;
@@ -123,7 +123,7 @@ export function refreshFacts(): Promise<void> {
         if (answer?.ok) {
           guardPlan = answer.value;
           set({
-            sandboxRecoveryPending: answer.value.recoveryPending === undefined ? facts.sandboxRecoveryPending : answer.value.recoveryPending,
+            sandboxRecoveryPending: sandboxRecoveryPending(facts.sandboxRecoveryPending, answer.value),
             sandboxRecovered: sandboxRecovery(facts.sandboxRecovered, answer.value),
           });
         }

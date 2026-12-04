@@ -56,6 +56,11 @@ export function parseSandboxPlan(v: unknown): ParseResult<SandboxAnswer> {
   return { ok: true, value: { kind: "plan", plan: { settings: p.settings, policy: p.policy, hooks, exists: p.exists, changes, blocks, warnings, hash: p.hash }, busy: v.busy === true, ...extra } };
 }
 
+/** A missing field carries no new evidence. An explicit null means the core could not check. */
+export function sandboxRecoveryPending(previous: boolean, answer: SandboxAnswer): boolean {
+  return answer.recoveryPending === undefined ? previous : answer.recoveryPending !== false;
+}
+
 /** Keep the last outcome unless a new result arrives or the core confirms an interrupted recovery no longer exists. */
 export function sandboxRecovery(previous: SandboxResult | null, answer: SandboxAnswer): SandboxResult | null {
   return answer.recovered ?? (answer.recoveryPending === false && previous?.reason === "doctor_interrupted" ? null : previous);

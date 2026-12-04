@@ -7,7 +7,7 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { Button, Text } from "../../../components/ui/base";
 import { S } from "../../../strings";
 import { api, isIpcError } from "../../ipc";
-import { diffLines, isHookNote, parseSandboxPlan, parseSandboxResult, sandboxRecovery } from "../../sandboxContract";
+import { diffLines, isHookNote, parseSandboxPlan, parseSandboxResult, sandboxRecovery, sandboxRecoveryPending } from "../../sandboxContract";
 import type { SandboxAnswer, SandboxPlan, SandboxResult, SandboxWarning } from "../../sandboxContract";
 import { noteSandboxApply, useFacts } from "../../welcome/facts";
 import { LoadingRows, Problem, problemDetail } from "../states";
@@ -28,18 +28,18 @@ type Sheet =
  *  how an interrupted change was finished: the core reports it on one plan only (usually this hook's first), so it is
  *  kept here for the screen to show, through later reloads. */
 export function useSandboxPlan(on = true) {
-  const [s, setS] = useState<{ answer: SandboxAnswer | null; error: string; recovered: SandboxResult | null }>({ answer: null, error: "", recovered: null });
+  const [s, setS] = useState<{ answer: SandboxAnswer | null; error: string; recovered: SandboxResult | null; pending: boolean }>({ answer: null, error: "", recovered: null, pending: false });
   const reload = useCallback((): Promise<void> => api.sandboxPlan().then((v) => {
     const r = parseSandboxPlan(v);
     setS((prev) => r.ok
-      ? { answer: r.value, error: "", recovered: sandboxRecovery(prev.recovered, r.value) }
-      : { answer: null, error: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable, recovered: prev.recovered });
-  }, (e) => setS((prev) => ({ answer: null, error: problemDetail(e), recovered: prev.recovered }))), []);
+      ? { answer: r.value, error: "", recovered: sandboxRecovery(prev.recovered, r.value), pending: sandboxRecoveryPending(prev.pending, r.value) }
+      : { ...prev, answer: null, error: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable });
+  }, (e) => setS((prev) => ({ ...prev, answer: null, error: problemDetail(e) }))), []);
   useEffect(() => { if (on) void reload(); }, [on, reload]);
   /** After an apply from this screen: a successful one supersedes a retained recovery failure (codex-327); any other
    *  keeps it. Then the plan is read again. */
   const afterApply = useCallback((r: SandboxResult): Promise<void> => {
-    if (r.outcome === "applied") setS((prev) => ({ ...prev, recovered: null }));
+    if (r.outcome === "applied") setS((prev) => ({ ...prev, recovered: null, pending: false }));
     return reload();
   }, [reload]);
   return { ...s, reload, afterApply };
@@ -250,8 +250,9 @@ export function SandboxPanel() {
   const sb = useSandboxPlan();
   // The session's last apply, shared with the setup Safety step: after a broken one the chip never reads On.
   const last = useFacts(false).sandboxLastApply?.result.outcome ?? null;
-  const recoveryPending = sb.recovered?.reason === "doctor_interrupted";
-  const state = sandboxState(sb.answer, recoveryPending ? "broken" : last);
+  const recoveryInterrupted = sb.recovered?.reason === "doctor_interrupted";
+  const recoveryPending = sb.pending || recoveryInterrupted;
+  const state = recoveryInterrupted ? "failed" : recoveryPending ? "unknown" : sandboxState(sb.answer, last);
   // Once an apply ran, the sheet stays so its result (the check's lines, the backup, the restart note) is still there
   // after the refreshed state reads On.
   const [applied, setApplied] = useState(false);
@@ -266,7 +267,8 @@ export function SandboxPanel() {
         <Text variant="body-sm" muted>{C.lede}</Text>
         {/* No second retry box on the page: "Review the change" below reads the plan again. */}
         {sb.error && <Text variant="body-sm" muted>{`${C.failed} ${sb.error}`}</Text>}
-        {sb.recovered && <Recovered r={sb.recovered} />}
+        {sb.recovered && (!recoveryPending || recoveryInterrupted) && <Recovered r={sb.recovered} />}
+        {recoveryPending && !recoveryInterrupted && <Text variant="body-sm">{S.welcome.safety.recoveryPendingWhy}</Text>}
         {state === "on" && !applied && sb.answer?.kind === "plan" && <SandboxWarnings warnings={sb.answer.plan.warnings} />}
         {recoveryPending
           ? <Button size="sm" onClick={() => void sb.reload()}>{C.checkAgain}</Button>

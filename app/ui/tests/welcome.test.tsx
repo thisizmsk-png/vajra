@@ -772,6 +772,27 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
   });
 
+  it("keeps the normal Launch route in Setup after recovery is interrupted on restart", async () => {
+    let interrupted = true;
+    const backup = "/data/sandbox-backups/settings-7.json";
+    boot({ ...ALL_READY, listed: true, extra: {
+      sandbox_plan: () => ({ ...SBX_ON, recovery_pending: interrupted, recovered: interrupted
+        ? { outcome: "broken", reason: "doctor_interrupted", backup, guard_only: true }
+        : { outcome: "applied", reason: "recovered", guard_only: true } }),
+    } }, `#/p/${P}/launch`);
+    expect(await screen.findByText(S.sandbox.doctorInterrupted)).toBeTruthy();
+    await act(() => refreshFacts());
+    expect(screen.getByRole("heading", { name: W.title })).toBeTruthy();
+    expect(screen.getByText(S.sandbox.backup(backup))).toBeTruthy();
+    expect(screen.getByText(S.sandbox.restoreInterrupted)).toBeTruthy();
+    expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
+
+    interrupted = false;
+    fireEvent.click(screen.getByRole("button", { name: W.retry }));
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(screen.queryByText(S.sandbox.doctorInterrupted)).toBeNull();
+  });
+
   it("keeps cold-start Setup pending until a busy guard recovery finishes", async () => {
     let pending: boolean | undefined = true;
     boot({ ...ALL_READY, extra: {

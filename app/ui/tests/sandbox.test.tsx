@@ -439,6 +439,37 @@ describe("Settings > Providers > OS sandbox", () => {
     expect(panel.queryByText(C.doctorInterrupted)).toBeNull();
   });
 
+  it("shows pending recovery after Settings remounts while recovery is busy", async () => {
+    let phase: "interrupted" | "busy" | "unresolved" | "done" = "interrupted";
+    const ipc = fakeIpc({ sandbox_plan: () => ({
+      ...PLAN, busy: phase === "busy", plan: { ...PLAN.plan, changes: [] },
+      recovery_pending: phase === "unresolved" ? null : phase !== "done",
+      ...(phase === "interrupted" ? { recovered: { outcome: "broken", reason: "doctor_interrupted", guard_only: true } }
+        : phase === "done" ? { recovered: { outcome: "applied", reason: "recovered", guard_only: true } } : {}),
+    }) });
+    setTransport(ipc.transport);
+    const first = render(<SandboxPanel />);
+    expect(await screen.findByText(C.doctorInterrupted)).toBeTruthy();
+    first.unmount();
+
+    phase = "busy";
+    render(<SandboxPanel />);
+    const panel = within(screen.getByRole("region", { name: C.title }));
+    expect(await panel.findByText(S.welcome.safety.recoveryPendingWhy)).toBeTruthy();
+    expect(panel.queryByText(C.state.on)).toBeNull();
+    expect(panel.queryByRole("button", { name: C.review })).toBeNull();
+    phase = "unresolved";
+    fireEvent.click(panel.getByRole("button", { name: C.checkAgain }));
+    await waitFor(() => expect(ipc.calls.filter(({ cmd }) => cmd === "sandbox_plan")).toHaveLength(3));
+    expect(panel.queryByText(C.state.on)).toBeNull();
+
+    phase = "done";
+    fireEvent.click(panel.getByRole("button", { name: C.checkAgain }));
+    expect(await panel.findByText(C.state.on)).toBeTruthy();
+    expect(panel.getByText(C.guardApplied)).toBeTruthy();
+    expect(panel.queryByRole("button", { name: C.checkAgain })).toBeNull();
+  });
+
   it("offers a read-only retry when crash recovery is waiting for a complete doctor result", async () => {
     let complete = false;
     const backup = "/data/sandbox-backups/settings-7.json";
