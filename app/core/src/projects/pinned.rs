@@ -87,6 +87,16 @@ impl Pinned {
         crate::control::fsx::DirHandle::from_file(File::from(self.0.try_clone()?)).raw_names()
     }
 
+    /// At most `max` entry names as bytes, and whether there were more (`DirHandle::raw_names_up_to`).
+    pub fn raw_names_up_to(&self, max: usize) -> io::Result<(Vec<Vec<u8>>, bool)> {
+        crate::control::fsx::DirHandle::from_file(File::from(self.0.try_clone()?)).raw_names_up_to(max)
+    }
+
+    /// Open the regular file `name` in this folder for reading, never through a link and never waiting on a FIFO.
+    pub fn open_file(&self, name: &str) -> io::Result<File> {
+        self.openat(name, libc::O_RDONLY, 0)
+    }
+
     fn openat(&self, name: &str, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
         let n = cstr(name)?;
         // SAFETY: the directory descriptor and name are valid; the result is owned immediately.

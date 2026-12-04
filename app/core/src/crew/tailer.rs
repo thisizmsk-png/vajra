@@ -26,6 +26,8 @@ pub struct Chunk {
     pub lines: Vec<String>,
     /// The file shrank or was replaced since the last poll.
     pub truncated: bool,
+    /// A full read may have stopped at the cap instead of EOF.
+    pub may_have_more: bool,
 }
 
 pub struct Tailer {
@@ -38,9 +40,29 @@ pub struct Tailer {
     skipping: bool,
 }
 
+/// Where a tail has read up to: the end of its last whole line, the file it read, and whether it is inside a record it
+/// is skipping. A tailer dropped and made again from this reads only what came after (PR 340 review).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TailPos {
+    offset: u64,
+    ino: Option<u64>,
+    skipping: bool,
+}
+
 impl Tailer {
     pub fn new(allow: Allowlist, path: PathBuf) -> Self {
         Self { allow, path, offset: 0, ino: None, partial: Vec::new(), skipping: false }
+    }
+
+    /// The position to resume from. A partial last line is not counted: it is read again, whole, once it ends.
+    pub fn position(&self) -> TailPos {
+        TailPos { offset: self.offset - self.partial.len() as u64, ino: self.ino, skipping: self.skipping }
+    }
+
+    /// Start at `pos` instead of byte 0. A file that shrank or was replaced since still restarts from 0 (`poll`).
+    pub fn resume_at(mut self, pos: TailPos) -> Self {
+        (self.offset, self.ino, self.skipping) = (pos.offset, pos.ino, pos.skipping);
+        self
     }
 
     pub fn poll(&mut self) -> io::Result<Chunk> {
@@ -68,6 +90,7 @@ impl Tailer {
         file.seek(SeekFrom::Start(self.offset))?;
         let mut buf = Vec::new();
         let n = file.take(READ_CAP).read_to_end(&mut buf)?;
+        chunk.may_have_more = n as u64 == READ_CAP;
         self.offset += n as u64;
         let mut rest = buf.as_slice();
         while let Some(i) = rest.iter().position(|&b| b == b'\n') {
@@ -116,19 +139,37 @@ pub struct Transcript {
     cwd: Option<String>,
     /// The model of the first assistant record: what the Claude worker reports it ran on.
     model: Option<String>,
+    /// Also cut credential fields and key-shaped strings from every line (`redact::scrub_secrets`).
+    scrub: bool,
 }
 
 impl Transcript {
     pub fn new(tailer: Tailer, redactor: Redactor) -> Self {
-        Self { tailer, redactor, unrecognized: false, prompt_first_line: None, git_branch: None, cwd: None, model: None }
+        Self { tailer, redactor, unrecognized: false, prompt_first_line: None, git_branch: None, cwd: None, model: None, scrub: false }
+    }
+
+    /// Scrub credentials and key-shaped strings too, after the nonces (bhishma on #300, L3: a Run lead's tool results
+    /// can carry an environment dump or file contents, and its lines reach the Director-General).
+    pub fn scrubbing_secrets(mut self) -> Self {
+        self.scrub = true;
+        self
     }
 
     /// The steer nonce rotates on resume: later lines redact the new one too.
+    /// Where the tail has read up to (`Tailer::position`).
+    pub fn position(&self) -> TailPos {
+        self.tailer.position()
+    }
+
     pub fn absorb(&mut self, redactor: &Redactor) {
         self.redactor.absorb(redactor);
     }
 
     pub fn poll(&mut self) -> io::Result<Vec<StreamLine>> {
+        self.poll_with_backlog().map(|(lines, _)| lines)
+    }
+
+    fn poll_with_backlog(&mut self) -> io::Result<(Vec<StreamLine>, bool)> {
         let chunk = self.tailer.poll()?;
         if chunk.truncated {
             self.unrecognized = false;
@@ -154,16 +195,21 @@ impl Transcript {
             }
             out.extend(self.clean(StreamLine { kind: LineKind::Raw, text: line.clone() }));
         }
-        Ok(out)
+        Ok((out, chunk.may_have_more))
     }
 
     /// Poll and push each line to `bus` under `stream`; returns lines pushed.
     pub fn pump(&mut self, bus: &Bus, stream: &str) -> io::Result<usize> {
-        let lines = self.poll()?;
+        self.pump_with_backlog(bus, stream).map(|(count, _)| count)
+    }
+
+    /// Push one capped read and report whether another poll may still have bytes to read.
+    pub(crate) fn pump_with_backlog(&mut self, bus: &Bus, stream: &str) -> io::Result<(usize, bool)> {
+        let (lines, may_have_more) = self.poll_with_backlog()?;
         for l in &lines {
             bus.push(stream, &l.display()).map_err(io::Error::other)?;
         }
-        Ok(lines.len())
+        Ok((lines.len(), may_have_more))
     }
 
     pub fn format_unrecognized(&self) -> bool {
@@ -209,15 +255,20 @@ impl Transcript {
         if self.prompt_first_line.is_none()
             && let Some(p) = record::user_prompt(v)
         {
-            self.prompt_first_line = p.lines().next().map(|l| self.redactor.clean(l));
+            self.prompt_first_line = p.lines().next().map(|l| self.clean_text(l));
         }
+    }
+
+    fn clean_text(&self, t: &str) -> String {
+        let s = self.redactor.clean(t);
+        if self.scrub { super::redact::scrub_secrets(&s) } else { s }
     }
 
     /// Multi-line text becomes one StreamLine per line, each cleaned.
     fn clean(&self, l: StreamLine) -> Vec<StreamLine> {
         l.text
             .split('\n')
-            .map(|t| StreamLine { kind: l.kind, text: self.redactor.clean(t) })
+            .map(|t| StreamLine { kind: l.kind, text: self.clean_text(t) })
             .filter(|s| !s.text.is_empty())
             .collect()
     }

@@ -159,6 +159,39 @@ fn resuming_one_session_rotates_only_its_nonce() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// bhishma on #308, N2: launch, resume, app restart, resume. The launch nonce (two rotations old, known only from
+/// before the restart) is still redacted; the live nonce is the newest; the retired file is private and bounded.
+#[test]
+fn a_launch_nonce_stays_redacted_across_two_resumes_with_a_restart_between() {
+    let (mut s, dir) = two();
+    let launch = s.nonce(A).unwrap().to_string();
+    s.resume_session(A).unwrap();
+    let first = s.nonce(A).unwrap().to_string();
+    drop(s);
+    // The app restarts: a fresh service, the session taken again, then resumed again.
+    let mut s = Service::open(&dir, dir.join("audit.log"), None).unwrap();
+    s.start_session(A, RUN_A).unwrap();
+    assert_eq!(s.nonce(A).unwrap(), first, "a restart keeps the live nonce");
+    s.resume_session(A).unwrap();
+    let live = s.nonce(A).unwrap().to_string();
+    assert!(live != first && live != launch);
+    let clean = s.redactor().clean(&format!("launch {launch} first {first} live {live}"));
+    assert!(!clean.contains(&launch) && !clean.contains(&first) && !clean.contains(&live), "{clean}");
+    // The file is 0600 and holds only rotated-out nonces, never the live one.
+    use std::os::unix::fs::PermissionsExt;
+    let root = dir.join("control").join(A);
+    let f = root.join(nonce::RETIRED_FILE);
+    assert_eq!(fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(nonce::read_retired(&root), vec![launch.clone(), first.clone()]);
+    for _ in 0..nonce::RETIRED_PER_SESSION + 3 {
+        s.resume_session(A).unwrap();
+    }
+    let kept = nonce::read_retired(&root);
+    assert_eq!(kept.len(), nonce::RETIRED_PER_SESSION, "bounded");
+    assert!(!kept.contains(&s.nonce(A).unwrap().to_string()));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 // ------------------------------------------------------------ ADR-15 2.3: a Director-General is bound to its project
 
 const PA: &str = "k_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

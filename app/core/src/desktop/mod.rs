@@ -369,6 +369,9 @@ pub struct App {
     /// Each run's own Run lead transcript by session id, tailed into stream `rl-<session_id>`. Apart from
     /// `transcripts`, so no worker lookup ever finds one.
     lead_transcripts: Mutex<HashMap<String, Transcript>>,
+    /// Where an ended run's dropped Run lead tailer had read up to, by session id (PR 340 review): a resume of that run
+    /// reuses the session id and the stream, so its new tailer starts here and never pushes the old thread again.
+    lead_positions: Mutex<HashMap<String, crate::crew::tailer::TailPos>>,
     /// Held from the caps check until the run is recorded, so two Start clicks
     /// (or two projects at once) cannot both pass the check on the same count.
     launching: Mutex<()>,
@@ -581,6 +584,7 @@ impl App {
             sweeping: Mutex::new(std::collections::HashSet::new()),
             transcripts: Mutex::new(HashMap::new()),
             lead_transcripts: Mutex::new(HashMap::new()),
+            lead_positions: Mutex::new(HashMap::new()),
             launching: Mutex::new(()),
             limits: Mutex::new(caps::RunLimits::default()),
             run_workers: Mutex::new(HashMap::new()),
@@ -1174,6 +1178,23 @@ impl App {
         // bounded by the runs still going. The run itself stays in `runs` for its crew view.
         let runs = lock(&self.runs);
         lock(&self.run_workers).retain(|s, _| runs.contains_key(s) && self.sup.is_running(s).unwrap_or(false));
+        // Give ended Run leads one bounded read per reap until their transcripts are drained and their tailers drop.
+        let done: Vec<Run> = runs
+            .iter()
+            .filter(|(s, r)| !self.sup.is_running(s).unwrap_or(false) && lock(&self.lead_transcripts).contains_key(&r.session_id))
+            .map(|(_, r)| r.clone())
+            .collect();
+        // A position is kept only while its run is (its crew view or a resume may still need it).
+        lock(&self.lead_positions).retain(|sid, _| runs.values().any(|r| &r.session_id == sid));
+        drop(runs);
+        for r in done {
+            let _ = self.pump_run_lead(&r);
+        }
+    }
+
+    /// Whether this run's PTY is still going.
+    fn run_is_live(&self, run: &Run) -> bool {
+        lock(&self.runs).iter().any(|(s, r)| r.session_id == run.session_id && self.sup.is_running(s).unwrap_or(false))
     }
 
     /// Take the control session, build the argv with its nonce, spawn. A
@@ -2116,11 +2137,33 @@ impl App {
         // Every live control nonce and the retired ones (bhishma on #300, L2): a nonce a resume rotated out after an
         // app restart is known to nothing else, and the Run lead's transcript still holds it.
         red.absorb(&lock(&self.control).redactor());
+        // An ended run whose tailer was dropped (L6) already has its whole thread on the stream: reading the file again
+        // from byte 0 would only repeat it. After an app restart the stream is empty, and the file is read once more.
+        let live = self.run_is_live(run);
         let mut map = lock(&self.lead_transcripts);
-        let tr = map.entry(run.session_id.clone()).or_insert_with(|| Transcript::new(Tailer::new(allow, path), Redactor::default()));
+        if !live && !map.contains_key(&run.session_id) && self.bus.tail(&stream, 0, 1).head_seq > 0 {
+            return Ok(());
+        }
+        // A resumed run whose tailer the reaper dropped picks up where that tailer stopped (PR 340 review).
+        let tr = map.entry(run.session_id.clone()).or_insert_with(|| {
+            let t = Tailer::new(allow, path);
+            let t = match lock(&self.lead_positions).remove(&run.session_id) {
+                Some(p) => t.resume_at(p),
+                None => t,
+            };
+            Transcript::new(t, Redactor::default()).scrubbing_secrets()
+        });
         tr.absorb(&red);
-        if let Err(e) = tr.pump(&self.bus, &stream) {
-            self.note("transcript_read_failed", &[("kind", e.kind() as u64)]);
+        let may_have_more = match tr.pump_with_backlog(&self.bus, &stream) {
+            Ok((_, may_have_more)) => may_have_more,
+            Err(e) => {
+                self.note("transcript_read_failed", &[("kind", e.kind() as u64)]);
+                false
+            }
+        };
+        if !live && !may_have_more {
+            lock(&self.lead_positions).insert(run.session_id.clone(), tr.position());
+            map.remove(&run.session_id);
         }
         Ok(())
     }
