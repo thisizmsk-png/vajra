@@ -1720,6 +1720,10 @@ impl App {
         let campaign = input.campaign.clone().unwrap_or_else(|| format!("deliver-{run_id}"));
         let workers = input.max_in_flight;
         let engine = self.chosen_engine(input.provider.as_deref())?;
+        // Re-check on #303: a Codex Lead writes its project, which the gate refuses when that holds Vajra's own folders.
+        if engine == Engine::Codex && crate::adapter::codex_gate::project_holds_vajra(&cwd, &self.home, &self.data) {
+            return Err(fail("codex_project_holds_vajra", "Codex can't run in this folder: it holds Vajra's own folders. Pick a project folder inside your home folder."));
+        }
         let check: std::cell::RefCell<Option<LeadCheck>> = std::cell::RefCell::new(None);
         let pending = PendingMarker::new(&self.lead_markers);
         let r = self.launch_engine(engine, &session_id, &run_id, &campaign, &cwd, |n| {

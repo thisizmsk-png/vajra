@@ -6510,6 +6510,20 @@ fn codex_lead(t: &Tmp) -> (App, String, LeadCheck) {
     (app, stream, c)
 }
 
+/// Re-check on #303: a Codex start whose project folder holds Vajra's folders (here the test root, holding the home and
+/// the data folder, and the home) is refused before any launch with an id the UI can map.
+#[test]
+fn a_codex_start_in_a_folder_holding_vajras_folders_says_so() {
+    let t = Tmp::new();
+    let app = t.app();
+    let input = |p: &str| RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: Some(p.into()) };
+    for cwd in [t.0.clone(), t.home()] {
+        let e = app.start_run(input("codex"), &cwd.to_string_lossy()).unwrap_err();
+        assert_eq!(code(&e), "codex_project_holds_vajra", "{cwd:?}: {e}");
+    }
+    assert!(lock(&app.runs).is_empty(), "nothing launched");
+}
+
 /// Write a session file for the Lead's project into the temp home's Codex folder, with one `turn_context` whose
 /// file-system entries are `entries` and whose sandbox is `sandbox` (S12's shapes).
 fn lead_rollout(t: &Tmp, c: &LeadCheck, name: &str, sandbox: &str, entries: &str) {
