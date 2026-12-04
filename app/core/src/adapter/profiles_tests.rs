@@ -704,19 +704,23 @@ fn want() -> CodexWant {
     CodexWant { cwd: WT.into(), ticket_tmp: TMP.into(), network: false, deny: deny().to_vec() }
 }
 
-/// 6k: a session where a Vajra dir is readable never runs: no entry, a `read` entry or a `write` entry all fail.
+/// 6k: a session where a Vajra dir is readable never runs: no entry, a `read` entry or a `write` entry all fail, for the
+/// state folder and the app data folder alike (bhishma #303 L6: the data folder is read back, not only gated).
 #[test]
 fn the_read_back_refuses_a_session_that_can_read_a_vajra_dir() {
     let good = rollout(good_sandbox(), &[WT, TMP], "never");
     assert_eq!(check_codex_applied(&good, &want()), Ok(()));
-    let entry = |a: &str| format!("{{\"access\":\"{a}\",\"path\":{{\"path\":\"{}\",\"type\":\"path\"}}}}", DENY[0]);
-    let deny_entry = entry("deny");
-    assert!(good.contains(&deny_entry), "{good}");
-    for (bad, why) in [(good.replace(&format!("{deny_entry},"), ""), "no entry"), (good.replace(&deny_entry, &entry("read")), "read"), (good.replace(&deny_entry, &entry("write")), "write")] {
-        let e = check_codex_applied(&bad, &want()).unwrap_err();
-        assert!(e.0.contains("Vajra dir") || e.0.contains("write entry"), "{why}: {}", e.0);
+    for dir in DENY {
+        let entry = |a: &str| format!("{{\"access\":\"{a}\",\"path\":{{\"path\":\"{dir}\",\"type\":\"path\"}}}}");
+        let deny_entry = entry("deny");
+        assert!(good.contains(&deny_entry), "{good}");
+        let gone = good.replace(&format!("{deny_entry},"), "").replace(&format!(",{deny_entry}"), "");
+        for (bad, why) in [(gone, "no entry"), (good.replace(&deny_entry, &entry("read")), "read"), (good.replace(&deny_entry, &entry("write")), "write")] {
+            let e = check_codex_applied(&bad, &want()).unwrap_err();
+            assert!(e.0.contains("Vajra dir") || e.0.contains("write entry"), "{dir} {why}: {}", e.0);
+        }
+        assert_eq!(check_codex_applied(&good.replace(&deny_entry, &entry("none")), &want()), Ok(()), "{dir}: none is as good as deny");
     }
-    assert_eq!(check_codex_applied(&good.replace(&deny_entry, &entry("none")), &want()), Ok(()), "none is as good as deny");
     // An older layout with no file-system entries can't show the dirs are locked.
     let mut v: Value = serde_json::from_str(good.lines().nth(1).unwrap()).unwrap();
     v["payload"].as_object_mut().unwrap().remove("file_system_sandbox_policy");
