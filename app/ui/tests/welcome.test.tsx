@@ -1344,6 +1344,29 @@ describe("setup: beside the Director-General's chat, never in place of it", () =
     }
   });
 
+  it.each(["guard only", "full sandbox", "unknown", "sandbox off", "sandbox edits"] as const)(
+    "holds seated Start during interrupted recovery only when required by scope and sandbox checks (%s)",
+    async (scope) => {
+      const proposal = { id: "proposal:seated", kind: "run_proposal", project_id: P, title: "A seated run", body: "Implement the plan", actions: ["start", "dismiss"],
+        seats_card: { max_in_flight: 1, seats: [{ seat: "w1", harness: "codex" }], evidence: { seat: null, trust: "guarded" } } };
+      const recovered = scope === "unknown" ? undefined : { outcome: "broken", reason: "doctor_interrupted", guard_only: scope !== "full sandbox" };
+      boot({ ...ALL_READY, listed: true, extra: {
+        preflight: { start_enabled: true, rows: [...GIT_OK, { name: "sandbox", ok: scope !== "sandbox off", checked: true, advisory: true, detail: "", fix: "" }] },
+        sandbox_plan: { ...(scope === "sandbox edits" ? SBX_OFF : SBX_ON), recovery_pending: true, recovered },
+        inbox: { count: 1, items: [proposal] },
+      } }, `#/p/${P}/orch`);
+      await screen.findByText(S.dg.setup.next.safety);
+      const card = await screen.findByRole("article", { name: S.dg.proposal });
+      expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled") === "true").toBe(scope !== "guard only");
+      if (scope === "guard only") {
+        goto(`#/p/${P}/launch?setup=1`);
+        expect(await screen.findByText(S.sandbox.doctorInterrupted)).toBeTruthy();
+        expect(screen.getByRole("button", { name: W.retry })).toBeTruthy();
+        expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+      }
+    },
+  );
+
   it("keeps seated Start available after a guard-only no-write Verify fails", async () => {
     const proposal = { id: "proposal:seated", kind: "run_proposal", project_id: P, title: "A seated run", body: "Implement the plan", actions: ["start", "dismiss"],
       seats_card: { max_in_flight: 1, seats: [{ seat: "w1", harness: "codex" }], evidence: { seat: null, trust: "guarded" } } };

@@ -687,10 +687,14 @@ pub fn hooks_disabled(home: &Path) -> bool {
     }
 }
 
+fn whole_number(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|number| number.fract() == 0.0)
+}
+
 /// Detect known whole-file rejection without claiming Claude Code accepts other settings.
 fn validate_user_settings(settings: &Map<String, Value>) -> Result<(), SetupHookError> {
     if settings.get("cleanupPeriodDays").is_some_and(|value| {
-        value.as_f64().is_none_or(|days| days < 1.0 || days.fract() != 0.0)
+        whole_number(value).is_none_or(|days| days < 1.0)
     }) {
         return Err(SetupHookError {
             code: "user_settings_invalid",
@@ -831,8 +835,8 @@ fn managed_value_restricts_guard(key: &str, value: &Value, modern_policy: Option
     match key {
         "disableAllHooks" => value.as_bool() == Some(true),
         POLICY_HELPER => value.get("path").is_some_and(Value::is_string)
-            && value.get("timeoutMs").is_none_or(|v| v.as_u64().is_some_and(|ms| ms >= 1000))
-            && value.get("refreshIntervalMs").is_none_or(|v| v.as_u64().is_some_and(|ms| ms == 0 || ms >= 60_000)),
+            && value.get("timeoutMs").is_none_or(|v| whole_number(v).is_some_and(|ms| ms >= 1000.0))
+            && value.get("refreshIntervalMs").is_none_or(|v| whole_number(v).is_some_and(|ms| ms == 0.0 || ms >= 60_000.0)),
         MANAGED_HOOKS_ONLY if modern_policy == Some(true) && value.as_str() == Some("false") => false,
         CUSTOMIZATION_LOCK => match value {
             Value::Null => false,
@@ -1111,14 +1115,25 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
                         for (key, name) in [("timeoutMs", c"timeoutMs"), ("refreshIntervalMs", c"refreshIntervalMs")] {
                             let field = field(name)?;
                             if field.is_null() { continue; }
-                            let mut number = 0_i64;
-                            // kCFNumberSInt64Type.
-                            if CFGetTypeID(field) != CFNumberGetTypeID() || CFNumberIsFloatType(field) != 0
-                                || CFNumberGetValue(field, 4, (&mut number as *mut i64).cast()) == 0
-                            {
+                            if CFGetTypeID(field) != CFNumberGetTypeID() {
                                 return Ok(Value::Null);
                             }
-                            helper.insert(key.into(), Value::from(number));
+                            let number = if CFNumberIsFloatType(field) != 0 {
+                                let mut number = 0.0_f64;
+                                // kCFNumberFloat64Type.
+                                if CFNumberGetValue(field, 6, (&mut number as *mut f64).cast()) == 0 || !number.is_finite() {
+                                    return Ok(Value::Null);
+                                }
+                                Value::from(number)
+                            } else {
+                                let mut number = 0_i64;
+                                // kCFNumberSInt64Type.
+                                if CFNumberGetValue(field, 4, (&mut number as *mut i64).cast()) == 0 {
+                                    return Ok(Value::Null);
+                                }
+                                Value::from(number)
+                            };
+                            helper.insert(key.into(), number);
                         }
                         Ok(Value::Object(helper))
                     })()
@@ -1607,12 +1622,13 @@ pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() ->
     };
     let d = verdict(home, doctor, j.guard_only, j.guard_project.as_deref(), check_project_hooks);
     let engine_matches = engine_unchanged(home, &j.engine);
-    if j.guard_only && !still_our_write(&path, &owner, &now) {
+    if !still_our_write(&path, &owner, &now) {
         clear_journal(data);
-        return Some(Applied { guard_only: true, outcome: "rolled_back", reason: Some("settings_changed"), backup: shown, created_settings: false, doctor: Some(d) });
+        let outcome = if j.guard_only { "rolled_back" } else { "broken" };
+        return Some(Applied { guard_only: j.guard_only, outcome, reason: Some("settings_changed"), backup: shown, created_settings: false, doctor: Some(d) });
     }
     if d.exit.is_none() && engine_matches {
-        let created_settings = j.before.is_none() && j.backup.is_none() && still_our_write(&path, &owner, &now);
+        let created_settings = j.before.is_none() && j.backup.is_none();
         return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("doctor_interrupted"), backup: shown, created_settings, doctor: Some(d) });
     }
     if engine_matches && (!j.guard_only || d.hooks) && d.confirms(&j.blocks) {

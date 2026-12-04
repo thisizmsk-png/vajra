@@ -764,6 +764,25 @@ fn a_recovery_keeps_an_edit_made_while_its_doctor_ran() {
 }
 
 #[test]
+fn full_recovery_timeout_reports_a_newer_save_instead_of_advising_restore() {
+    let h = Home::new();
+    let original = crashed(&h, Some(&json!({"model": "before"}))).unwrap();
+    let newer = br#"{"model":"saved during the check"}"#;
+    let result = recover(&h.home(), &h.data(), &|| {
+        std::fs::write(h.settings(), newer).unwrap();
+        Doctor::read("", None)
+    }).unwrap();
+
+    assert_eq!(result.reason, Some("settings_changed"));
+    assert!(!result.guard_only);
+    assert!(!result.created_settings);
+    assert_eq!(std::fs::read(h.settings()).unwrap(), newer);
+    assert_eq!(std::fs::read(result.backup.unwrap()).unwrap(), original);
+    assert!(!h.journal().exists());
+    assert_eq!(recovery_pending(&h.data()), Some(false));
+}
+
+#[test]
 fn recovery_keeps_an_identical_replacement_created_while_its_doctor_ran() {
     let h = Home::new();
     crashed(&h, Some(&json!({"model": "before"})));
@@ -1575,6 +1594,11 @@ fn managed_guard_only_considers_helpers_with_a_valid_shape() {
         (json!({"path": "/usr/local/bin/claude-policy", "refreshIntervalMs": 1}), false),
         (json!({"path": "/usr/local/bin/claude-policy"}), true),
         (json!({"path": "/usr/local/bin/claude-policy", "timeoutMs": 1000, "refreshIntervalMs": 0}), true),
+        (json!({"path": "/usr/local/bin/claude-policy", "timeoutMs": 5000.0, "refreshIntervalMs": 60_000.0}), true),
+        (json!({"path": "/usr/local/bin/claude-policy", "refreshIntervalMs": 0.0}), true),
+        (json!({"path": "/usr/local/bin/claude-policy", "timeoutMs": 5000.5}), false),
+        (json!({"path": "/usr/local/bin/claude-policy", "refreshIntervalMs": 60_000.5}), false),
+        (json!({"path": "/usr/local/bin/claude-policy", "refreshIntervalMs": 59_999.0}), false),
     ] {
         let policy = json!({"policyHelper": helper, "disableAllHooks": false}).as_object().unwrap().clone();
         let expected = Ok(if active { ManagedGuard::Restricted } else { ManagedGuard::HooksEnabled });

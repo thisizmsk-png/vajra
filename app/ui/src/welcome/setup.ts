@@ -79,8 +79,13 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory &&
     (!COVERED.has(r.name) || (r.name === "vajra doctor" && m.steps.engine.ready && r.checked !== false)));
   if (f.sandboxRecoveryPending) {
+    const preview = f.sandbox;
+    const guardOnlyBlocker = preview?.kind === "plan" && preview.recoveryPending === true &&
+      preview.recovered?.reason === "doctor_interrupted" && preview.recovered.guardOnly === true &&
+      sbxRow?.ok === true && sbxRow.checked !== false && !preview.plan.blocks.includes("sandbox") &&
+      (!last || last === "applied" || f.sandboxLastApply?.guardOnly === true);
     const summary = sandboxRecoveryNeedsRetry(f.sandboxRecovered) ? C.safety.recoveredBroken : C.safety.recoveryPending;
-    return { ...reStep(m, { ...m.steps.safety, kind: "warn", word: C.word.warn, summary, ready: false }), guardOff, other };
+    return { ...reStep(m, { ...m.steps.safety, kind: "warn", word: C.word.warn, summary, ready: false }), guardOff, guardOnlyBlocker, other };
   }
   if (m.steps.engine.ready && m.steps.safety.kind !== "fail" && (!hooks || hooks.checked === false) && !guardOff) {
     const guardCheck = f.pre || f.preFailed ? "unread" : "pending";
