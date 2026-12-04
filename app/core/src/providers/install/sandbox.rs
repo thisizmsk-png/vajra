@@ -652,34 +652,46 @@ pub fn hooks_disabled(home: &Path) -> bool {
 
 /// Compare every required matcher and handler using the same in-memory merge as the editable preview.
 /// Claude Code can use a linked settings file even though the editor refuses to replace it.
-pub(crate) fn check_effective_hooks(home: &Path, hooks_enabled_override: bool) -> Result<(), &'static str> {
-    let unread = "Could not read the Claude Code settings to verify that Vajra's hooks are enabled.";
-    let mut settings: Map<String, Value> = read_settings(&home.join(SETTINGS), None).map_err(|_| unread)?.unwrap_or_default();
+pub(crate) fn check_effective_hooks(home: &Path, hooks_enabled_override: bool) -> Result<(), SetupHookError> {
+    let unread = || SetupHookError { code: "user_hook_settings_unread", detail: "Could not read the Claude Code settings to verify Vajra’s hooks. Check that the file contains valid JSON and is no larger than 1 MiB.".into() };
+    let mut settings: Map<String, Value> = read_settings(&home.join(SETTINGS), None, &mut { SETTINGS_CAP }).map_err(|_| unread())?.unwrap_or_default();
     if !hooks_enabled_override && settings.get(HOOKS_OFF).is_some_and(|v| v != &Value::Bool(false) && !v.is_null()) {
-        return Err("Claude Code has disabled all hooks, including Vajra's guard.");
+        return Err(SetupHookError { code: "user_hook_settings", detail: "Claude Code has disabled all hooks, including Vajra's guard.".into() });
     }
     let expected: Value = serde_json::from_slice(Pinned::BUILT.hooks).expect("bundled Vajra hooks are JSON");
     let want = expected["hooks"].as_object().expect("bundled Vajra hooks contain event groups");
     let mut changes = Vec::new();
-    merge_hooks_with_override(&mut settings, want, &mut changes, hooks_enabled_override).map_err(|_| unread)?;
+    merge_hooks_with_override(&mut settings, want, &mut changes, hooks_enabled_override).map_err(|_| unread())?;
     if changes.is_empty() {
         Ok(())
     } else {
-        Err("The Vajra hook matchers or handlers no longer match the engine's guard settings.")
+        Err(SetupHookError { code: "user_hook_settings", detail: "The Vajra hook matchers or handlers no longer match the engine's guard settings.".into() })
     }
 }
 
 /// Project-local overrides live at the main Git checkout, including launches from a subdirectory or linked worktree.
 /// Shared settings and any older local file come from the starting directory.
 pub(crate) fn check_setup_project_hooks(cwd: &Path) -> Result<bool, SetupHookError> {
+    check_setup_project_hooks_with_version(cwd, installed_claude_version)
+}
+
+fn check_setup_project_hooks_with_version(cwd: &Path, version: impl FnOnce() -> Option<(u32, u32, u32)>) -> Result<bool, SetupHookError> {
     let root = cwd.ancestors().find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok()).unwrap_or(cwd);
     let common = crate::projects::identity::git_common_dir(root);
     let local_root = common.as_deref().filter(|dir| dir.file_name().is_some_and(|name| name == ".git"))
         .and_then(Path::parent).unwrap_or(root);
-    let mut paths = vec![local_root.join(".claude/settings.local.json")];
-    if local_root != cwd {
-        paths.push(cwd.join(".claude/settings.local.json"));
+    let root_settings = local_root.join(".claude/settings.local.json");
+    let mut paths = Vec::new();
+    if local_root != cwd && !std::fs::symlink_metadata(&root_settings).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        let version = version().ok_or_else(|| SetupHookError {
+            code: "project_hook_settings_unread",
+            detail: "Could not read the Claude Code version to locate project-local settings. Check again in Safety.".into(),
+        })?;
+        if version >= (2, 1, 211) {
+            paths.push(root_settings);
+        }
     }
+    paths.push(cwd.join(".claude/settings.local.json"));
     paths.push(cwd.join(SETTINGS));
     for path in paths {
         let unread = || SetupHookError { code: "project_hook_settings_unread", detail: format!("Could not read {} to check the project guard. Check that it is a regular JSON file no larger than 1 MiB, then check again.", path.display()) };
@@ -722,9 +734,9 @@ fn managed_value_restricts_guard(key: &str, value: &Value) -> bool {
 pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<ManagedGuard, SetupHookError> {
     let system = if cfg!(target_os = "macos") { "/Library/Application Support/ClaudeCode" } else { "/etc/claude-code" };
     let unknown = || SetupHookError { code: "managed_hook_policy_unread", detail: "Could not verify Vajra's worker guard under managed policy. Check the Claude Code version and ask your administrator to verify the policy.".into() };
-    let remote = read_settings(&home.join(".claude/remote-settings.json"), None).map_err(|_| unknown())?.unwrap_or_default();
+    let remote = read_settings(&home.join(".claude/remote-settings.json"), None, &mut { SETTINGS_CAP }).map_err(|_| unknown())?.unwrap_or_default();
     let profile = managed_guard_preferences().map_err(|_| unknown())?;
-    match managed_guard_from_sources(&remote, &profile, installed_claude_managed_merge, || file_guard_policy(Path::new(system))).map_err(|_| unknown())? {
+    match managed_guard_from_sources(&remote, &profile, || installed_claude_version().map(|version| version >= (2, 1, 242)), || file_guard_policy(Path::new(system))).map_err(|_| unknown())? {
         ManagedGuard::Restricted => Err(SetupHookError { code: "managed_hook_policy", detail: "Managed Claude Code policy may suppress Vajra's worker guard. Ask your administrator to allow Vajra's hooks.".into() }),
         guard => Ok(guard),
     }
@@ -757,19 +769,19 @@ impl ManagedGuard {
     }
 }
 
-fn installed_claude_managed_merge() -> Option<bool> {
+fn installed_claude_version() -> Option<(u32, u32, u32)> {
     use crate::vajra::{bridge, preflight};
     let dirs = preflight::path_dirs();
     let cli = preflight::find_on_path("claude", &dirs)?;
     let out = bridge::run_process_on_path(&cli, &["--version".into()], None, std::time::Duration::from_secs(5), &dirs).ok()?;
     (out.exit() == Some(0)).then_some(())?;
-    claude_managed_merge(out.stdout_whole()?)
+    claude_version(out.stdout_whole()?)
 }
 
-fn claude_managed_merge(output: &str) -> Option<bool> {
+fn claude_version(output: &str) -> Option<(u32, u32, u32)> {
     let (version, (major, minor)) = crate::providers::detect::version_of(output)?;
     let patch = version.split('.').nth(2)?.parse::<u32>().ok()?;
-    Some((major, minor, patch) >= (2, 1, 242))
+    Some((major, minor, patch))
 }
 
 fn managed_guard_from_sources(
@@ -831,8 +843,9 @@ fn file_guard_policy(system: &Path) -> Result<Map<String, Value>, ()> {
     drop_ins.sort();
     // Claude Code loads the base first, then alphabetical drop-ins. Only these top-level guard keys affect Setup.
     let mut effective = Map::new();
+    let mut remaining = SETTINGS_CAP;
     for path in std::iter::once(system.join("managed-settings.json")).chain(drop_ins) {
-        let Some(file) = read_settings(&path, Some(Map::new()))? else { continue };
+        let Some(file) = read_settings(&path, Some(Map::new()), &mut remaining)? else { continue };
         for (key, value) in file.into_iter().filter(|(key, _)| MANAGED_GUARD_KEYS.contains(&key.as_str()) || key == MANAGED_SOURCES_BEHAVIOR || key == POLICY_HELPER) {
             if let (Some(Value::Array(earlier)), Value::Array(later)) = (effective.get_mut(&key), &value) {
                 for item in later {
@@ -964,8 +977,8 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
     Ok(ManagedProfile::default())
 }
 
-fn read_settings<T: serde::de::DeserializeOwned>(path: &Path, empty_file: Option<T>) -> Result<Option<T>, ()> {
-    use std::io::{BufRead, BufReader};
+fn read_settings<T: serde::de::DeserializeOwned>(path: &Path, empty_file: Option<T>, remaining: &mut u64) -> Result<Option<T>, ()> {
+    use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
 
     let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) {
@@ -973,15 +986,17 @@ fn read_settings<T: serde::de::DeserializeOwned>(path: &Path, empty_file: Option
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(()),
     };
-    if !file.metadata().map_err(|_| ())?.is_file() {
+    let meta = file.metadata().map_err(|_| ())?;
+    if !meta.is_file() || meta.len() > *remaining {
         return Err(());
     }
-    // The editor cap limits what Vajra will copy or replace. This read ignores unrelated settings while parsing.
-    let mut reader = BufReader::new(file);
-    if let Some(empty) = empty_file && reader.fill_buf().map_err(|_| ())?.is_empty() {
+    let mut bytes = Vec::new();
+    file.take(*remaining + 1).read_to_end(&mut bytes).map_err(|_| ())?;
+    *remaining = remaining.checked_sub(bytes.len() as u64).ok_or(())?;
+    if let Some(empty) = empty_file && bytes.is_empty() {
         return Ok(Some(empty));
     }
-    serde_json::from_reader(reader).map(Some).map_err(|_| ())
+    serde_json::from_slice(&bytes).map(Some).map_err(|_| ())
 }
 
 /// The doctor's verdict, then the settings file's own: with every hook turned off, the hooks verdict is false and a

@@ -1357,8 +1357,54 @@ fn managed_merge_depends_on_the_installed_claude_version() {
         ("2.1 (Claude Code)", Err(())),
         ("unknown", Err(())),
     ] {
-        assert_eq!(managed_guard_from_sources(&remote, &profile, || claude_managed_merge(version), file), expected, "{version}");
+        assert_eq!(managed_guard_from_sources(&remote, &profile, || claude_version(version).map(|version| version >= (2, 1, 242)), file), expected, "{version}");
     }
+}
+
+#[test]
+fn setup_project_local_settings_use_the_installed_claude_version() {
+    let h = Home::new();
+    let root = h.root.join("repo");
+    let nested = root.join("nested");
+    for dir in [root.join(".git"), root.join(".claude"), nested.join(".claude")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let root_settings = root.join(".claude/settings.local.json");
+    std::fs::write(&root_settings, r#"{"disableAllHooks":true}"#).unwrap();
+    let check = |version| check_setup_project_hooks_with_version(&nested, || version);
+    assert!(matches!(check(Some((2, 1, 210))), Ok(false)));
+    assert_eq!(check(Some((2, 1, 211))).unwrap_err().code, "project_hook_settings");
+    assert_eq!(check(None).unwrap_err().code, "project_hook_settings_unread");
+
+    std::fs::write(nested.join(".claude/settings.local.json"), r#"{"disableAllHooks":false}"#).unwrap();
+    assert!(matches!(check(Some((2, 1, 210))), Ok(true)));
+    assert_eq!(check(Some((2, 1, 211))).unwrap_err().code, "project_hook_settings");
+    std::fs::write(&root_settings, "{}").unwrap();
+    assert!(matches!(check(Some((2, 1, 211))), Ok(true)));
+}
+
+#[test]
+fn setup_marks_oversized_user_and_remote_managed_settings_unread() {
+    let h = Home::new();
+    let user = std::fs::File::create(h.settings()).unwrap();
+    user.set_len(SETTINGS_CAP + 1).unwrap();
+    assert_eq!(check_effective_hooks(&h.home(), false).unwrap_err().code, "user_hook_settings_unread");
+
+    let managed = std::fs::File::create(h.home().join(".claude/remote-settings.json")).unwrap();
+    managed.set_len(SETTINGS_CAP + 1).unwrap();
+    assert_eq!(check_managed_worker_guard(&h.home()).unwrap_err().code, "managed_hook_policy_unread");
+}
+
+#[test]
+fn managed_base_and_drop_ins_share_a_read_budget() {
+    let h = Home::new();
+    let drop_ins = h.root.join("managed-settings.d");
+    std::fs::create_dir(&drop_ins).unwrap();
+    let large = format!("{{\"model\":\"{}\"}}", "x".repeat((SETTINGS_CAP / 2) as usize));
+    std::fs::write(h.root.join("managed-settings.json"), &large).unwrap();
+    assert!(file_guard_policy(&h.root).is_ok());
+    std::fs::write(drop_ins.join("10-policy.json"), large).unwrap();
+    assert_eq!(file_guard_policy(&h.root), Err(()));
 }
 
 #[test]

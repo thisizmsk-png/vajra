@@ -760,11 +760,12 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
   });
 
-  it.each(["IPC failure", "doctor timeout", "oversized project settings"])("retries an unread guard check from Safety after %s with the sandbox on", async (failure) => {
+  it.each(["IPC failure", "doctor timeout", "oversized project settings", "oversized user settings"])("retries an unread guard check from Safety after %s with the sandbox on", async (failure) => {
     let recovered = false;
-    const detail = "Could not read the selected project settings. The file is larger than 1 MiB.";
-    const hooks = failure === "oversized project settings"
-      ? { ...HOOKS_OFF, checked: false, fix_reason: "project_hook_settings_unread", detail }
+    const detail = "Could not read the settings. The file is larger than 1 MiB.";
+    const oversized = failure.startsWith("oversized");
+    const hooks = oversized
+      ? { ...HOOKS_OFF, checked: false, fix_reason: failure.includes("project") ? "project_hook_settings_unread" : "user_hook_settings_unread", detail }
       : { ...HOOKS_OFF, checked: false };
     boot({ ...ALL_READY, extra: { preflight: () => recovered
       ? { rows: GIT_OK, start_enabled: true }
@@ -775,7 +776,7 @@ describe("setup: the engine, safety and agents steps", () => {
         }], start_enabled: false } } });
     await pickFirstRepo();
     expect(await screen.findByText(W.safety.guardUnread)).toBeTruthy();
-    if (failure === "oversized project settings") expect(screen.getByText(detail)).toBeTruthy();
+    if (oversized) expect(screen.getByText(detail)).toBeTruthy();
     expect(screen.queryByText(W.safety.onWhy)).toBeNull();
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
     recovered = true;

@@ -748,9 +748,11 @@ impl App {
         if hooks_enabled_override {
             row["hooks_enabled_override"] = json!(true);
         }
-        if let Err(detail) = sandbox::check_effective_hooks(&self.home, hooks_enabled_override) {
+        if let Err(error) = sandbox::check_effective_hooks(&self.home, hooks_enabled_override) {
             row["ok"] = json!(false);
-            row["detail"] = json!(detail);
+            row["checked"] = json!(error.code != "user_hook_settings_unread");
+            row["detail"] = json!(error.detail);
+            row["fix_reason"] = json!(error.code);
             report["start_enabled"] = json!(false);
         }
         Ok(report)
