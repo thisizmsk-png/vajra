@@ -1351,12 +1351,13 @@ describe("setup: the engine, safety and agents steps", () => {
     await waitFor(() => expect(f.calls.filter((call) => call.cmd === "setup_consent").at(-1)?.args).toEqual({ id: "engine", hash: refreshHash }));
   });
 
-  it("opens Engine recovery when adding agents leaves the engine broken", async () => {
+  it("keeps the broken agent install result visible beside Engine recovery", async () => {
     boot({
       engine: engineRow(true, { agents_missing: 1 }),
       sandbox: SBX_ON,
       extra: {
-        setup_plan: ENGINE_PLAN,
+        setup_plan: () => ({ ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, pin: { ...ENGINE_PLAN.plan.pin, case: "repair" } } }),
+        tail: { lines: [{ seq: 1, text: "Could not save the placement snapshot" }] },
         setup_consent: { token: "token" },
         setup_run: () => {
           world.engine = engineRow(false, { state: "broken", reason: "rollback_failed" });
@@ -1370,6 +1371,13 @@ describe("setup: the engine, safety and agents steps", () => {
     await waitFor(() => expect(isOpen(W.engine.title)).toBe(true));
     expect(isOpen(W.agents.title)).toBe(false);
     expect(count("setup_run")).toBe(1);
+    const recovery = within(screen.getByRole("region", { name: new RegExp(W.engine.title) }));
+    const status = recovery.getAllByRole("status").find((node) => node.textContent?.includes(S.setup.outcome.broken));
+    expect(status?.textContent).toContain(S.setup.runReason.rollback_failed);
+    const output = recovery.getByLabelText(S.setup.output(W.engine.title));
+    expect(output.textContent).toContain("Could not save the placement snapshot");
+    expect(output.closest("details")?.open).toBe(false);
+    expect(await recovery.findByRole("button", { name: S.setup.engineVerb.repair })).toBeTruthy();
   });
 
   it("refreshes a refused plan when signing state is fixed after scheduling a required agent", async () => {

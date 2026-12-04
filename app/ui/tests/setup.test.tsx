@@ -327,8 +327,9 @@ describe("engine install failures before launch", () => {
     for (const [code, message, detail = "setup refused"] of [
       ["no_space", C.engineManual.no_space],
       ["setup_running", C.engineManual.setup_running],
+      ["engine_staging_not_writable", C.engineManual.engine_staging_not_writable],
       ["engine_in_use", /terminal may be opening or a run may be starting.*close the terminal or finish the run before trying again/, "a terminal is opening"],
-      ["engine_in_use", /open run, even if it has no active workers, or close any open session or terminal/],
+      ["engine_in_use", /finish or close any open campaign/],
       ["future_code", "future_code: setup refused"],
     ]) {
       const ipc = fakeIpc({
@@ -350,7 +351,7 @@ describe("engine install failures before launch", () => {
   it.each([
     ["no_space", C.engineManual.no_space],
     ["setup_running", C.engineManual.setup_running],
-    ["engine_in_use", "Finish any open run, even if it has no active workers, or close any open session or terminal before trying the engine install again."],
+    ["engine_in_use", "Finish any open run, finish or close any open campaign, and close any open session or terminal before trying the engine install again."],
     ["engine_state_unsafe", C.engineManual.engine_state_unsafe],
     ["workflows_link", C.engineManual.workflows_link],
     ["spawn_failed", "The shell could not start."],

@@ -77,19 +77,26 @@ const MAX_OUTPUT = 400;
 /** The live install output: the `setup-<id>` stream, read while the run is in flight. */
 function useOutput(stream: string, on: boolean) {
   const [lines, setLines] = useState<string[]>([]);
+  const latest = useRef<string[]>([]);
   const after = useRef(0);
   const pull = useCallback(() => api.tail(stream, after.current).then((t) => {
     const unread = t?.lines?.filter((line) => line.seq > after.current);
-    if (!unread?.length) return;
-    after.current = unread[unread.length - 1].seq;
-    setLines((l) => [...l, ...unread.map((line) => line.text)].slice(-MAX_OUTPUT));
-  }, () => undefined), [stream]);
+    if (unread?.length) {
+      after.current = unread[unread.length - 1].seq;
+      latest.current = [...latest.current, ...unread.map((line) => line.text)].slice(-MAX_OUTPUT);
+      setLines(latest.current);
+    }
+    return latest.current;
+  }, () => latest.current), [stream]);
   useEffect(() => {
     if (!on) return;
     const t = setInterval(pull, 400);
     return () => clearInterval(t);
   }, [on, pull]);
-  return { lines, pull, clear: () => setLines([]) };
+  return { lines, pull, clear: () => {
+    latest.current = [];
+    setLines(latest.current);
+  } };
 }
 
 /** What a one-click sheet installs: a catalog harness row, or the engine scripts (id `engine`, D7). */
@@ -118,7 +125,7 @@ function EngineFacts({ p }: { p: SetupPlan }) {
 /** `guided` (the setup flow): the plan is read as soon as the sheet shows (reading it changes nothing), so installing is
  * one click; the sheet says in a sentence what will be added, and the exact command, hash and file lists are under
  * Details, there before the click. `label` names the button. Settings leaves both out and shows everything. */
-export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], skillsToRestore = [], chooseAgentFirst = false, planRevision = 0, placementPending = false, onPlacementPending, onInstallRunning }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; skillsToRestore?: string[]; chooseAgentFirst?: boolean; planRevision?: number | string; placementPending?: boolean; onPlacementPending?: (pending: boolean) => void; onInstallRunning?: (running: boolean) => void }) {
+export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], skillsToRestore = [], chooseAgentFirst = false, planRevision = 0, placementPending = false, onPlacementPending, onInstallRunning, onBroken }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; skillsToRestore?: string[]; chooseAgentFirst?: boolean; planRevision?: number | string; placementPending?: boolean; onPlacementPending?: (pending: boolean) => void; onInstallRunning?: (running: boolean) => void; onBroken?: (result: BrokenInstallResult) => void }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const [completed, setCompleted] = useState<{ plan: SetupPlan; report: RunReport } | null>(null);
   const [restoring, setRestoring] = useState(false);
@@ -164,15 +171,16 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
     try {
       const { token } = await api.setupConsent(row.id, p.hash);
       const report = parseSetupRun(await api.setupRun(row.id, token));
-      await out.pull();
+      const lines = await out.pull();
       if (report) {
+        if (report.outcome === "broken") onBroken?.({ report, lines });
         setCompleted({ plan: p, report });
         setS({ at: "done" });
       } else {
         setS({ at: "error", detail: C.unreadable });
       }
     } catch (e) {
-      const reason = isIpcError(e) ? runReason(e.error, e.detail) : null;
+      const reason = isIpcError(e) ? runReason(e.error, e.detail) ?? (eng ? enginePlanReason(e.error) : null) : null;
       setS({ at: "error", detail: reason ?? problemDetail(e) });
     }
     await reload().finally(() => onInstallRunning?.(false));
@@ -261,18 +269,9 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
       {report.kept_skills.map((name) => <Text key={`s-${name}`} variant="body-sm">{C.engineKeptSkill(name)}</Text>)}
     </>
   );
-  // S17: the result in the app's own words (the version it put in place, or why it stopped), before any raw output.
-  const summary = report && runSummary(row.name, report);
-  const status = (
-    <p className="v-setup__status" role="status" aria-live="polite" aria-atomic="true">
-      {s.at === "running" && <Text as="span" variant="body-sm" muted>{C.running}</Text>}
-      {report && <Text as="span" variant="body-sm">{C.outcome[report.outcome] ?? C.outcome.broken}</Text>}
-      {summary && <><br /><Text as="span" variant="body-sm" muted>{summary}</Text></>}
-    </p>
-  );
-  // The installer's own text, only behind a disclosure: it can name internal ids and paths.
+  const status = <InstallStatus name={row.name} report={report} running={s.at === "running"} />;
   const output = (s.at === "running" || report) && out.lines.length > 0 && (
-    <pre className="v-setup__output" aria-label={C.output(row.name)}>{out.lines.join("\n")}</pre>
+    <InstallerOutput name={row.name} lines={out.lines} />
   );
   const progress = (
     <>
@@ -334,6 +333,42 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
       {planning}
     </section>
   );
+}
+
+export type BrokenInstallResult = { report: RunReport; lines: string[] };
+
+function InstallStatus({ name, report, running = false }: { name: string; report: RunReport | undefined | null; running?: boolean }) {
+  const summary = report && runSummary(name, report);
+  return (
+    <p className="v-setup__status" role="status" aria-live="polite" aria-atomic="true">
+      {running && <Text as="span" variant="body-sm" muted>{C.running}</Text>}
+      {report && <Text as="span" variant="body-sm">{C.outcome[report.outcome] ?? C.outcome.broken}</Text>}
+      {summary && <><br /><Text as="span" variant="body-sm" muted>{summary}</Text></>}
+    </p>
+  );
+}
+
+function InstallerOutput({ name, lines }: { name: string; lines: string[] }) {
+  return <pre className="v-setup__output" aria-label={C.output(name)}>{lines.join("\n")}</pre>;
+}
+
+export function BrokenInstall({ name, result }: { name: string; result: BrokenInstallResult }) {
+  return (
+    <>
+      <InstallStatus name={name} report={result.report} />
+      {result.lines.length > 0 && (
+        <details className="v-wel__details">
+          <summary>{C.outputDetails}</summary>
+          <div className="v-wel__detailsbody"><InstallerOutput name={name} lines={result.lines} /></div>
+        </details>
+      )}
+    </>
+  );
+}
+
+function enginePlanReason(code: string): string | null {
+  const message = C.engineManual[code];
+  return typeof message === "string" ? message : null;
 }
 
 function runReason(code: string | null, detail?: string): string | null {

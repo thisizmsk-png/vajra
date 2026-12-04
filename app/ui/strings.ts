@@ -10,7 +10,7 @@ const ENGINE_PRELAUNCH_REASONS = {
   workflows_link: "A Vajra workflow in ~/.claude/workflows is a link or has extra links, so Vajra won't overwrite it.",
   no_space: "Not enough free disk space for the engine and its rollback copy.",
   setup_running: "Another engine install is running.",
-  engine_in_use: "Finish any open run, even if it has no active workers, or close any open session or terminal before trying the engine install again.",
+  engine_in_use: "Finish any open run, finish or close any open campaign, and close any open session or terminal before trying the engine install again.",
 };
 export const S = {
   dismiss: "Dismiss",

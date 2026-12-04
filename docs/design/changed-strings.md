@@ -521,3 +521,9 @@ vajra-156 J7 Rules (US-7.2).
 | Not checked; Could not check whether its paths still match. Refresh to try again. | rule row, when its stale check failed | bhishma L3 on #322: never shown as fresh |
 | Retire; Supersede; Retire in your terminal; Supersede in your terminal | rule actions and sheet titles | AC-7.2.2 |
 | Newer record that replaces it; Pick the newer record to see the command.; No other active record in the same ledger can replace it.; Nothing is deleted: the old record stays in the ledger's history. | Supersede and Retire sheet | |
+
+Batch 6 R12 installer reports.
+
+| String | Where | Note |
+|---|---|---|
+| Finish any open run, finish or close any open campaign, and close any open session or terminal before trying the engine install again. | Welcome and Settings engine install refusal | Names open campaigns as a separate blocker. |
