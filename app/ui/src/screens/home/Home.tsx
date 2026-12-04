@@ -19,6 +19,7 @@ import { useNotGit } from "../useNotGit";
 import { PreflightList } from "../PreflightList";
 import { ProviderControls, limitText, useProviders } from "../ProviderControls";
 import { isShortAsk, toInput, validate } from "./validate";
+import { startBlocker, startOpen } from "./startGate";
 import { readDraft, writeDraft } from "../../drafts";
 import type { Draft } from "./validate";
 
@@ -148,7 +149,9 @@ export function Home() {
   const notGit = useNotGit(d.repo);
   // Inside a project, only that project's live runs are listed; a run with no recorded project is not shown there.
   const shownLive = live.state === "ok" ? live.data.filter((r) => !project || r.project === project.id) : [];
-  const ready = pre.state === "ok" && pre.data.start_enabled && (!prefs.connected || !!prefs.view) && !unsupported && !blocked && !notGit;
+  // The core's own answer for a start on this agent: a Codex start is checked by Codex's rows, not the classic engine's (P3).
+  const startsOpen = pre.state === "ok" && startOpen(pre.data, agent);
+  const ready = startsOpen && (!prefs.connected || !!prefs.view) && !unsupported && !blocked && !notGit;
 
   // A ref, not the busy state: a second Cmd+Return in the same tick still sees busy as null.
   const inFlight = useRef(false);
@@ -258,7 +261,7 @@ export function Home() {
 
   useCommands([{ id: "recheck", label: S.home.preflightRetry, run: recheck }]);
 
-  const checksBlock = pre.state === "ok" && !pre.data.start_enabled;
+  const checksBlock = pre.state === "ok" && !startsOpen;
   // A core that does not answer fails every read on this screen for one reason. The checks panel says it once, with
   // the retry; the preferences line would say it again in other words.
   // The project list getting no answer counts too: the shell then leaves the title bar quiet and relies on this note.
@@ -270,7 +273,7 @@ export function Home() {
   // An empty ask is also said beside Start (the ask box can be scrolled out of sight), not only on the box.
   // The one thing in the way, in words, with the button that fixes it. Every check, pass or fail, with its version and
   // location, is behind Details: nobody has to read nine rows to learn that one of them needs a click.
-  const blocker = pre.state === "ok" && !pre.data.start_enabled ? pre.data.rows.find((r) => !r.ok && !r.advisory) ?? null : null;
+  const blocker = pre.state === "ok" ? startBlocker(pre.data, agent) : null;
   const blockerText = blocker ? S.home.blocker[blocker.name] ?? S.home.blockerOther(S.home.checkNames[blocker.name] ?? blocker.name) : "";
   const why = notGit ? S.folder.startNeedsRepo : short ? "" : checksBlock ? S.home.startNeedsSetup : pre.state === "error" ? S.home.startNeedsAnswer : shown && errs.ask ? errs.ask : "";
   const repoName = basename(d.repo);
@@ -289,6 +292,7 @@ export function Home() {
             <section className="v-prov__run" aria-label={S.providers.runsOn(chosen.name)}>
               <Text variant="label">{S.providers.runsOn(chosen.name)}</Text>
               <ProviderControls provider={chosen} only="off" />
+              {chosen.id === "codex" && <Text variant="body" muted>{S.providers.codexGuard}</Text>}
             </section>
           )}
           <form className="v-launch" aria-label={S.home.start} noValidate

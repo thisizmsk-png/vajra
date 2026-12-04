@@ -6904,6 +6904,89 @@ fn the_seated_gate_names_real_rows_and_the_sandbox_row_stays_advisory() {
     assert_eq!(app.start_gate(super::GateKind::Seated(&[crate::adapter::Engine::Claude])), Ok(()));
 }
 
+/// Owner decision D2 (P3): a start with no worker picks on Codex is checked by Codex's own rows. The classic engine's rows
+/// failing (no Claude Code, no engine) never hold it; git failing still does. A Claude start keeps the classic gate.
+#[test]
+fn a_plain_codex_start_is_checked_by_its_own_harness_not_the_classic_engine() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::outside_temp();
+    let mut app = t.app();
+    // A fake codex that answers the probes and stays up as a Lead; the machine's own codex is never used.
+    let d = t.0.join("fakebin-codex-plain");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("codex"), "#!/bin/sh\ncase \"$1\" in --version) echo '0.166.0 (fake)';; login) echo 'Logged in';; *) exec sleep 30;; esac\n").unwrap();
+    fs::set_permissions(d.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
+    app.provider_dirs = Some(vec![d]);
+    let cwd = t.0.join("repo").to_string_lossy().into_owned();
+    let input = |provider: Option<&str>| RunInput { ask: "a test ask long enough".into(), max_rounds: 1, base: "ea73cb05d639b945e21c667e17103e56404861a8".into(), max_in_flight: 1, campaign: None, provider: provider.map(String::from) };
+    let failing = |names: &[&str]| {
+        let mut rows = super::passing_check_rows();
+        for row in rows.iter_mut().filter(|row| names.contains(&row.name.as_str())) {
+            row.ok = false;
+        }
+        rows
+    };
+    // git failing holds a Codex start, before anything is launched.
+    *lock(&app.test_check_rows) = Some(failing(&["git"]));
+    let e = app.start_run(input(Some("codex")), &cwd).unwrap_err();
+    assert_eq!((code(&e), e["check"].as_str()), ("start_checks_failed", Some("git")), "a Codex start still needs git: {e}");
+    assert!(lock(&app.runs).is_empty(), "nothing was started");
+    // A Codex-only Mac: no Claude Code and no engine. The Codex start launches.
+    let classic = ["claude", "vajra doctor", "hooks registered", "workflow", "jq", "python3", "openssl"];
+    *lock(&app.test_check_rows) = Some(failing(&classic));
+    let r = app.start_run(input(Some("codex")), &cwd).unwrap_or_else(|e| panic!("a Codex start passes without the classic rows: {e}"));
+    app.sup.kill(r["stream"].as_str().unwrap()).unwrap();
+    // A Claude start keeps the classic gate: `start_run_is_refused_by_each_failing_start_check` pins it, and `plain` below.
+    assert!(matches!(super::GateKind::plain(crate::adapter::Engine::Claude, true), super::GateKind::Classic));
+}
+
+#[test]
+fn disabling_the_plain_codex_gate_restores_classic_checks() {
+    let t = Tmp::new();
+    let mut app = t.app();
+    app.plain_codex_own_gate = false;
+    let mut rows = super::passing_check_rows();
+    rows.iter_mut().find(|r| r.name == "hooks registered").unwrap().ok = false;
+    *lock(&app.test_check_rows) = Some(rows);
+
+    let pf = app.preflight().unwrap();
+    assert_eq!(pf["start_enabled"], false, "{pf}");
+    assert_eq!(pf["start_for"], json!({"claude": false, "codex": false}), "{pf}");
+    let input = RunInput {
+        ask: "a test ask long enough".into(),
+        max_rounds: 1,
+        base: "ea73cb05d639b945e21c667e17103e56404861a8".into(),
+        max_in_flight: 1,
+        campaign: None,
+        provider: Some("codex".into()),
+    };
+    let e = app.start_run(input, &t.0.join("repo").to_string_lossy()).unwrap_err();
+    assert_eq!((code(&e), e["check"].as_str()), ("start_checks_failed", Some("hooks registered")), "{e}");
+    assert!(lock(&app.runs).is_empty(), "nothing was started");
+}
+
+/// P3: `preflight` says, per engine, whether a start with no worker picks would pass the gate, so the window holds
+/// exactly the starts the core refuses. `start_enabled` stays the classic answer.
+#[test]
+fn preflight_reports_the_start_gate_per_engine() {
+    let t = Tmp::new();
+    let app = t.app();
+    let set = |names: &[&str]| {
+        let mut rows = super::passing_check_rows();
+        for row in rows.iter_mut().filter(|row| names.contains(&row.name.as_str())) {
+            row.ok = false;
+        }
+        *lock(&app.test_check_rows) = Some(rows);
+        app.preflight().unwrap()
+    };
+    let pf = set(&[]);
+    assert_eq!((&pf["start_enabled"], &pf["start_for"]), (&json!(true), &json!({"claude": true, "codex": true})), "{pf}");
+    let pf = set(&["claude", "hooks registered"]);
+    assert_eq!((&pf["start_enabled"], &pf["start_for"]), (&json!(false), &json!({"claude": false, "codex": true})), "a Codex-only Mac: {pf}");
+    let pf = set(&["git"]);
+    assert_eq!(pf["start_for"], json!({"claude": false, "codex": false}), "git holds every engine: {pf}");
+}
+
 /// bhishma on #337, L1: a resume launches a harness too, so it is refused by a failing Start check like a start is.
 #[test]
 fn resume_run_is_refused_while_a_start_check_fails() {
