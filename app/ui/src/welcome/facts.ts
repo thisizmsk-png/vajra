@@ -58,13 +58,13 @@ let scanned = false;
 let flight: Promise<void> | null = null;
 let projectId: string | null = null;
 let runningProject: string | null = null;
-let refreshAfterSupersededPreview = false;
+let refreshAfterFlight = false;
 /** Bumped on a reset, so an answer that was in flight for the old core is dropped. */
 let epoch = 0;
 const subs = new Set<() => void>();
 const set = (patch: Partial<Facts>) => { facts = { ...facts, ...patch }; subs.forEach((fn) => fn()); };
 
-onTransportReset(() => { epoch += 1; facts = EMPTY; asked = false; scanned = false; flight = null; projectId = null; refreshAfterSupersededPreview = false; subs.forEach((fn) => fn()); });
+onTransportReset(() => { epoch += 1; facts = EMPTY; asked = false; scanned = false; flight = null; projectId = null; refreshAfterFlight = false; subs.forEach((fn) => fn()); });
 
 /** A project change invalidates only the checks that are reported for the selected project. */
 export function selectSetupProject(id: string | null) {
@@ -79,7 +79,7 @@ function observeSupersededPreview(at: number, answer: SandboxAnswer) {
   if (answer.recovered) set({ sandboxRecovered: answer.recovered });
   if (answer.recoveryPending !== false) return;
   // The older read released the slot. Only a new preview for the selected project can clear its hold.
-  if (flight) refreshAfterSupersededPreview = true;
+  if (flight) refreshAfterFlight = true;
   else if (answer.recovered || facts.sandboxRecoveryPending) void refreshFacts();
 }
 
@@ -153,13 +153,13 @@ export function refreshFacts(): Promise<void> {
       } else if (guardPlan?.kind === "manual" && guardPlan.code === "settings_link" && hooks?.ok && hooks.checked !== false) {
         hookRepairPending = false;
       }
-      set({ settled: true, hookRepairPending, hookPreviewPending: false });
+      set({ settled: true, hookRepairPending, hookPreviewPending: refreshAfterFlight });
     })
     .finally(() => {
       if (flight !== run) return;
       flight = null;
-      if (refreshAfterSupersededPreview) {
-        refreshAfterSupersededPreview = false;
+      if (refreshAfterFlight) {
+        refreshAfterFlight = false;
         void refreshFacts();
       }
     });
@@ -182,6 +182,8 @@ export function scanRepos(again = false) {
 }
 
 export function noteSandboxApply(result: SandboxResult, guardOnly: boolean) {
+  // The active preview may already have sampled the journal from before Apply settled.
+  if (flight) refreshAfterFlight = true;
   if (result.outcome === "applied") set({ sandboxRecovered: null, sandboxRecoveryPending: false, sandboxLastApply: null, hookRepairPending: false });
   else set({ sandboxLastApply: { result, guardOnly } });
 }

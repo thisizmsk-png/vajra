@@ -1549,6 +1549,8 @@ fn managed_guard_policy_matrix() {
         ("remote still validates a malformed lower file", managed_only, hooks_on, false, "{", Err(())),
         ("file supplies the policy", empty, empty, false, hooks_off, Ok(Restricted)),
         ("remote merge shadows helpers", remote_merge, helper, false, helper, Ok(Unspecified)),
+        ("invalid profile helper still shadows a permissive file", empty, r#"{"policyHelper":"/usr/local/bin/claude-policy"}"#, false, hooks_on, Ok(Unspecified)),
+        ("invalid forced helper placeholder still selects the profile", empty, r#"{"policyHelper":null}"#, false, hooks_on, Ok(Unspecified)),
         ("selected profile supplies helper", empty, helper, false, empty, Ok(Restricted)),
         ("selected file supplies helper", empty, empty, false, helper, Ok(Restricted)),
         ("model-only profile shadows file helper", empty, profile_mode_only, true, helper, Ok(Unspecified)),

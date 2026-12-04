@@ -862,8 +862,7 @@ pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<ManagedGuard, Se
 }
 
 fn has_managed_policy(settings: &Map<String, Value>) -> bool {
-    settings.iter().any(|(key, value)| !value.is_null() && key != MANAGED_SOURCES_BEHAVIOR && key != "wslInheritsWindowsSettings"
-        && (key != POLICY_HELPER || managed_value_restricts_guard(POLICY_HELPER, value, None)))
+    settings.iter().any(|(key, value)| (key == POLICY_HELPER || !value.is_null()) && key != MANAGED_SOURCES_BEHAVIOR && key != "wslInheritsWindowsSettings")
 }
 
 #[derive(Default)]

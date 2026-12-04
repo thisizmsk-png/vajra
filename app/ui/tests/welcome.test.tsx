@@ -794,10 +794,17 @@ describe("setup: the engine, safety and agents steps", () => {
     ] } };
     let written = false;
     let pending: boolean | null = false;
+    let releasePreflight: (() => void) | undefined;
+    let delayPreflight = false;
     let finish!: (result: unknown) => void;
     boot({ ...ALL_READY, listed: true, extra: {
       project_list: { projects: [project, other], skipped: 0, truncated: false },
-      preflight: () => ({ rows: written ? GIT_OK : [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: written }),
+      preflight: () => {
+        const answer = { rows: written ? GIT_OK : [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: written };
+        if (!delayPreflight) return answer;
+        delayPreflight = false;
+        return new Promise((resolve) => { releasePreflight = () => resolve(answer); });
+      },
       sandbox_plan: () => ({ ...(written ? SBX_ON : repair), recovery_pending: pending }),
       sandbox_consent: { token: "t".repeat(32) },
       sandbox_apply: () => {
@@ -815,16 +822,22 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
 
     pending = true;
+    delayPreflight = true;
     const previews = count("sandbox_plan");
     fireEvent.click(screen.getByRole("button", { name: W.retry }));
     await waitFor(() => expect(count("sandbox_plan")).toBeGreaterThan(previews));
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
     expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
 
+    await waitFor(() => expect(releasePreflight).toBeTypeOf("function"));
+    const pendingPreviews = count("sandbox_plan");
     written = false;
     pending = false;
     await act(async () => { finish({ outcome: "rolled_back", reason: "doctor_failed", guard_only: true }); });
+    expect(count("sandbox_plan")).toBe(pendingPreviews);
+    await act(async () => { releasePreflight?.(); });
     expect(await screen.findByRole("button", { name: S.sandbox.apply })).toBeTruthy();
+    expect(f.calls.filter((call) => call.cmd === "preflight").at(-1)?.args?.projectId).toBe(other.id);
     expect(screen.queryByText(W.safety.recoveryPendingWhy)).toBeNull();
     expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
   });
