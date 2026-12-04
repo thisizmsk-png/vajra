@@ -1334,6 +1334,9 @@ describe("setup: beside the Director-General's chat, never in place of it", () =
     let previewUnread = false;
     let repaired = false;
     let verified = false;
+    const sandboxRepair = { ...SBX_ON, plan: { ...SBX_ON.plan, changes: [
+      { block: "sandbox", path: "sandbox.filesystem.denyWrite", op: "append", after: "/data" },
+    ] } };
     const linked = { schema: "vajra.sandbox_plan/1", manual: "settings_link" };
     let reply!: (value: unknown) => void;
     const nextPreflight = new Promise((resolve) => { reply = resolve; });
@@ -1345,7 +1348,11 @@ describe("setup: beside the Director-General's chat, never in place of it", () =
       project_list: { projects: [project, other], skipped: 0, truncated: false },
       preflight: (args?: Record<string, unknown>) => args?.projectId === other.id ? (verified ? passing : nextPreflight) : initial,
       inbox: { count: 1, items: [proposal] },
-      sandbox_plan: () => source === "doctor" ? (repaired ? SBX_ON : linked) : previewUnread ? Promise.reject(new Error("preview unavailable")) : SBX_OFF,
+      sandbox_plan: () => {
+        if (repaired) return SBX_ON;
+        if (source === "doctor") return linked;
+        return previewUnread ? Promise.reject(new Error("preview unavailable")) : sandboxRepair;
+      },
     } }, `#/p/${P}/orch`);
     await screen.findByText(S.dg.setup.next.safety);
     previewUnread = true;
@@ -1354,15 +1361,16 @@ describe("setup: beside the Director-General's chat, never in place of it", () =
     const card = await screen.findByRole("article", { name: S.dg.proposal });
     expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).toBe("true");
     expect(screen.getByText(S.dg.setup.next.safety)).toBeTruthy();
-    repaired = true;
     const unread = { rows: [...GIT_OK, { ...sandboxRow, ok: false, checked: false }], start_enabled: true };
     await act(async () => { reply(source === "doctor" ? unread : passing); });
-    if (source === "doctor") {
-      expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).toBe("true");
-      verified = true;
-      await act(() => refreshFacts());
-      await waitFor(() => expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).not.toBe("true"));
-    }
+    await act(() => refreshFacts());
+    expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText(S.dg.setup.next.safety)).toBeTruthy();
+    expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
+    repaired = true;
+    verified = true;
+    await act(() => refreshFacts());
+    await waitFor(() => expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).not.toBe("true"));
   });
 
   it("the Director-General tab is a working chat before setup is finished, with one line naming the step that needs you", async () => {

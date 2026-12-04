@@ -37,7 +37,7 @@ export interface Facts {
   hookPreviewPending: boolean;
   /** A confirmed guard repair survives a failed preview refresh until a fresh plan or successful apply. */
   hookRepairPending: boolean;
-  /** The last full preview found machine-wide sandbox edits. Unread previews do not clear it during project checks. */
+  /** The last full preview found machine-wide sandbox edits. Unread previews do not clear it. */
   sandboxRepairPending: boolean;
   /** The last checked sandbox row reported Off. Unlike the other preflight rows, it applies to this Mac. */
   sandboxDoctorOff: boolean;

@@ -304,7 +304,7 @@ fn failed_safe_command_smoke_blocks_guard_apply_verify_and_recovery() {
 
 #[test]
 fn guard_only_accepts_only_proven_custom_missing_references() {
-    let custom = json!({"type": "command", "command": "echo \"$HOME/.claude/skills/vajra/hooks/retired.sh\""});
+    let custom = json!({"type": "command", "command": "echo \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\" \"$HOME/.claude/skills/vajra/hooks/retired.sh\""});
     let smoke = "PASS  PreToolUse guard fails closed (onFailure: block)\nPASS  guard blocks a dangerous command (exit 2)\nPASS  guard allows a safe command (exit 0)\n";
     for (event, path, extra, exit, expected) in [
         ("PreToolUse", "retired", "", Some(1), "applied"),

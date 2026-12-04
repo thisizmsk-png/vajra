@@ -722,6 +722,18 @@ fn stock_hooks_match(settings: &mut Map<String, Value>, hooks_enabled_override: 
     Ok(changes.is_empty())
 }
 
+/// The bundled doctor uses a greedy prefix and captures through the last `.sh` before a quote.
+fn doctor_hook_reference(line: &str) -> Option<&str> {
+    let relative = line.rmatch_indices(MARK).find_map(|(offset, _)| {
+        let start = offset + MARK.len() - "hooks/".len();
+        let unquoted = line[start..].split('"').next()?;
+        Some(&unquoted[..unquoted.rfind(".sh")? + ".sh".len()])
+    })?;
+    let name = relative.strip_prefix("hooks/")?.strip_suffix(".sh")?;
+    (!name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        && !name.contains("..")).then_some(relative)
+}
+
 fn only_custom_missing_references(settings: &Map<String, Value>, failures: &[String]) -> bool {
     !failures.is_empty() && failures.iter().all(|failure| {
         let Some((event, paths)) = failure.split_once(" points at missing file:") else { return false };
@@ -730,7 +742,9 @@ fn only_custom_missing_references(settings: &Map<String, Value>, failures: &[Str
             settings.get("hooks").and_then(|hooks| hooks.get(event)).and_then(Value::as_array).into_iter().flatten()
                 .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
                 .filter(|handler| !is_vajra(handler))
-                .any(|handler| handler["command"].as_str().and_then(hook_script).as_deref() == Some(path))
+                .filter_map(|handler| handler["command"].as_str())
+                .flat_map(str::lines)
+                .any(|line| doctor_hook_reference(line) == Some(path))
         })
     })
 }

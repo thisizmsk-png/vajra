@@ -187,9 +187,8 @@ function Frame() {
   const facts = useFacts(P.state === "ok" && (noProjects || !everDone));
   const setupProjectId = savedFolder(project)?.id ?? null;
   const setup = useMemo(() => setupModel(facts, savedFolder(project)), [facts, project]);
-  // Project checks can become pending while a Mac-wide sandbox change is still required.
-  const sandboxHold = facts.sandboxDoctorOff ||
-    ((!facts.settled || facts.preProjectId !== setupProjectId) && facts.sandboxRepairPending);
+  // Only a checked pass or a readable full preview can clear its corresponding Mac-wide blocker.
+  const sandboxHold = facts.sandboxDoctorOff || facts.sandboxRepairPending;
   const setupNeedsAction = facts.settled && setupNeedsYou(setup);
   const needsYou = !!project?.registered && !everDone && (sandboxHold || setupNeedsAction);
   // The setup view: the whole screen while there is no project, the launch view while a step needs you, and whenever
