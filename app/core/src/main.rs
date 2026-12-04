@@ -603,6 +603,12 @@ fn setup_run(app: State<'_, App>, id: String, token: String) -> Res {
     app.setup_run(&id, &token)
 }
 
+/// Keep a changed engine-placed agent or skill as the owner's, or offer a removed one again. Main window only.
+#[tauri::command(async)]
+fn setup_placed(app: State<'_, App>, kind: String, name: String, action: String) -> Res {
+    app.setup_placed(&kind, &name, &action)
+}
+
 /// AC-3.4.10: the exact change that turns on Claude Code's OS sandbox with the engine's policy, as a list of changes.
 /// Read only. Main window only: the app manifest guards it and only the main window's capability allows it.
 #[tauri::command(async)]
@@ -1086,6 +1092,7 @@ fn main() {
             setup_plan,
             setup_consent,
             setup_run,
+            setup_placed,
             sandbox_plan,
             sandbox_consent,
             sandbox_apply,

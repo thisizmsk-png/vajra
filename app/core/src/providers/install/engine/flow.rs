@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use super::bundle::{self, Engine};
 use super::extras;
+use super::placed;
 use super::fsat::{Dir, Kind};
 use super::place::{self, Found, Place, SKILL};
 use super::workflows;
@@ -115,18 +116,35 @@ pub fn plan(m: &Machine) -> Offer {
         Found::Ours { version, dev, ino } => (if *version == engine.version { "repair" } else if newer(version, &engine.version) { "downgrade" } else { "update" }, Some(version.clone()), Some((*dev, *ino))),
         Found::UserCopy => return Offer::Manual("engine_user_copy"),
     };
+    if let Err(reason) = place.check_staging() {
+        return Offer::Manual(reason);
+    }
     if !place.has_space(m.pin.unpacked) {
         return Offer::Manual("no_space");
     }
     let want = workflows::shipped(&engine);
-    let snap = match place.workflows_snapshot(want.keys().cloned()) {
+    let snap = match place.workflows_snapshot(m.uid, &want) {
         Ok(s) => s,
         Err(r) => return Offer::Manual(r),
     };
     let shipped = extras::shipped(&engine);
-    let recovering = place.journal().filter(|j| j.phase != place::Phase::Committed);
-    let owned = recovering.as_ref().and_then(|j| j.before.as_ref()).map(|b| &b.added);
-    let Ok(adds) = extras::missing_after_recovery(place.claude.as_ref(), place.skills.as_ref(), m.uid, &shipped, owned) else { return Offer::Manual("not_writable") };
+    let journal = place.journal();
+    let recovering = journal.as_ref().filter(|j| j.phase != place::Phase::Committed);
+    let owned = recovering.and_then(|j| j.before.as_ref()).map(|b| &b.added);
+    let Ok(mut adds) = extras::missing_after_recovery(place.claude.as_ref(), place.skills.as_ref(), m.uid, &shipped, owned) else { return Offer::Manual("not_writable") };
+    // A name Vajra placed before is never offered again: if it is missing, the owner removed it (bhishma L4). Setup's
+    // "Add back on next install" also overrides the pending journal's placement evidence for that name.
+    let record = placed::load(m.data);
+    let pending = journal.as_ref().and_then(place::Journal::committed_placements);
+    let add_back = |which, name: &str| journal.as_ref().is_some_and(|j| record.add_back_during(which, name, &j.staged.0));
+    adds.agents.retain(|n| {
+        !record.agents.contains_key(n) && (add_back(placed::Which::Agent, n)
+            || (!pending.is_some_and(|p| p.agents.contains_key(n)) && !recovering.is_some_and(|j| j.kept.agents.contains(n))))
+    });
+    adds.skills.retain(|n| {
+        !record.skills.contains_key(n) && (add_back(placed::Which::Skill, n)
+            || (!pending.is_some_and(|p| p.skills.contains_key(n)) && !recovering.is_some_and(|j| j.kept.placed_skills.contains(n))))
+    });
     let mut notes = vec!["no_hooks", "copies_workflows"];
     if !adds.agents.is_empty() || !adds.skills.is_empty() {
         notes.push("adds_agents_skills");
@@ -137,7 +155,7 @@ pub fn plan(m: &Machine) -> Offer {
     if m.home.join(".claude/vajra/.integrity-violation").exists() {
         notes.push("clears_integrity_lock");
     }
-    if place.journal().is_some() {
+    if journal.is_some() {
         notes.push("recovers_previous");
     }
     if !m.tools.clt {
@@ -181,7 +199,7 @@ fn key_exists(home: &Path) -> bool {
 /// the key is never opened. A planted temp key (which the installer would follow), a key that isn't a single regular
 /// file of 64 or 65 bytes (which the installer would replace), or a state folder that isn't the user's own 0700 folder
 /// are each refused.
-fn state_safe(home: &Path, uid: u32) -> Result<(), &'static str> {
+pub(crate) fn state_safe(home: &Path, uid: u32) -> Result<(), &'static str> {
     let vajra = home.join(".claude/vajra");
     use std::os::unix::fs::MetadataExt;
     match std::fs::symlink_metadata(&vajra) {
@@ -380,6 +398,8 @@ pub struct Done {
     pub backup: Option<String>,
     /// Changed or replaced skills left in place as user-owned folders during recovery or rollback.
     pub kept_skills: Vec<String>,
+    /// Changed agents left in place as the user's during recovery or rollback (bhishma L8).
+    pub kept_agents: Vec<String>,
     pub case: &'static str,
 }
 
@@ -391,16 +411,45 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         _ => "fresh",
     };
     // Every exit reports folders retained by recovery, even when a later installer attempt fails.
-    let kept_skills = std::cell::RefCell::new(Vec::<String>::new());
+    let kept = std::cell::RefCell::new(extras::Kept::default());
     let done = |report: Report, backup: Option<String>| {
         audit(ctx, prep, case, &report);
-        let mut kept_skills = kept_skills.borrow().clone();
-        kept_skills.sort();
-        kept_skills.dedup();
-        Done { report, backup, case, kept_skills }
+        let mut k = kept.borrow().clone();
+        for v in [&mut k.agents, &mut k.skills] {
+            v.sort();
+            v.dedup();
+        }
+        Done { report, backup, case, kept_skills: k.skills, kept_agents: k.agents }
     };
     let fail = |reason: &'static str| done(Report::new(Outcome::Failed, Some(reason), None), None);
     let Ok(place) = Place::open(m.home, m.data, m.uid) else { return fail("not_writable") };
+    // Take away what `added` names, and record anything kept as the user's so Setup keeps naming it (bhishma L8).
+    let remove_extras = |journal: &place::Journal, added: &extras::Added| -> bool {
+        // Save what moved before rollback can remove any unplaced staging sources.
+        let snapshot;
+        let journal = if journal.placements.is_none() && added.retains_unplaced {
+            let Ok(saved) = place.save_placements(journal, added) else { return false };
+            snapshot = saved;
+            &snapshot
+        } else {
+            journal
+        };
+        let mut retained = journal.kept.clone();
+        placed::merge_kept(m.data, &journal.staged.0, &mut retained);
+        let removed = extras::remove(&place.claude, &place.skills, &place.work, m.uid, added, &mut retained);
+        if let Some(placements) = &journal.placements {
+            for name in &retained.skills {
+                if placements.skills.contains_key(name) && !retained.placed_skills.contains(name) {
+                    retained.placed_skills.push(name.clone());
+                }
+            }
+        }
+        kept.borrow_mut().agents.extend(retained.agents.iter().cloned());
+        kept.borrow_mut().skills.extend(retained.skills.iter().cloned());
+        let journal_saved = place.save_kept(journal, &retained).is_ok();
+        let record_saved = placed::note_kept(m.data, &journal.staged.0, added, &retained).is_ok();
+        removed && journal_saved && record_saved
+    };
     let _lock = match lock(&place) {
         Ok(l) => l,
         Err(r) => return fail(r),
@@ -414,12 +463,15 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
     // A Committed journal rolls forward instead: the new copy was verified with the new workflows and signature, which
     // stay (bhishma MUST-1 on #213).
     let pending = place.journal().filter(|j| j.phase != place::Phase::Committed);
-    if let Some(b) = pending.as_ref().and_then(|j| j.before.as_ref()) {
+    if let Some((j, b)) = pending.as_ref().and_then(|j| j.before.as_ref().map(|b| (j, b))) {
         let back = place.workflows_dir(m.uid).is_ok_and(|wf| workflows::restore(&wf, &workflows::Snapshot(b.workflows.clone())).is_ok());
         let sig_back = restore_sig(m.home, &SigState { sig: b.sig.clone(), flag: b.flag });
         // The agents and skills that install was adding go too (only ones that are still what it wrote).
-        let extras_back = extras::remove(&place.claude, &place.skills, &place.work, m.uid, &b.added, &mut kept_skills.borrow_mut());
+        let extras_back = remove_extras(j, &b.added);
         if !(back && sig_back && extras_back) {
+            // Restore the previous engine even if evidence or external files
+            // still need recovery. Leave the journal and extras staging intact.
+            let _ = place.restore_engine(j);
             let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, "rollback_failed");
             return done(Report::new(Outcome::Broken, Some("rollback_failed"), None), None);
         }
@@ -484,8 +536,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
     let journal = match place.save_before(&journal, place::Before { workflows: snap.0.clone(), sig: sig.sig.clone(), flag: sig.flag, added: added.clone() }) {
         Ok(j) => j,
         Err(_) => {
-            let _ = extras::remove(&place.claude, &place.skills, &place.work, m.uid, &added, &mut kept_skills.borrow_mut());
-            if place.roll_back(&journal).is_err() {
+            if !extras::discard(&place.work, &added) || place.roll_back(&journal).is_err() {
                 let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, "rollback_failed");
                 return done(Report::new(Outcome::Broken, Some("rollback_failed"), None), None);
             }
@@ -505,13 +556,17 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
             None
         }
     };
-    let undo = |reason: &'static str, exit: Option<u32>| {
+    let undo = |journal: &place::Journal, reason: &'static str, exit: Option<u32>| {
         let key = key_problem();
-        // Everything outside the folder goes back first; the journal is cleared only by the folder rollback, after it,
-        // and only once the workflows and signature were confirmed (Codex P1 on #213). Otherwise the journal stays,
-        // runs stay off and the next consented run restores them again from it.
-        let outside = workflows::restore(&wf, &snap).is_ok() & restore_sig(m.home, &sig) & extras::remove(&place.claude, &place.skills, &place.work, m.uid, &added, &mut kept_skills.borrow_mut());
-        let ok = outside && place.roll_back(&journal).is_ok();
+        // Keep the journal until external rollback completes. Restoring the
+        // engine directory itself does not need a journal or record write.
+        let outside = workflows::restore(&wf, &snap).is_ok() & restore_sig(m.home, &sig) & remove_extras(journal, &added);
+        let ok = if outside {
+            place.roll_back(journal).is_ok()
+        } else {
+            let _ = place.restore_engine(journal);
+            false
+        };
         if let Some(k) = key {
             let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, k);
             return done(Report::new(Outcome::Broken, Some(k), exit), None);
@@ -529,37 +584,50 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         }
     };
     if workflows::write(&wf, &prep.want, &snap).is_err() {
-        return undo("io", None);
+        return undo(&journal, "io", None);
     }
     // Before the engine's installer runs, so its own check finds the agents its workflows call.
     if extras::place(&place.claude, &place.skills, &place.work, m.uid, &added).is_err() {
-        return undo("io", None);
+        return undo(&journal, "io", None);
     }
-    let Ok(root) = place.skills.open_dir(SKILL) else { return undo("io", None) };
+    let journal = match place.save_placements(&journal, &added) {
+        Ok(saved) => saved,
+        Err(_) => return undo(&journal, "io", None),
+    };
+    if !extras::discard(&place.work, &added) {
+        return undo(&journal, "io", None);
+    }
+    let Ok(root) = place.skills.open_dir(SKILL) else { return undo(&journal, "io", None) };
     if !tree_matches(&root, &prep.engine) {
-        return undo("tree_changed", None);
+        return undo(&journal, "tree_changed", None);
     }
     let cwd = match tempdir() {
         Ok(d) => d,
-        Err(_) => return undo("io", None),
+        Err(_) => return undo(&journal, "io", None),
     };
-    let exit = match spawn_wait(ctx, ID, prep.plan.command.clone(), &cwd) {
+    let record = placed::load(m.data);
+    let omitted_agents = prep.shipped.agents.keys()
+        .filter(|name| record.agents.contains_key(*name) && !prep.adds.agents.contains(name))
+        .cloned().collect::<Vec<_>>().join("\n");
+    let env = ctx.env.with_engine_agent_omissions(omitted_agents);
+    let installer_ctx = Ctx { env: &env, ..*ctx };
+    let exit = match spawn_wait(&installer_ctx, ID, prep.plan.command.clone(), &cwd) {
         Ok(e) => e,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&cwd);
-            return undo(e, None);
+            return undo(&journal, e, None);
         }
     };
     let _ = std::fs::remove_dir_all(&cwd);
     if exit != Some(0) {
-        return undo(if exit.is_none() { "install_timeout" } else { "install_failed" }, exit);
+        return undo(&journal, if exit.is_none() { "install_timeout" } else { "install_failed" }, exit);
     }
-    let Ok(root) = place.skills.open_dir(SKILL) else { return undo("io", exit) };
+    let Ok(root) = place.skills.open_dir(SKILL) else { return undo(&journal, "io", exit) };
     if !tree_matches(&root, &prep.engine) {
-        return undo("tree_changed", exit);
+        return undo(&journal, "tree_changed", exit);
     }
     if !check(&m.home.join(".claude/skills").join(SKILL)) {
-        return undo("not_signed", exit);
+        return undo(&journal, "not_signed", exit);
     }
     if !key_safe(m.home, m.uid) {
         let _ = ctx.marks.set(ID, &m.home.join(".claude/skills").join(SKILL), None, "key_unsafe");
@@ -578,7 +646,7 @@ pub fn run(m: &Machine, ctx: &Ctx, prep: &Prepared, check: &dyn Fn(&Path) -> boo
         // Once the journal is Committed the verified install is kept: the next consented run finishes it, and the
         // pending journal keeps runs off meanwhile. Before that, nothing was recorded, so it is undone.
         Err(_) if place.committed() => fail("io"),
-        Err(_) => undo("io", exit),
+        Err(_) => undo(&journal, "io", exit),
     }
 }
 

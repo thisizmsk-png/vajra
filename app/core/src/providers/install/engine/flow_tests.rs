@@ -367,6 +367,43 @@ fn a_hard_linked_workflow_is_refused_and_its_target_keeps_its_bytes() {
 }
 
 #[test]
+fn a_read_only_staging_directory_prevents_a_repair_plan() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new("readonly-staging", GOOD, "0.6.2");
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    let staging = w.home.join(".claude").join(place::WORK);
+    let writable = std::fs::metadata(&staging).unwrap().permissions();
+    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refusal = w.manual();
+    std::fs::set_permissions(&staging, writable).unwrap();
+    assert_eq!(refusal, "engine_staging_not_writable");
+    assert!(matches!(w.plan().plan.pin, Pin::Engine { case: "repair", .. }));
+}
+
+#[test]
+fn read_only_workflow_destinations_allow_a_plan_only_when_the_files_match() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new("wfreadonly", GOOD, "0.6.2");
+    let dir = w.home.join(".claude/workflows");
+    let name = "vajra-deliver.js";
+    std::fs::create_dir_all(&dir).unwrap();
+    let expected = w.plan().want[name].clone();
+    std::fs::write(dir.join(name), "stale workflow").unwrap();
+    let writable = std::fs::metadata(&dir).unwrap().permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = w.manual();
+    std::fs::set_permissions(&dir, writable.clone()).unwrap();
+    assert_eq!(refused, "workflows_not_writable");
+    std::fs::write(dir.join(name), expected).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let matching = w.plan();
+    let outcome = w.run(&matching).report.outcome;
+    std::fs::set_permissions(&dir, writable).unwrap();
+    assert!(matches!(matching.plan.pin, Pin::Engine { workflows, .. } if workflows.is_empty()));
+    assert_eq!(outcome, Outcome::Installed);
+}
+
+#[test]
 fn the_plan_hash_binds_the_case_the_build_kind_the_workflows_and_the_home() {
     let mut w = World::new("hash", GOOD, "0.6.2");
     let fresh = hash_of(&w.plan());
@@ -533,6 +570,7 @@ fn a_key_replaced_by_a_failing_installer_still_marks_the_engine_broken() {
 /// puts the workflows and signature back from the journal, so the failed retry leaves the old engine with its own.
 #[test]
 fn a_crash_after_signing_then_a_failed_retry_leaves_the_old_engine_whole() {
+    use std::os::unix::fs::PermissionsExt;
     let mut w = World::new("p1-snap", GOOD, "0.6.2");
     assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
     let wf = w.home.join(".claude/workflows/vajra-deliver.js");
@@ -548,6 +586,15 @@ fn a_crash_after_signing_then_a_failed_retry_leaves_the_old_engine_whole() {
     std::fs::write(&wf, "// deliver 0.6.3").unwrap();
     std::fs::write(w.vajra().join("manifest.sig"), "signed-by-the-interrupted-install").unwrap();
     drop(place);
+    let workflows = wf.parent().unwrap();
+    let writable = std::fs::metadata(workflows).unwrap().permissions();
+    std::fs::set_permissions(workflows, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let blocked = w.manual();
+    std::fs::set_permissions(workflows, writable).unwrap();
+    assert_eq!(blocked, "workflows_not_writable", "the live file matches the bundle but rollback needs to write it");
+    assert!(interrupted(&w.data));
+    assert_eq!(std::fs::read_to_string(&wf).unwrap(), "// deliver 0.6.3");
+    assert!(matches!(w.plan().plan.pin, Pin::Engine { case: "update", .. }));
     // The retry fails: the old copy comes back with its own workflow and signature.
     w.bundle("#!/bin/bash\nexit 3\n", "0.6.4");
     let d = w.run(&w.plan());

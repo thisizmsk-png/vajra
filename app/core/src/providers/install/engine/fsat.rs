@@ -2,9 +2,13 @@
 //! directory this process holds open and checked, one path component at a time with `O_NOFOLLOW`, so a symlink planted
 //! by a same-uid process anywhere on the way makes the call fail instead of writing somewhere else.
 
-use std::ffi::CString;
+use std::ffi::{CString, OsString};
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 
 fn c(name: &str) -> io::Result<CString> {
     if name.is_empty() || name.contains('/') || name == "." || name == ".." {
@@ -15,6 +19,74 @@ fn c(name: &str) -> io::Result<CString> {
 
 fn check(r: libc::c_int) -> io::Result<libc::c_int> {
     if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
+}
+
+/// Open an app data file without following a final symlink or waiting for a writer on a FIFO.
+pub fn open_regular(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?;
+    #[cfg(test)]
+    notify_open_probe(path, false);
+    regular_size(&file, false)?;
+    #[cfg(test)]
+    notify_open_probe(path, true);
+    Ok(file)
+}
+
+/// Reopen after an atomic replacement unlinks the checked descriptor. Other failures keep their original meaning.
+pub fn retry_stale<T>(mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut retries = 2;
+    loop {
+        match read() {
+            Err(err) if err.raw_os_error() == Some(libc::ESTALE) && retries > 0 => retries -= 1,
+            result => return result,
+        }
+    }
+}
+
+#[cfg(test)]
+type OpenProbe = fn(&Path, bool);
+
+#[cfg(test)]
+thread_local! {
+    pub static OPEN_REGULAR_PROBE: std::cell::Cell<Option<OpenProbe>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn notify_open_probe(path: &Path, verified: bool) {
+    OPEN_REGULAR_PROBE.with(|hook| {
+        if let Some(run) = hook.get() {
+            run(path, verified);
+        }
+    });
+}
+
+fn regular_size(file: &File, allow_hard_links: bool) -> io::Result<u64> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || (!allow_hard_links && metadata.nlink() > 1) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a single regular file"));
+    }
+    if metadata.nlink() == 0 {
+        return Err(io::Error::from_raw_os_error(libc::ESTALE));
+    }
+    Ok(metadata.len())
+}
+
+/// Check the opened descriptor and cap the read even if the file grows while being read.
+pub fn read_bounded(file: File, max: u64) -> io::Result<Vec<u8>> {
+    read_bounded_with_links(file, max, false)
+}
+
+fn read_bounded_with_links(file: File, max: u64, allow_hard_links: bool) -> io::Result<Vec<u8>> {
+    let size = regular_size(&file, allow_hard_links)?;
+    if size > max {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "file exceeds the read limit"));
+    }
+    let mut out = Vec::with_capacity(size as usize);
+    io::Read::read_to_end(&mut io::Read::take(file, max + 1), &mut out)?;
+    if out.len() as u64 > max {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "file grew beyond the read limit"));
+    }
+    Ok(out)
 }
 
 /// What `fstatat(..., AT_SYMLINK_NOFOLLOW)` says about an entry.
@@ -96,6 +168,13 @@ impl Dir {
         Ok(Stat::of(&s))
     }
 
+    /// Can the owner add an entry through this directory descriptor?
+    pub fn can_create_entries(&self) -> bool {
+        self.stat().is_ok_and(|s| s.mode & 0o300 == 0o300)
+            // SAFETY: the descriptor is open and "." is a terminated C string.
+            && unsafe { libc::faccessat(self.raw(), c".".as_ptr(), libc::W_OK | libc::X_OK, 0) == 0 }
+    }
+
     /// The entry `name` here, without following a link; None when it doesn't exist.
     pub fn stat_at(&self, name: &str) -> io::Result<Option<Stat>> {
         let n = c(name)?;
@@ -106,6 +185,23 @@ impl Dir {
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// Read the text of a link in this directory, without opening its target.
+    pub fn read_link_at(&self, name: &str) -> io::Result<PathBuf> {
+        let name = c(name)?;
+        let mut bytes = vec![0_u8; 4096];
+        // SAFETY: valid descriptor, terminated name, and buffer of the supplied length.
+        let length = unsafe { libc::readlinkat(self.raw(), name.as_ptr(), bytes.as_mut_ptr().cast(), bytes.len()) };
+        if length < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let length = length as usize;
+        if length == bytes.len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "link target is too long"));
+        }
+        bytes.truncate(length);
+        Ok(PathBuf::from(OsString::from_vec(bytes)))
     }
 
     /// Open the subdirectory `name` (never a link).
@@ -166,22 +262,46 @@ impl Dir {
 
     /// Read the regular file `name` (never a link, a single link count), at most `max` bytes.
     pub fn read(&self, name: &str, max: u64) -> io::Result<Vec<u8>> {
+        read_bounded(self.open_read(name)?, max)
+    }
+
+    /// Read a regular file for classification even when it has multiple links.
+    pub fn read_allowing_hard_links(&self, name: &str, max: u64) -> io::Result<Vec<u8>> {
+        read_bounded_with_links(self.open_read(name)?, max, true)
+    }
+
+    fn open_read(&self, name: &str) -> io::Result<File> {
         let n = c(name)?;
         // SAFETY: as above.
-        let fd = check(unsafe { libc::openat(self.raw(), n.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) })?;
-        let f = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-        let m = f.metadata()?;
-        use std::os::unix::fs::MetadataExt;
-        if !m.is_file() || m.nlink() != 1 || m.len() > max {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{name} is not a single regular file under the limit")));
-        }
-        let mut out = Vec::with_capacity(m.len() as usize);
-        std::io::Read::read_to_end(&mut std::io::Read::take(f, max + 1), &mut out)?;
-        Ok(out)
+        let fd = check(unsafe { libc::openat(self.raw(), n.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC) })?;
+        Ok(File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    /// Open one private regular file for append without following a link or blocking on a FIFO.
+    pub fn open_append(&self, name: &str) -> io::Result<File> {
+        let name = c(name)?;
+        let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        // SAFETY: the directory fd and C string are valid for the call; the returned fd is owned once below.
+        let fd = check(unsafe { libc::openat(self.raw(), name.as_ptr(), flags, 0o600 as libc::c_uint) })?;
+        let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        regular_size(&file, false)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        Ok(file)
     }
 
     /// The names in this directory (no `.` or `..`).
     pub fn list(&self) -> io::Result<Vec<String>> {
+        let mut out = Vec::new();
+        self.visit_names(|name| {
+            out.push(name.to_string());
+            true
+        })?;
+        out.sort();
+        Ok(out)
+    }
+
+    /// Visit names until the callback returns false, without collecting the whole directory.
+    pub fn visit_names(&self, mut visit: impl FnMut(&str) -> bool) -> io::Result<bool> {
         // SAFETY: dup the fd so closedir doesn't close ours; fdopendir takes ownership of the dup.
         let dup = check(unsafe { libc::fcntl(self.raw(), libc::F_DUPFD_CLOEXEC, 0) })?;
         let dp = unsafe { libc::fdopendir(dup) };
@@ -190,21 +310,19 @@ impl Dir {
             return Err(io::Error::last_os_error());
         }
         unsafe { libc::rewinddir(dp) };
-        let mut out = Vec::new();
-        loop {
+        let completed = loop {
             // SAFETY: readdir returns null at the end; the entry is valid until the next call.
             let e = unsafe { libc::readdir(dp) };
             if e.is_null() {
-                break;
+                break true;
             }
-            let name = unsafe { std::ffi::CStr::from_ptr((*e).d_name.as_ptr()) }.to_string_lossy().into_owned();
-            if name != "." && name != ".." {
-                out.push(name);
+            let name = unsafe { std::ffi::CStr::from_ptr((*e).d_name.as_ptr()) }.to_string_lossy();
+            if name != "." && name != ".." && !visit(&name) {
+                break false;
             }
-        }
+        };
         unsafe { libc::closedir(dp) };
-        out.sort();
-        Ok(out)
+        Ok(completed)
     }
 
     pub fn remove_file(&self, name: &str) -> io::Result<()> {

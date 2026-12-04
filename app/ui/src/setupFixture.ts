@@ -15,7 +15,9 @@ const LIST = {
       commands: [{ tool: "brew", command: "brew install gemini-cli" }], docs_url: "https://github.com/google-gemini/gemini-cli" },
   ],
   // D7: the engine stands in as verified too, with an older copy installed, so its update sheet can be screenshot.
-  engine: { installed: true, command: "bash ~/.claude/skills/vajra/scripts/install.sh", state: "installed", one_click: true, line: "skills_copy" },
+  engine: { installed: true, command: "bash ~/.claude/skills/vajra/scripts/install.sh", state: "installed", one_click: true, line: "skills_copy",
+    // bhishma L4, L7, L8: a placed skill the owner edited and a placed agent they removed.
+    placed: [{ kind: "agent", name: "bhima.md", state: "removed" }, { kind: "skill", name: "spec", state: "changed" }] },
 };
 
 const ENGINE_HOME = "/Users/you";
@@ -70,6 +72,10 @@ export const setupReplies: Record<string, (a?: Record<string, unknown>) => unkno
   setup_list: () => LIST,
   setup_plan: async (a) => { await wait(600); return PLANS[String(a?.id)] ?? { schema: PLAN_SCHEMA, id: a?.id, manual: "source_not_verified" }; },
   setup_consent: () => ({ token: "0".repeat(32) }),
+  setup_placed: (a) => {
+    LIST.engine.placed = LIST.engine.placed.filter((i) => !(i.kind === a?.kind && i.name === a?.name));
+    return { ok: true };
+  },
   setup_run: async (a) => {
     await wait(1500);
     const id = String(a?.id);

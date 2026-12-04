@@ -22,6 +22,14 @@ impl SetupEnv {
     fn get(&self, k: &str) -> Option<&OsString> {
         self.0.iter().find(|(n, _)| *n == k).map(|(_, v)| v)
     }
+
+    /// The installer uses this app-supplied list for its missing-agent guidance. An empty list still selects
+    /// desktop guidance, since a bulk restore could also bring back deliberately removed skills.
+    pub fn with_engine_agent_omissions(&self, names: String) -> Self {
+        let mut env = self.clone();
+        env.0.push(("VAJRA_DESKTOP_OMITTED_AGENTS", names.into()));
+        env
+    }
 }
 
 fn usable(v: &OsString) -> bool {

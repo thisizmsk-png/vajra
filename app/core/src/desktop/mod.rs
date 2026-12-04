@@ -447,6 +447,8 @@ pub struct App {
     /// The app bundle's resources folder (Tauri's resource dir), where the packed engine is (D7). `None` until the
     /// window sets it; the engine install is then not offered (`engine_not_bundled`).
     resources: Mutex<Option<PathBuf>>,
+    #[cfg(test)]
+    restore_bundle_pin: Option<crate::providers::install::engine::Pin>,
     /// D7 (Codex P1 on #213): an engine install and a user terminal's open exclude each other in this app. The install
     /// holds it for writing for its whole run; an open holds it for reading while it starts the shell. Neither waits.
     engine_excl: std::sync::RwLock<()>,
@@ -592,6 +594,8 @@ impl App {
             closeout: closeout::Store::open(data),
             consents: Default::default(),
             resources: Mutex::new(None),
+            #[cfg(test)]
+            restore_bundle_pin: None,
             engine_excl: Default::default(),
             terminals_live: Mutex::new(None),
             issued: Mutex::new(Default::default()),
@@ -1387,12 +1391,48 @@ impl App {
         let engine = self.allow().ok().is_some_and(|a| a.resolve(&a.workflow_path()).is_ok()) && self.bridge.scripts_dir.join("vajra-doctor.sh").is_file();
         let marks = crate::providers::install::marks::Marks::at(&self.data);
         let mut l = crate::providers::setup::list_marked(&self.provider_probe(), engine, &marks);
-        use crate::providers::install::engine::flow;
+        use crate::providers::install::engine::{extras, flow, placed};
         l.engine = crate::providers::setup::engine_row(engine, flow::installing(&self.home), flow::interrupted(&self.data), &marks);
         use crate::providers::install::engine::manual::Source;
         let line = self.engine_line();
         l.engine.command = line.command;
-        l.engine.agents_missing = crate::providers::install::engine::extras::agents_missing(&self.home);
+        let repair = self.placement_restore_bundle();
+        let shipped = repair.as_ref().map(|(shipped, _)| shipped);
+        let repair_block = repair.as_ref().and_then(|(_, block)| *block);
+        if let Some(missing) = extras::agents_missing(&self.home, &self.data, shipped) {
+            l.engine.agents_missing = Some(missing.count);
+            l.engine.agents_to_restore = missing.restore;
+            l.engine.required_agents_to_restore = missing.required_restore;
+            l.engine.agents_occupied = missing.occupied;
+            l.engine.agents_manual_restore = missing.manual_restore;
+            l.engine.required_agents_manual_restore = missing.required_manual_restore;
+        } else if let Some(bundle) = shipped {
+            (l.engine.agents_to_restore, l.engine.agents_occupied) =
+                extras::recorded_agent_restores(&self.home, &self.data, bundle);
+        }
+        l.engine.placement_repair_allowed = shipped.is_some();
+        l.engine.placement_repair_block = repair_block;
+        for (restore, manual) in [
+            (&mut l.engine.agents_to_restore, &mut l.engine.agents_manual_restore),
+            (&mut l.engine.required_agents_to_restore, &mut l.engine.required_agents_manual_restore),
+        ] {
+            let (available, unavailable) = std::mem::take(restore).into_iter()
+                .partition(|name| shipped.is_some_and(|bundle| bundle.agents.contains_key(name)));
+            *restore = available;
+            manual.extend(unavailable);
+        }
+        if !l.engine.agents_to_restore.is_empty() && (repair_block.is_some() || !placed::engine_destination_writable(&self.home)) {
+            l.engine.agents_occupied.append(&mut l.engine.agents_to_restore);
+            l.engine.agents_occupied.sort();
+            l.engine.agents_occupied.dedup();
+            l.engine.required_agents_to_restore.clear();
+        }
+        let (available, unavailable) = placed::missing_skills(&self.home, &self.data).into_iter()
+            .partition::<Vec<_>, _>(|name| shipped.is_some_and(|bundle| bundle.skills.contains_key(name)));
+        (l.engine.skills_to_restore, l.engine.skills_occupied) = available.into_iter()
+            .partition(|name| repair_block.is_none() && placed::skill_destination_vacant(&self.home, name));
+        l.engine.skills_manual_restore = unavailable;
+        l.engine.placed = placed::status(&self.home, &self.data);
         (l.engine.line, l.engine.reason) = match line.source {
             Source::Bundled | Source::SkillsCopy => (Some(line.source.wire()), None),
             Source::Leftover | Source::Unavailable => (None, (!l.engine.installed).then_some(line.source.wire())),
@@ -1418,6 +1458,29 @@ impl App {
     /// `setup_plan`, `setup_consent` and `setup_run` alike, in the core.
     fn engine_gate() -> bool {
         crate::providers::catalog::catalog().is_ok_and(|c| c.engine_scripts.verified())
+    }
+
+    fn placement_restore_bundle(&self) -> Option<(crate::providers::install::engine::extras::Shipped, Option<&'static str>)> {
+        use crate::providers::install::engine::{bundle, extras, flow, place, workflows, Pin};
+        if !Self::engine_gate() {
+            return None;
+        }
+        let uid = place::uid();
+        let destination = place::Place::open_existing(&self.home, &self.data, uid).ok()?;
+        if matches!(destination.found(), place::Found::UserCopy) {
+            return None;
+        }
+        let resources = lock(&self.resources).clone()?;
+        let built_pin = Pin::built();
+        let pin = &built_pin;
+        #[cfg(test)]
+        let pin = self.restore_bundle_pin.as_ref().unwrap_or(pin);
+        let engine = bundle::load(&resources, pin).ok()?;
+        let repair_block = flow::state_safe(&self.home, uid)
+            .and_then(|()| destination.check_staging())
+            .and_then(|()| destination.workflows_snapshot(uid, &workflows::shipped(&engine)).map(|_| ()))
+            .err();
+        Some((extras::shipped(&engine), repair_block))
     }
 
     /// The terminal registry's liveness check (main.rs owns the registry). D7: the engine install counts a live user
@@ -1504,7 +1567,70 @@ impl App {
             })
             .and_then(|r| r)
             .map_err(|c| fail(c, "setup refused"))?;
-        Ok(serde_json::json!({ "stream": run::stream(flow::ID), "report": done.report, "case": done.case, "backup": done.backup, "kept_skills": done.kept_skills }))
+        Ok(serde_json::json!({ "stream": run::stream(flow::ID), "report": done.report, "case": done.case, "backup": done.backup, "kept_skills": done.kept_skills, "kept_agents": done.kept_agents }))
+    }
+
+    /// `setup_placed`: the owner's choice on an agent or skill Setup names as changed or removed since an engine
+    /// install placed it (bhishma L4, L7, L8). `keep`: it is theirs, Setup stops naming it, and it is never offered
+    /// again. `offer`: allow the next install to offer it if it is missing. Updates the app's record and audits
+    /// the choice when the Vajra audit log is safe to open.
+    pub fn setup_placed(&self, kind: &str, name: &str, action: &str) -> Res {
+        use crate::providers::install::engine::{extras, fsat::Dir, place, placed};
+        let which = placed::Which::parse(kind).ok_or_else(|| fail("bad_request", "kind is agent or skill"))?;
+        let keep = match action {
+            "keep" => true,
+            "offer" => false,
+            _ => return Err(fail("bad_request", "action is keep or offer")),
+        };
+        if name.is_empty() || name.len() > 256 || name.starts_with('.') || name.contains(['/', '\0']) {
+            return Err(fail("bad_request", "not an entry name"));
+        }
+        if !keep {
+            let repair = self.placement_restore_bundle();
+            let available = repair.as_ref().is_some_and(|(bundle, _)| match which {
+                placed::Which::Agent => bundle.agents.contains_key(name),
+                placed::Which::Skill => bundle.skills.contains_key(name),
+            });
+            if !available {
+                return Err(match which {
+                    placed::Which::Agent => fail("engine_agent_restore_manual", "Restore this agent manually from your verified engine copy."),
+                    placed::Which::Skill => fail("engine_skill_restore_manual", "Restore this skill manually from your verified engine copy."),
+                });
+            }
+            if let Some((_, Some(reason))) = repair {
+                let detail = match reason {
+                    "engine_state_unsafe" => "Check that the Vajra signing state is a private directory before choosing Add back.",
+                    "engine_staging_not_writable" => "Make sure the Vajra staging folder or its existing parent is writable before choosing Add back.",
+                    "workflows_link" => "Clear the linked or non-regular Vajra workflow before choosing Add back.",
+                    "workflows_not_writable" => "Make sure the workflows folder or its existing parent is writable before choosing Add back.",
+                    _ => "Make sure the installed Vajra workflows are accessible before choosing Add back.",
+                };
+                return Err(fail(reason, detail));
+            }
+        }
+        if !keep && which == placed::Which::Agent {
+            if !placed::engine_destination_writable(&self.home) {
+                return Err(fail("engine_destination_not_writable", "Make sure the skills folder or its existing parent is writable before choosing Add back."));
+            }
+            if !extras::agent_destination_vacant(&self.home, name) {
+                return Err(fail("agent_destination_occupied", "Make sure the agent path is clear and its folder is writable before choosing Add back."));
+            }
+        }
+        if !keep && which == placed::Which::Skill && !placed::skill_destination_vacant(&self.home, name) {
+            return Err(fail("skill_destination_occupied", "Make sure the skill path is clear and its folder is writable before choosing Add back."));
+        }
+        let found = placed::decide(&self.data, which, name, keep).map_err(|e| fail("io", e))?;
+        if !found {
+            return Err(fail("not_found", "not an entry Vajra placed"));
+        }
+        let line = format!("setup id=engine placed kind={kind} action={action}");
+        let log = Dir::open_path(&self.home, place::uid())
+            .and_then(|home| home.open_dir_path(&[".claude", "vajra"]))
+            .and_then(|state| state.open_append("audit.log"));
+        if let Ok(log) = log {
+            let _ = crate::control::audit::append_line_to(log, "SETUP", &line, std::time::SystemTime::now());
+        }
+        Ok(serde_json::json!({ "ok": true }))
     }
 
     /// `setup_plan` (`vajra.setup_plan/1`): the one-click plan for catalog harness `id` (ADR-17 rule 3: the exact

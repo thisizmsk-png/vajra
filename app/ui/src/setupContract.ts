@@ -39,12 +39,20 @@ const ENGINE_REASONS: readonly EngineReason[] = ["leftover_folder", "no_bundled_
 export type EngineLine = "bundled" | "skills_copy";
 const ENGINE_LINES: readonly EngineLine[] = ["bundled", "skills_copy"];
 /** `command` is empty, and `line` null, when there is no line to paste. A command is kept only with a known `line`. */
-/** `agents_missing`: how many of the agents the installed engine's workflows call are not in Claude Code's agents folder
- *  (the engine install adds them). Null when the core did not say (no engine installed, or an older core). */
-export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null; line: EngineLine | null; agents_missing: number | null }
+/** `agents_missing`: missing bundled agents Repair can add, plus deliberately removed agents required by a workflow.
+ *  Null when the core did not say (no engine installed, or an older core). */
+/** An agent or skill an engine install placed that has changed or gone since (bhishma L4, L8). */
+export interface PlacedItem { kind: "agent" | "skill"; name: string; state: "changed" | "removed" }
+/** `placed`: those entries, until the owner keeps each as theirs. Empty from an older core. */
+export interface EngineRow { installed: boolean; command: string; state: EngineState; one_click: boolean; reason: EngineReason | null; line: EngineLine | null; agents_missing: number | null; agents_to_restore?: string[]; required_agents_to_restore?: string[]; agents_occupied?: string[]; agents_manual_restore?: string[]; required_agents_manual_restore?: string[]; placement_repair_allowed?: boolean; placement_repair_block?: string; skills_to_restore?: string[]; skills_occupied?: string[]; skills_manual_restore?: string[]; placed?: PlacedItem[] }
 export interface SetupList { rows: SetupRow[]; engine: EngineRow }
 
 type O = Record<string, unknown>;
+/** Match the engine pack and extras rules for a printable ASCII file or folder name. */
+const entryName = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 255
+  && !v.startsWith(".") && !v.includes("/") && !v.includes("\\") && !/[^\x20-\x7e]/.test(v);
+const entryNames = (v: unknown): string[] | null =>
+  v === undefined ? [] : Array.isArray(v) && v.length <= 256 && v.every(entryName) ? v : null;
 const obj = (v: unknown): v is O => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown, max = 300): v is string => typeof v === "string" && v.length > 0 && v.length <= max && !CONTROL.test(v) && !INVISIBLE.test(v);
 const optText = (v: unknown, max = 300): string | null | undefined => (v === null || v === undefined ? null : text(v, max) ? v : undefined);
@@ -85,8 +93,32 @@ export function parseSetupList(v: unknown): ParseResult<SetupList> {
   const line = v.engine.command !== "" && ENGINE_LINES.includes(v.engine.line as EngineLine) ? (v.engine.line as EngineLine) : null;
   const reason = ENGINE_REASONS.includes(v.engine.reason as EngineReason) && state !== "installed" ? (v.engine.reason as EngineReason) : null;
   const engine: EngineRow = { installed: v.engine.installed && state === "installed", command: line ? v.engine.command : "", state, one_click: (known || v.engine.state === undefined) && state !== "installing" && v.engine.one_click === true, reason, line,
-    agents_missing: Number.isInteger(v.engine.agents_missing) && (v.engine.agents_missing as number) >= 0 ? (v.engine.agents_missing as number) : null };
+    agents_missing: Number.isInteger(v.engine.agents_missing) && (v.engine.agents_missing as number) >= 0 ? (v.engine.agents_missing as number) : null,
+    agents_to_restore: [...new Set(entryNames(v.engine.agents_to_restore) ?? [])],
+    required_agents_to_restore: [...new Set(entryNames(v.engine.required_agents_to_restore ?? v.engine.agents_to_restore) ?? [])],
+    agents_occupied: [...new Set(entryNames(v.engine.agents_occupied) ?? [])],
+    agents_manual_restore: [...new Set(entryNames(v.engine.agents_manual_restore) ?? [])],
+    required_agents_manual_restore: [...new Set(entryNames(v.engine.required_agents_manual_restore ?? v.engine.agents_manual_restore) ?? [])],
+    placement_repair_allowed: v.engine.placement_repair_allowed !== false,
+    ...(typeof v.engine.placement_repair_block === "string" && ["engine_state_unsafe", "engine_staging_not_writable", "workflows_link", "workflows_not_writable", "not_writable", "io"].includes(v.engine.placement_repair_block)
+      ? { placement_repair_block: v.engine.placement_repair_block } : {}),
+    skills_to_restore: [...new Set(entryNames(v.engine.skills_to_restore) ?? [])],
+    skills_occupied: [...new Set(entryNames(v.engine.skills_occupied) ?? [])],
+    skills_manual_restore: [...new Set(entryNames(v.engine.skills_manual_restore) ?? [])],
+    placed: placedItems(v.engine.placed) };
   return { ok: true, value: { rows, engine } };
+}
+
+/** Only well-formed entries with a plain folder or file name are kept; anything else is dropped, never shown. */
+function placedItems(v: unknown): PlacedItem[] {
+  if (!Array.isArray(v)) return [];
+  const out: PlacedItem[] = [];
+  for (const i of v.slice(0, 256)) {
+    if (!obj(i) || (i.kind !== "agent" && i.kind !== "skill") || (i.state !== "changed" && i.state !== "removed")) continue;
+    if (!entryName(i.name)) continue;
+    out.push({ kind: i.kind, name: i.name, state: i.state });
+  }
+  return out;
 }
 
 // `setup_plan` (`vajra.setup_plan/1`): the one-click plan, or why it is install it yourself. Only these fields are kept.
@@ -157,9 +189,8 @@ function enginePin(v: unknown): EnginePin | null {
   const workflows = Array.isArray(v.workflows) && v.workflows.length === 0 ? [] : texts(v.workflows, 32, 128);
   const differs = v.differs === null || v.differs === undefined ? null : Number.isInteger(v.differs) && (v.differs as number) >= 0 ? (v.differs as number) : undefined;
   // A name list that is present but malformed refuses the plan: the sheet never shows less than what was consented.
-  const names = (x: unknown): string[] | null => (x === undefined || (Array.isArray(x) && x.length === 0) ? [] : texts(x, 256, 128));
-  const agents = names(v.agents);
-  const skills = names(v.skills);
+  const agents = entryNames(v.agents);
+  const skills = entryNames(v.skills);
   if (old === undefined || !workflows || differs === undefined || !agents || !skills) return null;
   return { case: v.case as string, old_version: old, tgz_sha256: v.tgz_sha256, build: v.build, workflows, differs, agents, skills };
 }
@@ -174,7 +205,7 @@ export function parseSetupPlan(v: unknown): ParseResult<PlanAnswer> {
 
 export type RunOutcome = "installed" | "failed" | "rolled_back" | "broken";
 const OUTCOMES: readonly RunOutcome[] = ["installed", "failed", "rolled_back", "broken"];
-export interface RunReport { outcome: RunOutcome; reason: string | null; exit: number | null; version: string | null; /** Engine only: the folder an edited copy was kept in. */ backup: string | null; /** Engine only: skill folders preserved as user-owned during recovery. */ kept_skills: string[] }
+export interface RunReport { outcome: RunOutcome; reason: string | null; exit: number | null; version: string | null; /** Engine only: the folder an edited copy was kept in. */ backup: string | null; /** Engine only: skill folders preserved as user-owned during recovery. */ kept_skills: string[]; /** Engine only: changed agents left as the user's. */ kept_agents: string[] }
 
 /** `setup_run`: an unknown outcome reads as broken, never as installed. */
 export function parseSetupRun(v: unknown): RunReport | null {
@@ -186,7 +217,8 @@ export function parseSetupRun(v: unknown): RunReport | null {
   const outcome = OUTCOMES.includes(r.outcome as RunOutcome) ? (r.outcome as RunOutcome) : "broken";
   // A backup is one plain folder name under the work area, nothing else.
   const backup = typeof v.backup === "string" && /^backup-[A-Za-z0-9._-]{1,80}$/.test(v.backup) ? v.backup : null;
-  const kept = v.kept_skills === undefined ? [] : texts(v.kept_skills, 256, 128);
-  if (!kept || kept.some((name) => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name))) return null;
-  return { outcome, reason, exit: typeof r.exit === "number" ? r.exit : null, version, backup, kept_skills: [...new Set(kept)] };
+  const kept = entryNames(v.kept_skills);
+  const keptAgents = entryNames(v.kept_agents);
+  if (!kept || !keptAgents) return null;
+  return { outcome, reason, exit: typeof r.exit === "number" ? r.exit : null, version, backup, kept_skills: [...new Set(kept)], kept_agents: [...new Set(keptAgents)] };
 }

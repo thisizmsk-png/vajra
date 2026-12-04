@@ -6,6 +6,7 @@
 //! never under `skills/`, where Claude Code would load a second `vajra` skill. Every write is through held directory
 //! fds (`fsat`); a journal in app data, written before the first rename, is the only thing recovery acts on.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::bundle::Engine;
 use super::fsat::{self, Dir, Kind, Rename};
 use super::pack::sha256_hex;
+use super::placed;
 use super::workflows;
 
 /// The skill folder's name under `~/.claude/skills`.
@@ -24,6 +26,7 @@ pub const WORK: &str = ".vajra-install";
 pub const MARKER: &str = ".vajra-desktop.json";
 /// The app's own record of what it installed, in app data.
 pub const RECORD: &str = "engine_install.json";
+const MAX_OWNERSHIP_RECORD: u64 = 4096;
 /// The journal of an install in progress, in app data.
 pub const JOURNAL: &str = "engine_journal.json";
 
@@ -77,6 +80,34 @@ pub struct Journal {
     /// The record commit wrote for the new copy, saved with the Committed phase so recovery can finish the commit.
     #[serde(default)]
     pub commit: Option<Record>,
+    /// Confirmed placements and their original hashes, saved before launching the installer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placements: Option<placed::Record>,
+    /// Entries a rollback already decided to keep, even if recording that decision is interrupted.
+    #[serde(default)]
+    pub kept: super::extras::Kept,
+}
+
+impl Journal {
+    pub fn committed_placements(&self) -> Option<&placed::Record> {
+        (self.phase == Phase::Committed).then_some(self.placements.as_ref()).flatten()
+    }
+
+    pub fn read(data: &Path) -> Option<Self> {
+        Self::try_read(data).ok().flatten()
+    }
+
+    /// An atomic replacement can unlink the old descriptor between open and validation. Reopen it, while keeping
+    /// an unreadable journal distinct from an absent one for decisions saved during recovery.
+    pub fn try_read(data: &Path) -> std::io::Result<Option<Self>> {
+        let path = data.join(JOURNAL);
+        let file = match fsat::retry_stale(|| fsat::open_regular(&path)) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        serde_json::from_reader(std::io::BufReader::new(file)).map(Some).map_err(Into::into)
+    }
 }
 
 /// The ownership record before an install (None: there was none).
@@ -115,6 +146,7 @@ pub struct Place {
     pub skills: Dir,
     pub work: Dir,
     pub data: PathBuf,
+    uid: u32,
 }
 
 /// Why the place can't be used. Each is a manual reason on the sheet.
@@ -152,7 +184,7 @@ impl Place {
         if work.stat().map_err(|_| Unsafe::Io)?.mode & 0o077 != 0 {
             return Err(Unsafe::NotPrivate);
         }
-        Ok(Place { claude, skills, work, data: data.to_path_buf() })
+        Ok(Place { claude, skills, work, data: data.to_path_buf(), uid })
     }
 
     /// For a read-only plan: like `open`, but creates nothing. A folder that doesn't exist yet counts as fine (the run
@@ -171,9 +203,6 @@ impl Place {
             Some(c) => (check(c, "skills", false)?, check(c, WORK, true)?),
             None => (None, None),
         };
-        if let Some(c) = &claude {
-            check(c, workflows::DIR, false)?;
-        }
         Ok(PlanView { home: home_dir, claude, skills, work, data: data.to_path_buf() })
     }
 
@@ -189,11 +218,11 @@ impl Place {
     }
 
     pub fn record(&self) -> Option<Record> {
-        std::fs::read(self.data.join(RECORD)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+        read_record(&self.data)
     }
 
     pub fn journal(&self) -> Option<Journal> {
-        std::fs::read(self.data.join(JOURNAL)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+        Journal::read(&self.data)
     }
 
     fn write_data(&self, name: &str, v: &impl Serialize) -> Result<(), Unsafe> {
@@ -257,7 +286,7 @@ impl Place {
         let (sd, si) = self.identity(&self.work, staged)?;
         match found {
             Found::Absent => {
-                let j = Journal { phase: Phase::Staged, previous: None, staged: (staged.to_string(), sd, si), prior: Some(Prior { record: self.record() }), before: None, commit: None };
+                let j = Journal { phase: Phase::Staged, previous: None, staged: (staged.to_string(), sd, si), prior: Some(Prior { record: self.record() }), before: None, commit: None, placements: None, kept: Default::default() };
                 self.write_data(JOURNAL, &j)?;
                 self.work.rename(staged, &self.skills, SKILL, Rename::Exclusive).map_err(|e| if e.raw_os_error() == Some(libc::EEXIST) { Unsafe::TargetChanged } else { Unsafe::Io })?;
                 let j = Journal { phase: Phase::Swapped, ..j };
@@ -270,7 +299,7 @@ impl Place {
                     return Err(Unsafe::TargetChanged);
                 }
                 let prev = format!("previous-{}", random_hex());
-                let j = Journal { phase: Phase::Staged, previous: Some((prev.clone(), *dev, *ino)), staged: (staged.to_string(), sd, si), prior: Some(Prior { record: self.record() }), before: None, commit: None };
+                let j = Journal { phase: Phase::Staged, previous: Some((prev.clone(), *dev, *ino)), staged: (staged.to_string(), sd, si), prior: Some(Prior { record: self.record() }), before: None, commit: None, placements: None, kept: Default::default() };
                 self.write_data(JOURNAL, &j)?;
                 #[cfg(test)]
                 if FAULT_AFTER_JOURNAL.with(|f| f.replace(false)) {
@@ -299,15 +328,16 @@ impl Place {
     /// - nothing was swapped: the staging name still holds the new copy, so only it is removed;
     /// - swapped, but the old copy still has the staging name (an error or crash between the two renames);
     /// - swapped and the old copy renamed to its `previous-*` name.
-    pub fn roll_back(&self, j: &Journal) -> Result<(), Unsafe> {
+    ///
+    /// Returns whether the swap had advanced far enough to require restoring the ownership record.
+    pub fn restore_engine(&self, j: &Journal) -> Result<bool, Unsafe> {
         let (staged, sd, si) = &j.staged;
         let id_of = |d: &Dir, n: &str| -> Result<Option<(u64, u64)>, Unsafe> { Ok(d.stat_at(n).map_err(|_| Unsafe::Io)?.map(|s| (s.dev, s.ino))) };
         let at_staged = id_of(&self.work, staged)?;
         if at_staged == Some((*sd, *si)) {
             // Never swapped in: the target was not touched.
             self.work.remove_tree(staged).map_err(|_| Unsafe::Io)?;
-            self.clear_journal();
-            return Ok(());
+            return Ok(false);
         }
         let at_target = self.skills.stat_at(SKILL).map_err(|_| Unsafe::Io)?;
         match &j.previous {
@@ -357,6 +387,14 @@ impl Place {
         if self.work.stat_at(staged).map_err(|_| Unsafe::Io)?.is_some_and(|s| (s.dev, s.ino) == (*sd, *si)) {
             let _ = self.work.remove_tree(staged);
         }
+        Ok(true)
+    }
+
+    pub fn roll_back(&self, j: &Journal) -> Result<(), Unsafe> {
+        if !self.restore_engine(j)? {
+            self.clear_journal();
+            return Ok(());
+        }
         #[cfg(test)]
         if FAULT_RECORD_RESTORE.with(|f| f.replace(false)) {
             return Err(Unsafe::Io);
@@ -378,6 +416,18 @@ impl Place {
     /// so a crash after this point is recovered in full. Returns the journal as written.
     pub fn save_before(&self, j: &Journal, before: Before) -> Result<Journal, Unsafe> {
         let j = Journal { before: Some(before), ..j.clone() };
+        self.write_data(JOURNAL, &j)?;
+        Ok(j)
+    }
+
+    /// Save successful placements while the install can still roll back.
+    pub fn save_placements(&self, j: &Journal, added: &super::extras::Added) -> Result<Journal, Unsafe> {
+        #[cfg(test)]
+        if FAULT_PLACEMENT_SAVE.with(|fault| fault.get()) {
+            return Err(Unsafe::Io);
+        }
+        let placements = added.placements_from_staging(&self.work).map_err(|_| Unsafe::Io)?;
+        let j = Journal { placements: Some(placements), ..j.clone() };
         self.write_data(JOURNAL, &j)?;
         Ok(j)
     }
@@ -405,8 +455,15 @@ impl Place {
         self.journal().is_some_and(|j| j.phase == Phase::Committed)
     }
 
-    /// The rest of a commit, repeatable: write the new record, deal with the previous copy, clear the journal. Only the
-    /// record write can fail (the journal then stays Committed). Deleted only if the previous copy is byte for byte
+    pub fn save_kept(&self, j: &Journal, kept: &super::extras::Kept) -> Result<(), Unsafe> {
+        if j.kept != *kept {
+            self.write_data(JOURNAL, &Journal { kept: kept.clone(), ..j.clone() })?;
+        }
+        Ok(())
+    }
+
+    /// The rest of a commit, repeatable: write the ownership and placement records, deal with the previous copy,
+    /// then clear the journal. A failed record write leaves the journal Committed. Delete the previous copy only if it is byte for byte
     /// what the app installed (its manifest is the one the old record named, and every file matches it); otherwise,
     /// or if deleting it fails, it is kept as `backup-<UTC>` and its name returned (C5, bhishma L1).
     fn finish(&self, j: &Journal) -> Result<Option<String>, Unsafe> {
@@ -415,6 +472,12 @@ impl Place {
         commit_fault(1)?;
         self.write_data(RECORD, record)?;
         commit_fault(2)?;
+        let placements = j.placements.clone().or_else(|| {
+            j.before.as_ref().map(|before| placed::legacy_placements(&self.claude, &self.skills, self.uid, &before.added))
+        });
+        if let Some(placements) = placements {
+            placed::note_placed(&self.data, &j.staged.0, placements).map_err(|_| Unsafe::Io)?;
+        }
         let mut kept = None;
         if let Some((prev, pd, pi)) = &j.previous {
             if self.work.stat_at(prev).ok().flatten().is_some_and(|s| (s.dev, s.ino) == (*pd, *pi)) {
@@ -464,6 +527,7 @@ impl Place {
 
 #[cfg(test)]
 thread_local! {
+    pub static FAULT_PLACEMENT_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Test only: make the next `swap_in` stop right after the swap, before the old copy is renamed (bhishma M1).
     pub static FAULT_AFTER_SWAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Test only: make the next update's `swap_in` stop right after its first journal write, before any rename.
@@ -497,6 +561,12 @@ pub struct PlanView {
 }
 
 impl PlanView {
+    /// A missing staging directory must be creatable in the nearest existing parent.
+    pub fn check_staging(&self) -> Result<(), &'static str> {
+        self.work.as_ref().or(self.claude.as_ref()).unwrap_or(&self.home)
+            .can_create_entries().then_some(()).ok_or("engine_staging_not_writable")
+    }
+
     /// Whose copy it is, as the run will see it: when a journal is pending, the run recovers first, so the plan
     /// classifies what will be there after recovery (the journal's previous copy, or nothing) instead of the
     /// half-installed copy at the target. Only a target whose identity is the journal's staged copy counts.
@@ -529,11 +599,11 @@ impl PlanView {
     }
 
     pub fn record(&self) -> Option<Record> {
-        std::fs::read(self.data.join(RECORD)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+        read_record(&self.data)
     }
 
     pub fn journal(&self) -> Option<Journal> {
-        std::fs::read(self.data.join(JOURNAL)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+        Journal::read(&self.data)
     }
 
     pub fn has_space(&self, unpacked: u64) -> bool {
@@ -551,18 +621,49 @@ impl PlanView {
         work.list().unwrap_or_default().into_iter().filter(|n| !n.starts_with("backup-") && n != "lock" && !named.contains(n)).collect()
     }
 
-    /// The workflows snapshot, read-only (an absent folder holds nothing).
-    pub fn workflows_snapshot(&self, names: impl IntoIterator<Item = String>) -> Result<workflows::Snapshot, &'static str> {
-        let names: Vec<String> = names.into_iter().collect();
-        let Some(claude) = &self.claude else { return Ok(workflows::Snapshot(names.into_iter().map(|n| (n, None)).collect())) };
-        match claude.stat_at(workflows::DIR).map_err(|_| "io")? {
-            None => Ok(workflows::Snapshot(names.into_iter().map(|n| (n, None)).collect())),
-            Some(_) => {
-                let d = claude.open_dir(workflows::DIR).map_err(|_| "not_writable")?;
-                workflows::snapshot(&d, names).map_err(|e| e.code())
+    /// Check workflow destinations and read their current bytes without writing.
+    pub fn workflows_snapshot(&self, uid: u32, want: &BTreeMap<String, Vec<u8>>) -> Result<workflows::Snapshot, &'static str> {
+        let parent = self.claude.as_ref().unwrap_or(&self.home);
+        if let Some(claude) = &self.claude
+            && let Some(stat) = claude.stat_at(workflows::DIR).map_err(|_| "io")?
+        {
+            if !stat.private_dir(uid) {
+                return Err("not_writable");
             }
+            let dir = claude.open_dir(workflows::DIR).map_err(|_| "not_writable")?;
+            if !dir.stat().is_ok_and(|stat| stat.private_dir(uid)) {
+                return Err("not_writable");
+            }
+            let pending = self.journal().filter(|journal| journal.phase != Phase::Committed);
+            let rollback = pending.as_ref().and_then(|journal| journal.before.as_ref());
+            let mut names: BTreeSet<_> = want.keys().cloned().collect();
+            if let Some(before) = rollback {
+                names.extend(before.workflows.keys().cloned());
+            }
+            let snap = workflows::snapshot(&dir, names).map_err(|e| e.code())?;
+            if !dir.can_create_entries() {
+                let rollback_writes = rollback.is_some_and(|before| {
+                    before.workflows.iter().any(|(name, expected)| snap.0.get(name) != Some(expected))
+                });
+                if rollback_writes || !workflows::changes(&snap, want).is_empty() {
+                    return Err("workflows_not_writable");
+                }
+            }
+            return Ok(snap);
         }
+        if !parent.can_create_entries() {
+            return Err("workflows_not_writable");
+        }
+        Ok(workflows::Snapshot(want.keys().cloned().map(|name| (name, None)).collect()))
     }
+}
+
+fn read_record(data: &Path) -> Option<Record> {
+    let path = data.join(RECORD);
+    let bytes = fsat::retry_stale(|| {
+        fsat::open_regular(&path).and_then(|file| fsat::read_bounded(file, MAX_OWNERSHIP_RECORD))
+    }).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Whose copy is at `skills/vajra`: shared by the plan's view and the run's place.

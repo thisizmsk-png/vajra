@@ -10,6 +10,7 @@ pub mod fsat;
 pub mod place;
 pub mod workflows;
 pub mod extras;
+pub mod placed;
 pub mod flow;
 pub mod manual;
 

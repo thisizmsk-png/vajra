@@ -17,6 +17,10 @@ use crate::providers::install::plan::Pin;
 use crate::providers::install::run::{Ctx, Outcome};
 use crate::sessions::Supervisor;
 
+fn agents_missing(home: &Path, data: &Path) -> Option<MissingAgents> {
+    super::agents_missing(home, data, None)
+}
+
 /// A fake installer that signs, and records which agents were there when it ran.
 const GOOD: &str = "#!/bin/bash\nset -e\nV=\"$HOME/.claude/vajra\"\nmkdir -p \"$V\"\nchmod 700 \"$V\"\n[ -f \"$V/.hmac-key\" ] || { printf '%064d\\n' 0 > \"$V/.hmac-key\"; chmod 600 \"$V/.hmac-key\"; }\necho signed > \"$V/manifest.sig\"\nls \"$HOME/.claude/agents\" > \"$HOME/agents-seen\" 2>/dev/null || true\n";
 const FAILS: &str = "#!/bin/bash\nexit 3\n";
@@ -55,7 +59,7 @@ impl World {
             ("scripts/vajra_tasks.py", b"# tasks".to_vec(), 0o644),
             ("scripts/vajra_kb.py", b"# kb".to_vec(), 0o644),
             ("hooks/session-start.sh", check.as_bytes().to_vec(), 0o755),
-            ("workflows/vajra-deliver.js", b"// deliver".to_vec(), 0o644),
+            ("workflows/vajra-deliver.js", br#"const roster = ["bhima"];"#.to_vec(), 0o644),
             ("bundled-agents/arjuna.md", b"# arjuna".to_vec(), 0o644),
             ("bundled-agents/bhima.md", b"# bhima".to_vec(), 0o644),
             ("bundled-skills/spec/SKILL.md", b"# spec".to_vec(), 0o644),
@@ -176,6 +180,18 @@ fn an_agent_or_skill_the_user_already_has_is_never_replaced() {
     assert_eq!(names(&w.skills().join("spec")), ["SKILL.md"], "nothing was merged into the user's skill");
     assert_eq!(std::fs::read(w.agents().join("bhima.md")).unwrap(), b"# bhima");
     assert!(w.skills().join("testing/SKILL.md").is_file());
+}
+
+#[test]
+fn a_read_only_agents_folder_is_excluded_from_the_install_plan() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new("read-only-agents", GOOD);
+    std::fs::create_dir_all(w.agents()).unwrap();
+    std::fs::set_permissions(w.agents(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let blocked = w.plan();
+    std::fs::set_permissions(w.agents(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(adds(&blocked).0.is_empty());
+    assert_eq!(adds(&w.plan()).0, ["arjuna.md", "bhima.md"]);
 }
 
 /// A failed install is rolled back exactly: what it added is gone, what the user had stays.
@@ -312,11 +328,107 @@ fn a_legacy_journal_cannot_authorise_removing_a_placed_skill_without_content_evi
         skill.as_object_mut().unwrap().remove("contents");
     }
     let legacy: Added = serde_json::from_value(json).unwrap();
-    let mut kept = Vec::new();
+    let mut kept = Kept::default();
     assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy, &mut kept));
-    assert_eq!(kept, ["spec", "testing"]);
+    assert_eq!(kept.skills, ["spec", "testing"]);
     assert_eq!(std::fs::read(w.skills().join("spec/SKILL.md")).unwrap(), b"# spec");
     assert_eq!(std::fs::read(w.skills().join("testing/SKILL.md")).unwrap(), b"# testing");
+}
+
+#[test]
+fn a_skill_created_by_the_owner_after_staging_is_only_reported_for_this_recovery() {
+    let w = World::new("crash-owner-skill", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+    let journal = place.swap_in(&staged, &p.found).unwrap();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    place.save_before(&journal, place::Before { workflows: Default::default(), sig: None, flag: false, added }).unwrap();
+
+    let skill = w.skills().join("spec");
+    std::fs::create_dir(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "my own spec").unwrap();
+    let d = w.run(&w.plan());
+    assert_eq!(d.report.outcome, Outcome::Installed);
+    assert_eq!(d.kept_skills, ["spec"]);
+    assert_eq!(std::fs::read_to_string(skill.join("SKILL.md")).unwrap(), "my own spec");
+    assert!(placed_states(&w).is_empty());
+
+    std::fs::remove_dir_all(skill).unwrap();
+    assert_eq!(adds(&w.plan()).1, ["spec"]);
+}
+
+#[test]
+fn recovery_distinguishes_completed_skill_renames_from_collisions_before_the_snapshot() {
+    use super::super::placed;
+
+    for attempt_collision in [false, true] {
+        let w = World::new(&format!("crash-placement-evidence-{attempt_collision}"), GOOD);
+        let p = w.plan();
+        let place = w.place();
+        let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+        let journal = place.swap_in(&staged, &p.found).unwrap();
+        let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+        place.save_before(&journal, place::Before { workflows: Default::default(), sig: None, flag: false, added: added.clone() }).unwrap();
+
+        let other = w.skills().join("testing");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("SKILL.md"), "my own testing").unwrap();
+        if attempt_collision {
+            super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+        } else {
+            let spec = &added.skills[0];
+            assert_eq!(spec.name, "spec");
+            place.work.rename(&spec.staged, &place.skills, &spec.name, Rename::Exclusive).unwrap();
+        }
+        let spec = w.skills().join("spec");
+        std::fs::rename(&spec, w.root.join("original-spec")).unwrap();
+        std::fs::create_dir(&spec).unwrap();
+        std::fs::write(spec.join("SKILL.md"), "my replacement").unwrap();
+
+        let record = w.data.join(placed::FILE);
+        std::fs::create_dir(&record).unwrap();
+        assert_eq!(w.run(&w.plan()).report.reason, Some("rollback_failed"));
+        std::fs::remove_dir(&record).unwrap();
+        let done = w.run(&w.plan());
+        assert_eq!(done.report.outcome, Outcome::Installed);
+        assert_eq!(done.kept_skills, ["spec", "testing"]);
+        assert_eq!(placed_states(&w), [("skill", "spec".to_string(), "changed")]);
+        assert_eq!(std::fs::read_to_string(other.join("SKILL.md")).unwrap(), "my own testing");
+
+        std::fs::remove_dir_all(spec).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
+        assert_eq!(adds(&w.plan()).1, ["testing"]);
+    }
+}
+
+#[test]
+fn rollback_reports_an_identical_replacement_until_the_owner_acknowledges_it() {
+    use super::super::placed::{self, Which};
+
+    let installer = r#"#!/bin/bash
+set -e
+skill="$HOME/.claude/skills/spec"
+test -f "$skill/SKILL.md"
+cp "$HOME/../data/engine_journal.json" "$HOME/journal-at-launch"
+mv "$skill" "$HOME/original-spec"
+cp -R "$HOME/original-spec" "$skill"
+exit 3
+"#;
+    let w = World::new("failed-installer-replaced-skill", installer);
+    let d = w.run(&w.plan());
+    assert_eq!((d.report.outcome, d.report.reason, d.report.exit), (Outcome::RolledBack, Some("install_failed"), Some(3)));
+    assert_eq!(d.kept_skills, ["spec"]);
+    let skill = w.skills().join("spec");
+    assert_eq!(std::fs::read_to_string(skill.join("SKILL.md")).unwrap(), "# spec");
+    assert_eq!(placed_states(&w), [("skill", "spec".to_string(), "changed")]);
+    let at_launch: place::Journal = serde_json::from_slice(&std::fs::read(w.home.join("journal-at-launch")).unwrap()).unwrap();
+    assert_eq!(at_launch.phase, place::Phase::Swapped);
+    assert!(at_launch.placements.unwrap().skills.contains_key("spec"));
+    assert!(placed::decide(&w.data, Which::Skill, "spec", true).unwrap());
+    assert!(placed_states(&w).is_empty());
+    std::fs::remove_dir_all(skill).unwrap();
+    assert!(!adds(&w.plan()).1.contains(&"spec".to_string()));
 }
 
 #[test]
@@ -349,8 +461,10 @@ fn an_identical_agent_appearing_after_staging_is_never_owned_by_rollback() {
     std::fs::create_dir_all(w.agents()).unwrap();
     std::fs::write(w.agents().join("arjuna.md"), b"# arjuna").unwrap();
     super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
-    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut Vec::new()));
+    let mut kept = Kept::default();
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut kept));
     assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna");
+    assert!(kept.agents.is_empty(), "a file that was never this install's is not reported as kept");
     assert!(place.strays().is_empty(), "unused staged agents are discarded");
 }
 
@@ -366,7 +480,7 @@ fn a_hash_only_legacy_agent_journal_cannot_authorise_unlinking_an_identical_file
         json["agents"][name] = sha256_hex(bytes).into();
     }
     let legacy: Added = serde_json::from_value(json).unwrap();
-    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy, &mut Vec::new()));
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &legacy, &mut Kept::default()));
     assert_eq!(std::fs::read(w.agents().join("arjuna.md")).unwrap(), b"# arjuna");
     assert_eq!(std::fs::read(w.agents().join("bhima.md")).unwrap(), b"# bhima");
 }
@@ -379,11 +493,11 @@ fn an_unchanged_skill_that_cannot_be_removed_still_reports_failed_rollback() {
     let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
     super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
     private(&w.skills(), 0o555);
-    let mut kept = Vec::new();
+    let mut kept = Kept::default();
     let complete = remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut kept);
     private(&w.skills(), 0o755);
     assert!(!complete, "an unchanged tree's failed removal is a rollback failure");
-    assert!(kept.is_empty(), "not a changed user-owned folder");
+    assert!(kept.skills.is_empty() && kept.agents.is_empty(), "not a changed user-owned folder");
     assert!(w.skills().join("spec/SKILL.md").is_file());
 }
 
@@ -419,7 +533,10 @@ fn removal_leaves_anything_that_changed_since_it_was_placed() {
     std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
     std::fs::create_dir_all(w.skills().join("spec")).unwrap();
     std::fs::write(w.skills().join("spec/SKILL.md"), "replaced since").unwrap();
-    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut Vec::new()));
+    let mut kept = Kept::default();
+    assert!(remove(&place.claude, &place.skills, &place.work, place::uid(), &added, &mut kept));
+    assert_eq!(kept.agents, ["arjuna.md"]);
+    assert_eq!(kept.skills, ["spec"], "the rollback notice includes the replacement folder");
     assert_eq!(names(&w.agents()), ["arjuna.md"]);
     assert_eq!(std::fs::read_to_string(w.agents().join("arjuna.md")).unwrap(), "edited since");
     assert_eq!(names(&w.skills()), ["spec"]);
@@ -472,28 +589,603 @@ fn only_plain_agents_and_skills_are_shipped() {
 fn the_absent_count_follows_links() {
     let w = World::new("count", GOOD);
     let all = || ["arjuna.md".to_string(), "bhima.md".to_string()];
-    assert_eq!(agents_absent(&w.home, all()), 2);
+    assert_eq!(agents_absent(&w.home, all()).len(), 2);
     let elsewhere = w.root.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::fs::write(elsewhere.join("arjuna.md"), "x").unwrap();
     std::fs::create_dir_all(w.home.join(".claude")).unwrap();
     std::os::unix::fs::symlink(&elsewhere, w.agents()).unwrap();
-    assert_eq!(agents_absent(&w.home, all()), 1);
+    assert_eq!(agents_absent(&w.home, all()), ["bhima.md"]);
 }
 
 /// What the Set up list reports: unknown with no engine, the count the installed engine's own agents are short by
-/// after the app's install it is zero.
+/// after install it is zero. An acknowledged removal counts as missing and still has a targeted restore action.
 #[test]
 fn the_setup_list_count_is_unknown_without_an_engine_and_zero_after_an_install() {
     let w = World::new("setup-count", GOOD);
-    assert_eq!(agents_missing(&w.home), None);
+    assert_eq!(agents_missing(&w.home, &w.data), None);
     assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
-    assert_eq!(agents_missing(&w.home), Some(0));
+    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents::default()));
     std::fs::remove_file(w.agents().join("bhima.md")).unwrap();
-    assert_eq!(agents_missing(&w.home), Some(1));
-    // The same one-click install puts it back (a Repair), and the consent names it.
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    use super::super::placed::{self, Which};
+    assert!(placed::decide(&w.data, Which::Agent, "bhima.md", true).unwrap());
+    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents { count: 1, restore: vec!["bhima.md".into()], required_restore: vec!["bhima.md".into()], ..MissingAgents::default() }));
+    assert!(!placed_states(&w).iter().any(|(_, name, _)| name == "bhima.md"));
+    let update = w.plan();
+    assert!(adds(&update).0.is_empty(), "a deleted agent is not re-offered on the next install");
+    assert_eq!(w.run(&update).report.outcome, Outcome::Installed);
+    assert!(!w.agents().join("bhima.md").exists());
+    // The installed listing is incomplete, but the workflow still needs the recorded agent.
+    std::fs::remove_dir_all(w.skills().join("vajra/bundled-agents")).unwrap();
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, Which::Agent, "arjuna.md", true).unwrap());
+    let before_offer = w.plan();
+    assert!(adds(&before_offer).0.is_empty());
+    let before = super::agents_missing(&w.home, &w.data, Some(&before_offer.shipped)).unwrap();
+    assert_eq!(before.count, 1);
+    assert_eq!(before.required_restore, ["bhima.md"]);
+
+    assert!(placed::decide(&w.data, Which::Agent, "bhima.md", false).unwrap());
+    let reloaded = super::agents_missing(&w.home, &w.data, Some(&before_offer.shipped)).unwrap();
+    assert_eq!(reloaded.count, 1);
+    assert!(reloaded.required_restore.is_empty());
+    let repair = w.plan();
+    assert_ne!(repair.plan.hash, before_offer.plan.hash);
+    assert_eq!(adds(&repair).0, ["bhima.md"]);
+    assert!(adds(&repair).1.is_empty());
+    assert_eq!(w.run(&repair).report.outcome, Outcome::Installed);
+    assert!(w.agents().join("bhima.md").is_file());
+    assert!(!w.agents().join("arjuna.md").exists());
+    let repaired = super::agents_missing(&w.home, &w.data, Some(&repair.shipped)).unwrap();
+    assert_eq!(repaired.count, 0);
+    assert_eq!(repaired.restore, ["arjuna.md"]);
+    assert!(!w.skills().join("spec").exists());
+}
+
+#[test]
+fn acknowledged_optional_agent_stays_restorable_without_blocking_welcome() {
+    let w = World::new("optional-agent", GOOD);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
+    assert_eq!(agents_missing(&w.home, &w.data), Some(MissingAgents { restore: vec!["arjuna.md".into()], ..MissingAgents::default() }));
+}
+
+#[test]
+fn saved_vajra_workflows_can_make_an_acknowledged_agent_required() {
+    let w = World::new("saved-workflow-agent", GOOD);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
+    let workflows = w.home.join(".claude/workflows");
+    std::fs::write(workflows.join("personal.js"), "agentType: 'arjuna'").unwrap();
+    assert_eq!(agents_missing(&w.home, &w.data).unwrap().count, 0);
+    std::fs::write(workflows.join("vajra-deliver.js"), "agentType: 'arjuna'").unwrap();
+    let active = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(active.count, 1);
+    assert_eq!(active.required_restore, ["arjuna.md"]);
+    assert_eq!(active.restore, ["arjuna.md"]);
+}
+
+#[test]
+fn linked_saved_workflows_count_dependencies_without_allowing_repair_writes() {
+    let w = World::new("linked-saved-workflow", GOOD);
+    let install = w.plan();
+    assert_eq!(w.run(&install).report.outcome, Outcome::Installed);
+    let workflow = w.home.join(".claude/workflows/vajra-deliver.js");
+    let dotfiles = w.home.join("dotfiles");
+    std::fs::create_dir(&dotfiles).unwrap();
+    let target = dotfiles.join("deliver.js");
+    std::fs::rename(&workflow, &target).unwrap();
+    std::os::unix::fs::symlink("../../dotfiles/deliver.js", &workflow).unwrap();
+    let retired = workflow.with_file_name("vajra-retired.js");
+    std::os::unix::fs::symlink("../../dotfiles/retired.js", &retired).unwrap();
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
+    let optional = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(optional.count, 0);
+    assert!(optional.required_restore.is_empty());
+    assert_eq!(optional.restore, ["arjuna.md"]);
+
+    std::fs::create_dir(dotfiles.join("retired.js")).unwrap();
+    assert_eq!(agents_missing(&w.home, &w.data).unwrap().required_restore, ["arjuna.md"]);
+    std::fs::remove_dir(dotfiles.join("retired.js")).unwrap();
+    std::fs::write(&target, "agentType: 'arjuna'").unwrap();
+    let required = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(required.count, 1);
+    assert_eq!(required.required_restore, ["arjuna.md"]);
+    let destination = Place::open_existing(&w.home, &w.data, place::uid()).unwrap();
+    assert_eq!(destination.workflows_snapshot(place::uid(), &install.want), Err("workflows_link"));
+}
+
+#[test]
+fn linked_saved_workflow_directory_keeps_optional_removals_unblocked() {
+    let w = World::new("linked-saved-workflows-dir", GOOD);
+    let install = w.plan();
+    assert_eq!(w.run(&install).report.outcome, Outcome::Installed);
+    let workflows = w.home.join(".claude/workflows");
+    let physical = w.home.join("dotfiles/workflows");
+    std::fs::create_dir(physical.parent().unwrap()).unwrap();
+    std::fs::rename(&workflows, &physical).unwrap();
+    std::os::unix::fs::symlink("../dotfiles/workflows", &workflows).unwrap();
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
+    let optional = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(optional.count, 0);
+    assert_eq!(optional.restore, ["arjuna.md"]);
+    assert!(optional.required_restore.is_empty());
+
+    std::fs::write(physical.join("vajra-deliver.js"), "agentType: 'arjuna'").unwrap();
+    let required = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(required.count, 1);
+    assert_eq!(required.required_restore, ["arjuna.md"]);
+    let destination = Place::open_existing(&w.home, &w.data, place::uid()).unwrap();
+    assert_eq!(destination.workflows_snapshot(place::uid(), &install.want), Err("not_writable"));
+}
+
+#[test]
+fn linked_claude_configuration_counts_only_required_agent_removals() {
+    let w = World::new("linked-claude-agents", GOOD);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    let configured = w.home.join(".claude");
+    let physical = w.home.join("real-claude");
+    std::fs::rename(&configured, &physical).unwrap();
+    std::os::unix::fs::symlink("real-claude", &configured).unwrap();
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
+
+    let optional = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(optional.count, 0);
+    assert_eq!(optional.manual_restore, ["arjuna.md"]);
+    assert!(optional.required_manual_restore.is_empty());
+    assert!(optional.restore.is_empty());
+    assert!(!engine_allows_placement_repair(&w.home, &w.data));
+
+    let workflow = physical.join("workflows/vajra-deliver.js");
+    std::fs::write(&workflow, "agentType: 'arjuna'").unwrap();
+    let required = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(required.count, 1);
+    assert_eq!(required.required_manual_restore, ["arjuna.md"]);
+}
+
+#[test]
+fn linked_agents_folder_routes_required_removals_to_manual_restore() {
+    let w = World::new("linked-agents-folder", GOOD);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    let target = w.home.join("real-agents");
+    std::fs::rename(w.agents(), &target).unwrap();
+    std::os::unix::fs::symlink(&target, w.agents()).unwrap();
+    for name in ["arjuna.md", "bhima.md"] {
+        std::fs::remove_file(target.join(name)).unwrap();
+        assert!(placed::decide(&w.data, placed::Which::Agent, name, true).unwrap());
+    }
+    assert_eq!(
+        agents_missing(&w.home, &w.data),
+        Some(MissingAgents {
+            count: 1,
+            manual_restore: vec!["arjuna.md".into(), "bhima.md".into()],
+            required_manual_restore: vec!["bhima.md".into()],
+            ..MissingAgents::default()
+        }),
+    );
+    assert!(adds(&w.plan()).0.is_empty());
+    assert!(placed::load(&w.data).agents.contains_key("bhima.md"));
+}
+
+#[test]
+fn linked_skills_folder_counts_only_required_agent_removals() {
+    let w = World::new("linked-skills-folder", GOOD);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    let physical_skills = w.home.join("real-skills");
+    std::fs::rename(w.skills(), &physical_skills).unwrap();
+    std::os::unix::fs::symlink(&physical_skills, w.skills()).unwrap();
+
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
+    let optional = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(optional.count, 0);
+    assert_eq!(optional.manual_restore, ["arjuna.md"]);
+    assert!(optional.required_manual_restore.is_empty());
+
+    std::fs::remove_file(w.agents().join("bhima.md")).unwrap();
+    let required = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(required.count, 1);
+    assert_eq!(required.required_manual_restore, ["bhima.md"]);
+    assert!(required.restore.is_empty());
+    assert!(!engine_allows_placement_repair(&w.home, &w.data));
+}
+
+#[test]
+fn switching_to_a_linked_checkout_counts_only_required_agent_removals() {
+    let w = World::new("linked-checkout-agents", GOOD);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    let installed = w.skills().join("vajra");
+    let checkout = w.home.join("checkout");
+    std::fs::rename(&installed, &checkout).unwrap();
+    std::os::unix::fs::symlink("../../checkout", &installed).unwrap();
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
+    let optional = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(optional.count, 0);
+    assert_eq!(optional.manual_restore, ["arjuna.md"]);
+    assert!(optional.required_manual_restore.is_empty());
+
+    let real_projects = w.home.join("real-projects");
+    std::fs::create_dir(&real_projects).unwrap();
+    let physical_checkout = real_projects.join("checkout");
+    std::fs::rename(&checkout, &physical_checkout).unwrap();
+    std::os::unix::fs::symlink(&real_projects, w.home.join("Projects")).unwrap();
+    std::fs::remove_file(&installed).unwrap();
+    std::os::unix::fs::symlink("../../Projects/checkout", &installed).unwrap();
+    assert_eq!(agents_missing(&w.home, &w.data), Some(optional));
+
+    std::fs::remove_file(w.agents().join("bhima.md")).unwrap();
+    let missing = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(missing.count, 1);
+    assert_eq!(missing.manual_restore, ["arjuna.md", "bhima.md"]);
+    assert_eq!(missing.required_manual_restore, ["bhima.md"]);
+    assert!(missing.restore.is_empty());
+    assert!(placed::load(&w.data).agents.contains_key("bhima.md"));
+
+    let workflow = physical_checkout.join("workflows/vajra-deliver.js");
+    let linked_workflow = w.home.join("workflow.js");
+    std::fs::rename(&workflow, &linked_workflow).unwrap();
+    std::os::unix::fs::symlink(&linked_workflow, &workflow).unwrap();
+    let unreadable = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(unreadable.count, 2);
+    assert_eq!(unreadable.manual_restore, ["arjuna.md", "bhima.md"]);
+}
+
+#[test]
+fn repair_passes_only_intentionally_omitted_agents_to_installer_guidance() {
+    use super::super::placed::{self, Which};
+
+    let installer = format!("{GOOD}\nprintf '%s' \"${{VAJRA_DESKTOP_OMITTED_AGENTS-unset}}\" > \"$HOME/installer-omissions\"\n");
+    let w = World::new("repair-agent-guidance", &installer);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    std::fs::remove_file(w.agents().join("bhima.md")).unwrap();
+    assert!(placed::decide(&w.data, Which::Agent, "bhima.md", false).unwrap());
+
     let repair = w.plan();
     assert_eq!(adds(&repair).0, ["bhima.md"]);
     assert_eq!(w.run(&repair).report.outcome, Outcome::Installed);
-    assert_eq!(agents_missing(&w.home), Some(0));
+    assert_eq!(std::fs::read_to_string(w.home.join("installer-omissions")).unwrap(), "arjuna.md");
+    assert!(!w.agents().join("arjuna.md").exists());
+    assert!(w.agents().join("bhima.md").is_file());
+}
+
+#[test]
+fn repair_plan_survives_replacement_before_either_placement_record_check() {
+    use super::super::{fsat, placed};
+
+    fn replace(path: &std::path::Path) {
+        if path.file_name() == Some(placed::FILE.as_ref()) {
+            fsat::OPEN_REGULAR_PROBE.with(|hook| hook.set(None));
+            std::fs::rename(path.with_extension("replacement"), path).unwrap();
+        }
+    }
+
+    let w = World::new("placement-record-replaced", GOOD);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    let expected = w.plan();
+    assert!(adds(&expected).0.is_empty());
+    let path = w.data.join(placed::FILE);
+    let mut replacement = placed::load(&w.data);
+    for before_validation in [false, true] {
+        replacement.agents.get_mut("bhima.md").unwrap().mine = before_validation;
+        std::fs::write(path.with_extension("replacement"), serde_json::to_vec(&replacement).unwrap()).unwrap();
+        fsat::OPEN_REGULAR_PROBE.with(|hook| hook.set(Some(if before_validation {
+            |path, verified| { if !verified { replace(path); } }
+        } else {
+            |path, verified| { if verified { replace(path); } }
+        })));
+        let retry = w.plan();
+        assert!(!path.with_extension("replacement").exists());
+        assert_eq!(retry.plan.hash, expected.plan.hash);
+        assert!(adds(&retry).0.is_empty());
+    }
+}
+
+fn placed_states(w: &World) -> Vec<(&'static str, String, &'static str)> {
+    super::super::placed::status(&w.home, &w.data).into_iter().map(|i| (i.kind, i.name, i.state)).collect()
+}
+
+#[test]
+fn committed_recovery_retries_the_placement_record() {
+    use super::super::placed;
+
+    let w = World::new("record-committed", GOOD);
+    let record = w.data.join(placed::FILE);
+    std::fs::create_dir(&record).unwrap();
+    let d = w.run(&w.plan());
+    assert_eq!((d.report.outcome, d.report.reason), (Outcome::Failed, Some("io")));
+    assert!(w.place().committed());
+
+    assert_ne!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    assert!(w.place().committed(), "a failed retry must keep the placement evidence");
+    std::fs::remove_dir(&record).unwrap();
+    std::fs::write(w.agents().join("arjuna.md"), "my edits").unwrap();
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+
+    let p = w.plan();
+    assert_eq!(adds(&p), (Vec::new(), Vec::new()), "the retry has no new entries to place");
+    assert_eq!(w.run(&p).report.outcome, Outcome::Installed);
+    assert!(w.place().journal().is_none());
+
+    assert_eq!(placed_states(&w), [("agent", "arjuna.md".to_string(), "changed"), ("skill", "spec".to_string(), "removed")]);
+    assert_eq!(adds(&w.plan()), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn setup_can_restore_a_removed_skill_before_commit_writes_the_placement_record() {
+    use super::super::placed::{self, Which};
+
+    let w = World::new("pending-placement-setup", GOOD);
+    place::FAULT_COMMIT_STEP.with(|fault| fault.set(2));
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Failed);
+    assert!(w.place().committed());
+    assert!(!w.data.join(placed::FILE).exists());
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    std::fs::remove_file(w.agents().join("bhima.md")).unwrap();
+
+    assert!(engine_allows_placement_repair(&w.home, &w.data));
+    assert!(placed::skill_destination_vacant(&w.home, "spec"));
+    assert_eq!(placed::missing_skills(&w.home, &w.data), ["spec"]);
+    assert_eq!(agents_missing(&w.home, &w.data).unwrap().required_restore, ["bhima.md"]);
+    assert_eq!(placed_states(&w), [("agent", "bhima.md".into(), "removed"), ("skill", "spec".into(), "removed")]);
+    assert!(adds(&w.plan()).1.is_empty());
+
+    assert!(placed::decide(&w.data, Which::Agent, "bhima.md", true).unwrap());
+    assert!(placed::decide(&w.data, Which::Skill, "spec", false).unwrap());
+    assert!(placed_states(&w).is_empty());
+    assert!(placed::missing_skills(&w.home, &w.data).is_empty());
+    assert!(!placed::decide(&w.data, Which::Skill, "spec", false).unwrap());
+    let repair = w.plan();
+    assert_eq!(adds(&repair), (Vec::new(), vec!["spec".into()]));
+    assert_eq!(w.run(&repair).report.outcome, Outcome::Installed);
+    assert!(w.skills().join("spec/SKILL.md").is_file());
+    assert!(!w.agents().join("bhima.md").exists());
+    assert!(placed::load(&w.data).agents["bhima.md"].mine);
+}
+
+#[test]
+fn add_back_survives_replaying_a_committed_journal() {
+    use super::super::placed::{self, Which};
+
+    let w = World::new("record-add-back", GOOD);
+    place::FAULT_COMMIT_STEP.with(|fault| fault.set(3));
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Failed);
+    assert!(w.place().committed());
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    assert!(placed::decide(&w.data, Which::Agent, "arjuna.md", false).unwrap());
+    assert!(placed::decide(&w.data, Which::Skill, "spec", false).unwrap());
+
+    let retry = w.plan();
+    assert_eq!(adds(&retry), (vec!["arjuna.md".into()], vec!["spec".into()]));
+    place::FAULT_COMMIT_STEP.with(|fault| fault.set(3));
+    assert_ne!(w.run(&retry).report.outcome, Outcome::Installed);
+    assert!(w.place().committed());
+    assert!(placed_states(&w).is_empty(), "replay respects both add-back choices");
+
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    assert!(w.agents().join("arjuna.md").is_file());
+    assert!(w.skills().join("spec/SKILL.md").is_file());
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    assert_eq!(placed_states(&w), [("agent", "arjuna.md".to_string(), "removed"), ("skill", "spec".to_string(), "removed")]);
+    assert_eq!(adds(&w.plan()), (Vec::new(), Vec::new()), "successful placement consumes the choice");
+}
+
+#[test]
+fn a_failed_placement_snapshot_restores_the_old_engine_and_keeps_recovery_evidence() {
+    use std::os::unix::fs::MetadataExt;
+
+    let w = World::new("placement-snapshot-no-space", GOOD);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    let engine = w.skills().join("vajra");
+    let previous = std::fs::metadata(&engine).unwrap().ino();
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Skill, "spec", false).unwrap());
+    let repair = w.plan();
+    assert_eq!(adds(&repair).1, ["spec"]);
+
+    place::FAULT_PLACEMENT_SAVE.with(|fault| fault.set(true));
+    let failed = w.run(&repair);
+    place::FAULT_PLACEMENT_SAVE.with(|fault| fault.set(false));
+    assert_eq!((failed.report.outcome, failed.report.reason), (Outcome::Broken, Some("rollback_failed")));
+    assert_eq!(std::fs::metadata(&engine).unwrap().ino(), previous);
+    let journal = w.place().journal().unwrap();
+    assert!(journal.placements.is_none());
+    assert_eq!(journal.before.unwrap().added.skills[0].name, "spec");
+    assert!(w.skills().join("spec/SKILL.md").is_file());
+
+    let retry = w.plan();
+    assert_eq!(adds(&retry).1, ["spec"]);
+    assert_eq!(w.run(&retry).report.outcome, Outcome::Installed);
+    assert!(w.place().journal().is_none());
+    assert!(w.skills().join("spec/SKILL.md").is_file());
+    assert!(placed::load(&w.data).skills.contains_key("spec"));
+}
+
+#[test]
+fn rollback_recovery_retries_the_kept_record() {
+    use super::super::placed;
+
+    let w = World::new("record-kept-retry", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+    let journal = place.swap_in(&staged, &p.found).unwrap();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    place.save_before(&journal, place::Before { workflows: Default::default(), sig: None, flag: false, added: added.clone() }).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    std::fs::write(w.skills().join("spec/SKILL.md"), "my edits").unwrap();
+    std::fs::write(w.agents().join("arjuna.md"), "my edits").unwrap();
+    let record = w.data.join(placed::FILE);
+    std::fs::create_dir(&record).unwrap();
+
+    let d = w.run(&w.plan());
+    assert_eq!((d.report.outcome, d.report.reason), (Outcome::Broken, Some("rollback_failed")));
+    assert!(place.journal().is_some());
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    std::fs::remove_dir(&record).unwrap();
+
+    assert_eq!(placed_states(&w), [("agent", "arjuna.md".into(), "changed"), ("skill", "spec".into(), "removed")]);
+    assert_eq!(placed::missing_skills(&w.home, &w.data), ["spec"]);
+    assert!(engine_allows_placement_repair(&w.home, &w.data));
+    assert!(placed::skill_destination_vacant(&w.home, "spec"));
+    let p = w.plan();
+    assert!(!adds(&p).1.contains(&"spec".to_string()));
+    assert!(placed::decide(&w.data, placed::Which::Skill, "spec", false).unwrap());
+    assert!(placed::missing_skills(&w.home, &w.data).is_empty());
+    assert!(!placed::decide(&w.data, placed::Which::Skill, "spec", false).unwrap());
+    let repair = w.plan();
+    assert!(adds(&repair).1.contains(&"spec".to_string()));
+    assert_eq!(w.run(&repair).report.outcome, Outcome::Installed);
+    assert!(place.journal().is_none());
+    assert!(w.skills().join("spec/SKILL.md").is_file());
+    assert_eq!(placed_states(&w), [("agent", "arjuna.md".to_string(), "changed")]);
+}
+
+#[test]
+fn rollback_records_kept_placements_even_when_the_journal_rewrite_fails() {
+    let w = World::new("kept-journal-write-failure", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+    let journal = place.swap_in(&staged, &p.found).unwrap();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    let journal = place.save_before(&journal, place::Before { workflows: Default::default(), sig: None, flag: false, added: added.clone() }).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    place.save_placements(&journal, &added).unwrap();
+    std::fs::write(w.skills().join("spec/SKILL.md"), "my edits").unwrap();
+
+    let obstruction = w.data.join(format!("{}.tmp", place::JOURNAL));
+    std::fs::create_dir(&obstruction).unwrap();
+    let failed = w.run(&w.plan());
+    assert_eq!((failed.report.outcome, failed.report.reason), (Outcome::Broken, Some("rollback_failed")));
+    assert_eq!(failed.kept_skills, ["spec"]);
+    assert!(place.journal().unwrap().kept.skills.is_empty());
+    assert!(placed::load(&w.data).skills.contains_key("spec"));
+
+    std::fs::remove_dir_all(w.skills().join("spec")).unwrap();
+    std::fs::remove_dir(&obstruction).unwrap();
+    assert_eq!(placed_states(&w), [("skill", "spec".into(), "removed")]);
+    let retry = w.plan();
+    assert!(!adds(&retry).1.contains(&"spec".to_string()));
+    assert_eq!(w.run(&retry).report.outcome, Outcome::Installed);
+    assert!(place.journal().is_none());
+    assert!(!w.skills().join("spec").exists());
+}
+
+#[test]
+fn rollback_preserves_an_acknowledged_skill_after_a_journal_write_failure() {
+    let w = World::new("kept-journal-acknowledgment", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+    let journal = place.swap_in(&staged, &p.found).unwrap();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    let journal = place.save_before(&journal, place::Before { workflows: Default::default(), sig: None, flag: false, added: added.clone() }).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    place.save_placements(&journal, &added).unwrap();
+    let skill = w.skills().join("spec/SKILL.md");
+    let original = std::fs::read(&skill).unwrap();
+    std::fs::write(&skill, "my edits").unwrap();
+
+    let obstruction = w.data.join(format!("{}.tmp", place::JOURNAL));
+    std::fs::create_dir(&obstruction).unwrap();
+    let failed = w.run(&w.plan());
+    assert_eq!((failed.report.outcome, failed.report.reason), (Outcome::Broken, Some("rollback_failed")));
+    assert_eq!(failed.kept_skills, ["spec"]);
+    assert!(place.journal().unwrap().kept.skills.is_empty());
+    assert!(placed::load(&w.data).skills.contains_key("spec"));
+
+    assert!(placed::decide(&w.data, placed::Which::Skill, "spec", true).unwrap());
+    std::fs::write(&skill, &original).unwrap();
+    std::fs::remove_dir(&obstruction).unwrap();
+    assert!(placed_states(&w).is_empty());
+    let retry = w.plan();
+    assert!(!adds(&retry).1.contains(&"spec".to_string()));
+    assert_eq!(w.run(&retry).report.outcome, Outcome::Installed);
+    assert!(place.journal().is_none());
+    assert_eq!(std::fs::read(skill).unwrap(), original);
+    assert!(placed_states(&w).is_empty());
+}
+
+/// bhishma L8 and L4: a committed install records exactly what it placed (never the user's own entries of the same
+/// names), Setup names an edit, and a deleted skill is not re-offered.
+#[test]
+fn an_install_records_only_what_it_placed_and_setup_names_later_edits() {
+    let w = World::new("record", GOOD);
+    std::fs::create_dir_all(w.agents()).unwrap();
+    std::fs::write(w.agents().join("arjuna.md"), "my own arjuna").unwrap();
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed);
+    let r = super::super::placed::load(&w.data);
+    assert_eq!(r.agents.keys().collect::<Vec<_>>(), ["bhima.md"], "the user's own arjuna is not Vajra's");
+    assert_eq!(r.skills.keys().collect::<Vec<_>>(), ["spec", "testing"]);
+    assert!(placed_states(&w).is_empty());
+    std::fs::write(w.agents().join("arjuna.md"), "edited again").unwrap();
+    std::fs::write(w.skills().join("spec/SKILL.md"), "my edits").unwrap();
+    std::fs::write(w.agents().join("bhima.md"), "my bhima").unwrap();
+    std::fs::remove_dir_all(w.skills().join("testing")).unwrap();
+    assert_eq!(placed_states(&w), [("agent", "bhima.md".to_string(), "changed"), ("skill", "spec".to_string(), "changed"), ("skill", "testing".to_string(), "removed")]);
+    assert_eq!(adds(&w.plan()), (Vec::new(), Vec::new()), "the deleted skill is not offered again");
+}
+
+/// bhishma L7 and L8: a changed skill or agent that a crash recovery keeps as the user's stays named in Setup after
+/// the install result is gone, until the owner keeps it as theirs.
+#[test]
+fn what_a_recovery_keeps_is_recorded_until_the_owner_keeps_it() {
+    let w = World::new("record-kept", GOOD);
+    let p = w.plan();
+    let place = w.place();
+    let staged = place.stage(&p.engine, &w.pin.sha256).unwrap();
+    let j = place.swap_in(&staged, &p.found).unwrap();
+    let added = stage(&place.work, &p.shipped, &p.adds).unwrap();
+    place.save_before(&j, place::Before { workflows: [("vajra-deliver.js".to_string(), None)].into(), sig: None, flag: false, added: added.clone() }).unwrap();
+    super::place(&place.claude, &place.skills, &place.work, place::uid(), &added).unwrap();
+    std::fs::write(w.skills().join("spec/SKILL.md"), "my edits").unwrap();
+    std::fs::write(w.agents().join("arjuna.md"), "my arjuna").unwrap();
+    let d = w.run(&w.plan());
+    assert_eq!(d.report.outcome, Outcome::Installed, "{:?}", d.report);
+    assert_eq!((d.kept_agents.as_slice(), d.kept_skills.as_slice()), (["arjuna.md".to_string()].as_slice(), ["spec".to_string()].as_slice()));
+    assert_eq!(placed_states(&w), [("agent", "arjuna.md".to_string(), "changed"), ("skill", "spec".to_string(), "changed")]);
+    assert_eq!(w.run(&w.plan()).report.outcome, Outcome::Installed, "a later install is not blocked");
+    assert_eq!(placed_states(&w).len(), 2, "still named after the result is gone");
+    assert!(super::super::placed::decide(&w.data, super::super::placed::Which::Skill, "spec", true).unwrap());
+    assert!(super::super::placed::decide(&w.data, super::super::placed::Which::Agent, "arjuna.md", true).unwrap());
+    assert!(placed_states(&w).is_empty());
+    assert_eq!(std::fs::read_to_string(w.skills().join("spec/SKILL.md")).unwrap(), "my edits", "the owner's edits are never touched");
+}
+
+#[test]
+fn hard_linked_saved_workflow_keeps_optional_removals_unblocked() {
+    let w = World::new("hard-linked-saved-workflow", GOOD);
+    let install = w.plan();
+    assert_eq!(w.run(&install).report.outcome, Outcome::Installed);
+    let workflow = w.home.join(".claude/workflows/vajra-deliver.js");
+    let target = w.home.join("dotfiles-deliver.js");
+    std::fs::hard_link(&workflow, &target).unwrap();
+    std::fs::remove_file(w.agents().join("arjuna.md")).unwrap();
+    assert!(placed::decide(&w.data, placed::Which::Agent, "arjuna.md", true).unwrap());
+    let optional = agents_missing(&w.home, &w.data).unwrap();
+    assert_eq!(optional.count, 0);
+    assert_eq!(optional.restore, ["arjuna.md"]);
+    assert!(optional.required_restore.is_empty());
+
+    std::fs::write(&target, "agentType: 'arjuna'").unwrap();
+    assert_eq!(
+        agents_missing(&w.home, &w.data).unwrap().required_restore,
+        ["arjuna.md"]
+    );
+    let destination = Place::open_existing(&w.home, &w.data, place::uid()).unwrap();
+    assert_eq!(
+        destination.workflows_snapshot(place::uid(), &install.want),
+        Err("workflows_link")
+    );
 }

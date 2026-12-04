@@ -6199,6 +6199,471 @@ fn the_terminal_line_installs_from_the_bundled_engine_on_a_clean_mac() {
     assert_eq!((&l["engine"]["line"], &l["engine"]["reason"]), (&json!("skills_copy"), &Value::Null), "{l}");
 }
 
+fn app_with_placement_bundle(t: &Tmp) -> App {
+    use crate::providers::install::engine::{bundle, pack, Pin};
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(t.home().join(".claude/vajra"), fs::Permissions::from_mode(0o700)).unwrap();
+    let mut app = t.app();
+    let root = t.0.join("restore-bundle-source");
+    let mut files = std::collections::BTreeMap::new();
+    for (name, contents) in [
+        ("package.json", r#"{"version":"0.6.2"}"#),
+        ("bundled-agents/arjuna.md", "arjuna"),
+        ("bundled-agents/bhima.md", "bhima"),
+        ("bundled-skills/spec/SKILL.md", "# spec"),
+        ("workflows/vajra-deliver.js", "agentType: 'arjuna'"),
+    ] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+        files.insert(name, pack::sha256_hex(contents.as_bytes()));
+    }
+    fs::write(root.join("manifest.json"), json!({ "files": files }).to_string()).unwrap();
+    let packed = pack::pack(&root).unwrap();
+    let resources = t.0.join("restore-resources");
+    let resource = resources.join(bundle::RESOURCE);
+    fs::create_dir_all(resource.parent().unwrap()).unwrap();
+    fs::write(resource, packed.tgz).unwrap();
+    app.set_resources(resources);
+    app.restore_bundle_pin = Some(Pin {
+        sha256: packed.sha256, version: packed.version, tree_ok: packed.tree_ok,
+        unpacked: packed.unpacked, files: packed.files, release: false,
+    });
+    app
+}
+
+/// bhishma L4, L7 and L8 on #332: Setup names an engine-placed skill that changed or an agent that is gone, and the
+/// owner's choice writes only the app's record (nothing in Claude Code's folders).
+#[test]
+fn setup_names_changed_placed_entries_and_the_owner_keeps_or_offers_them() {
+    use crate::providers::install::engine::placed;
+    let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
+    let app = app_with_placement_bundle(&t);
+    let skill = t.home().join(".claude/skills/spec");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "my edits").unwrap();
+    let hash = crate::providers::install::engine::pack::sha256_hex(b"# spec");
+    let record = json!({ "agents": { "bhima.md": { "sha256": hash } }, "skills": { "spec": { "contents": { "SKILL.md": hash } } } });
+    fs::write(t.0.join("data").join(placed::FILE), record.to_string()).unwrap();
+    let l = app.setup_list().unwrap();
+    assert_eq!(l["engine"]["placed"], json!([{ "kind": "agent", "name": "bhima.md", "state": "removed" }, { "kind": "skill", "name": "spec", "state": "changed" }]), "{l}");
+    app.setup_placed("skill", "spec", "keep").unwrap();
+    app.setup_placed("agent", "bhima.md", "offer").unwrap();
+    assert_eq!(app.setup_list().unwrap()["engine"]["placed"], json!([]));
+    assert_eq!(fs::read_to_string(skill.join("SKILL.md")).unwrap(), "my edits", "the folder is never touched");
+    for (kind, name, action, want) in [
+        ("tool", "spec", "keep", "bad_request"),
+        ("skill", "spec", "delete", "bad_request"),
+        ("skill", "../spec", "keep", "bad_request"),
+        ("skill", ".hidden", "keep", "bad_request"),
+        ("agent", "bhima.md", "keep", "not_found"),
+    ] {
+        assert_eq!(code(&app.setup_placed(kind, name, action).unwrap_err()), want, "{kind} {name} {action}");
+    }
+}
+
+#[test]
+fn setup_offers_an_acknowledged_agent_before_fresh_engine_install() {
+    use crate::providers::install::engine::placed;
+    let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
+    let app = app_with_placement_bundle(&t);
+    let data = t.0.join("data");
+    fs::write(data.join(placed::FILE), r#"{"agents":{"arjuna.md":{"mine":true},"legacy.md":{"mine":true}}}"#).unwrap();
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["state"], "missing");
+    assert_eq!(engine["agents_missing"], Value::Null);
+    assert_eq!(engine["placed"], json!([]));
+    assert_eq!(engine["agents_to_restore"], json!(["arjuna.md"]));
+    app.setup_placed("agent", "arjuna.md", "offer").unwrap();
+    let record = placed::load(&data);
+    assert!(!record.agents.contains_key("arjuna.md"));
+    assert!(record.agents["legacy.md"].mine);
+    assert_eq!(app.setup_list().unwrap()["engine"]["agents_to_restore"], json!([]));
+}
+
+#[test]
+fn setup_preserves_restore_for_a_missing_required_agent_with_an_occupied_destination() {
+    use crate::providers::install::engine::{place, placed};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
+    let app = app_with_placement_bundle(&t);
+    let data = t.0.join("data");
+    let skill = t.home().join(".claude/skills/vajra");
+    let agents = t.home().join(".claude/agents");
+    fs::create_dir_all(skill.join("bundled-agents")).unwrap();
+    fs::create_dir_all(skill.join("workflows")).unwrap();
+    fs::create_dir_all(&agents).unwrap();
+    let info = fs::metadata(&skill).unwrap();
+    let marker = json!({ "version": "0.6.2", "tgz_sha256": "fixture" });
+    fs::write(skill.join(place::MARKER), marker.to_string()).unwrap();
+    let record = json!({ "version": "0.6.2", "tgz_sha256": "fixture", "dev": info.dev(), "ino": info.ino() });
+    fs::write(data.join(place::RECORD), record.to_string()).unwrap();
+    fs::write(skill.join("bundled-agents/arjuna.md"), "bundled").unwrap();
+    fs::write(skill.join("workflows/flow.js"), "agentType: 'arjuna'").unwrap();
+    fs::write(data.join(placed::FILE), r#"{"agents":{"arjuna.md":{"mine":true}}}"#).unwrap();
+    let destination = agents.join("arjuna.md");
+    symlink(agents.join("absent"), &destination).unwrap();
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["agents_missing"], 1);
+    assert_eq!(engine["agents_occupied"], json!(["arjuna.md"]));
+    assert_eq!(engine["agents_to_restore"], json!([]));
+    let error = app.setup_placed("agent", "arjuna.md", "offer").unwrap_err();
+    assert_eq!(code(&error), "agent_destination_occupied");
+    assert!(placed::load(&data).agents["arjuna.md"].mine);
+    fs::remove_file(&destination).unwrap();
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o500)).unwrap();
+    let read_only = app.setup_list().unwrap()["engine"].clone();
+    let error = app.setup_placed("agent", "arjuna.md", "offer").unwrap_err();
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(read_only["agents_missing"], 1);
+    assert_eq!(read_only["agents_occupied"], json!(["arjuna.md"]));
+    assert_eq!(read_only["agents_to_restore"], json!([]));
+    assert_eq!(code(&error), "agent_destination_occupied");
+    assert!(placed::load(&data).agents["arjuna.md"].mine);
+    assert_eq!(app.setup_list().unwrap()["engine"]["required_agents_to_restore"], json!(["arjuna.md"]));
+
+    let skills = skill.parent().unwrap();
+    let writable = fs::metadata(skills).unwrap().permissions();
+    fs::set_permissions(skills, fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(crate::providers::install::engine::extras::agent_destination_vacant(&t.home(), "arjuna.md"));
+    let blocked = app.setup_list().unwrap()["engine"].clone();
+    let error = app.setup_placed("agent", "arjuna.md", "offer").unwrap_err();
+    fs::set_permissions(skills, writable).unwrap();
+    assert_eq!(blocked["agents_missing"], 1);
+    assert_eq!(blocked["agents_occupied"], json!(["arjuna.md"]));
+    assert_eq!(blocked["agents_to_restore"], json!([]));
+    assert_eq!(blocked["required_agents_to_restore"], json!([]));
+    assert_eq!(blocked["placed"], json!([]));
+    assert_eq!(code(&error), "engine_destination_not_writable");
+    assert!(placed::load(&data).agents["arjuna.md"].mine);
+    let ready = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(ready["agents_occupied"], json!([]));
+    assert_eq!(ready["agents_to_restore"], json!(["arjuna.md"]));
+
+    let workflows = skill.join("workflows");
+    let saved_workflows = t.home().join("saved-workflows");
+    fs::rename(&workflows, &saved_workflows).unwrap();
+    let damaged = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(damaged["agents_missing"], 1);
+    assert_eq!(damaged["placed"], json!([]));
+    assert_eq!(damaged["agents_to_restore"], json!(["arjuna.md"]));
+    assert_eq!(damaged["agents_manual_restore"], json!([]));
+    app.setup_placed("agent", "arjuna.md", "offer").unwrap();
+    assert!(!placed::load(&data).agents.contains_key("arjuna.md"));
+    fs::rename(&saved_workflows, &workflows).unwrap();
+    fs::write(data.join(placed::FILE), r#"{"agents":{"arjuna.md":{"mine":true}}}"#).unwrap();
+
+    let source = skill.join("bundled-agents/arjuna.md");
+    fs::remove_file(&source).unwrap();
+    fs::write(data.join(placed::FILE), r#"{"agents":{"arjuna.md":{"mine":true},"bhima.md":{"mine":true}}}"#).unwrap();
+    let incomplete = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(incomplete["agents_missing"], 1, "only the recorded agent required by the workflow counts in Welcome");
+    assert_eq!(incomplete["placed"], json!([]));
+    assert_eq!(incomplete["agents_to_restore"], json!(["arjuna.md", "bhima.md"]));
+    assert_eq!(incomplete["required_agents_to_restore"], json!(["arjuna.md"]));
+    fs::remove_dir(source.parent().unwrap()).unwrap();
+    let missing_directory = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(missing_directory["agents_missing"], 1);
+    assert_eq!(missing_directory["required_agents_to_restore"], json!(["arjuna.md"]));
+    app.setup_placed("agent", "arjuna.md", "offer").unwrap();
+    assert!(!placed::load(&data).agents.contains_key("arjuna.md"));
+    let scheduled = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(scheduled["agents_missing"], 1, "Welcome still needs the scheduled agent");
+    assert_eq!(scheduled["required_agents_to_restore"], json!([]), "Add back was already chosen");
+    assert_eq!(scheduled["agents_to_restore"], json!(["bhima.md"]));
+    app.setup_placed("agent", "bhima.md", "offer").unwrap();
+    assert_eq!(app.setup_list().unwrap()["engine"]["agents_missing"], 1, "the optional scheduled agent does not block Welcome");
+    fs::write(&destination, "restored").unwrap();
+    assert_eq!(app.setup_list().unwrap()["engine"]["agents_missing"], 0);
+    fs::remove_file(&destination).unwrap();
+    fs::create_dir(source.parent().unwrap()).unwrap();
+    fs::write(&source, "bundled").unwrap();
+    fs::write(data.join(placed::FILE), r#"{"agents":{"arjuna.md":{"mine":true}}}"#).unwrap();
+
+    fs::create_dir(skill.join(".git")).unwrap();
+    let git_copy = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(git_copy["agents_missing"], 1);
+    assert_eq!(git_copy["required_agents_manual_restore"], json!(["arjuna.md"]));
+    assert_eq!(git_copy["agents_to_restore"], json!([]));
+    let error = app.setup_placed("agent", "arjuna.md", "offer").unwrap_err();
+    assert_eq!(code(&error), "engine_agent_restore_manual");
+    assert!(placed::load(&data).agents["arjuna.md"].mine);
+    fs::remove_dir(skill.join(".git")).unwrap();
+    app.setup_placed("agent", "arjuna.md", "offer").unwrap();
+    assert!(!placed::load(&data).agents.contains_key("arjuna.md"));
+}
+
+#[test]
+fn setup_placed_audit_refuses_linked_directories_and_logs() {
+    use crate::providers::install::engine::placed;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
+    let app = app_with_placement_bundle(&t);
+    let data = t.0.join("data");
+    let record = json!({ "agents": { "arjuna.md": {}, "bhima.md": {} }, "skills": { "spec": {} } });
+    fs::write(data.join(placed::FILE), record.to_string()).unwrap();
+    let state = t.home().join(".claude/vajra");
+    let outside_dir = t.0.join("outside-state");
+    fs::rename(&state, &outside_dir).unwrap();
+    let outside_log = outside_dir.join("audit.log");
+    fs::write(&outside_log, "untouched\n").unwrap();
+    fs::set_permissions(&outside_log, fs::Permissions::from_mode(0o644)).unwrap();
+    symlink(&outside_dir, &state).unwrap();
+
+    app.setup_placed("skill", "spec", "keep").unwrap();
+    assert!(placed::load(&data).skills["spec"].mine);
+    assert_eq!(fs::read_to_string(&outside_log).unwrap(), "untouched\n");
+    assert_eq!(fs::metadata(&outside_log).unwrap().permissions().mode() & 0o777, 0o644);
+
+    fs::remove_file(&state).unwrap();
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let log = state.join("audit.log");
+    fs::hard_link(&outside_log, &log).unwrap();
+    app.setup_placed("agent", "bhima.md", "keep").unwrap();
+    assert!(placed::load(&data).agents["bhima.md"].mine);
+    assert_eq!(fs::read_to_string(&outside_log).unwrap(), "untouched\n");
+    assert_eq!(fs::metadata(&outside_log).unwrap().permissions().mode() & 0o777, 0o644);
+
+    fs::remove_file(&log).unwrap();
+    app.setup_placed("agent", "arjuna.md", "offer").unwrap();
+    assert!(fs::read_to_string(&log).unwrap().contains("SETUP desktop-control reason=\"setup id=engine placed kind=agent action=offer\""));
+    assert_eq!(fs::metadata(&log).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn setup_does_not_wait_for_a_pinned_bundle_fifo() {
+    use crate::providers::install::engine::{bundle, placed};
+
+    let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
+    let app = app_with_placement_bundle(&t);
+    fs::write(t.0.join("data").join(placed::FILE), r#"{"skills":{"spec":{"mine":true}}}"#).unwrap();
+    let resource = t.0.join("restore-resources").join(bundle::RESOURCE);
+    fs::remove_file(&resource).unwrap();
+    let path = std::ffi::CString::new(resource.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: the terminated path points into the test directory.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(app.setup_list()); });
+    let setup = rx.recv_timeout(Duration::from_secs(20)).expect("Setup waited for a bundle FIFO writer").unwrap();
+    assert_eq!(setup["engine"]["placement_repair_allowed"], false);
+    assert_eq!(setup["engine"]["skills_manual_restore"], json!(["spec"]));
+}
+
+#[test]
+fn setup_does_not_wait_for_an_ownership_record_fifo() {
+    use crate::providers::install::engine::place;
+
+    let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
+    let app = t.app();
+    fs::create_dir_all(t.home().join(".claude/skills/vajra")).unwrap();
+    let fifo = t.0.join("data").join(place::RECORD);
+    let path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: the path is terminated and points into the test directory.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(app.setup_list()); });
+    let setup = rx.recv_timeout(Duration::from_secs(20)).expect("Setup waited for a FIFO writer").unwrap();
+    assert_eq!(setup["engine"]["placement_repair_allowed"], false);
+}
+
+#[test]
+fn user_owned_engine_keeps_a_removed_skills_record_and_offers_manual_restore() {
+    use crate::providers::install::engine::{bundle, place, placed};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let t = Tmp::under(&std::env::temp_dir().canonicalize().unwrap());
+    let mut app = app_with_placement_bundle(&t);
+    let data = t.0.join("data");
+    let checkout = t.home().join(".claude/skills/vajra");
+    fs::create_dir_all(checkout.join(".git")).unwrap();
+    fs::create_dir_all(checkout.join("bundled-skills/spec")).unwrap();
+    fs::write(data.join(placed::FILE), r#"{"skills":{"spec":{}}}"#).unwrap();
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["placement_repair_allowed"], false);
+    assert_eq!(engine["skills_manual_restore"], json!(["spec"]));
+    let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
+    assert_eq!(code(&error), "engine_skill_restore_manual");
+    assert!(placed::load(&data).skills.contains_key("spec"));
+    app.setup_placed("skill", "spec", "keep").unwrap();
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["placed"], json!([]));
+    assert_eq!(engine["skills_manual_restore"], json!(["spec"]));
+
+    fs::remove_dir(checkout.join(".git")).unwrap();
+    let info = fs::metadata(&checkout).unwrap();
+    let marker = json!({ "version": "0.6.2", "tgz_sha256": "fixture" });
+    fs::write(checkout.join(place::MARKER), marker.to_string()).unwrap();
+    let record = json!({ "version": "0.6.2", "tgz_sha256": "fixture", "dev": info.dev(), "ino": info.ino() });
+    fs::write(data.join(place::RECORD), record.to_string()).unwrap();
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["placed"], json!([]));
+    assert_eq!(engine["skills_to_restore"], json!(["spec"]));
+
+    fs::write(data.join(placed::FILE), r#"{"skills":{"legacy-spec":{"mine":true},"spec":{"mine":true}}}"#).unwrap();
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["skills_to_restore"], json!(["spec"]));
+    assert_eq!(engine["skills_manual_restore"], json!(["legacy-spec"]));
+    assert_eq!(code(&app.setup_placed("skill", "legacy-spec", "offer").unwrap_err()), "engine_skill_restore_manual");
+    assert!(placed::load(&data).skills["legacy-spec"].mine);
+    fs::write(data.join(placed::FILE), r#"{"skills":{"spec":{"mine":true}}}"#).unwrap();
+
+    app.restore_bundle_pin.as_mut().unwrap().tree_ok = false;
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["placement_repair_allowed"], false);
+    assert_eq!(engine["skills_to_restore"], json!([]));
+    assert_eq!(engine["skills_manual_restore"], json!(["spec"]));
+    assert_eq!(code(&app.setup_placed("skill", "spec", "offer").unwrap_err()), "engine_skill_restore_manual");
+    assert!(placed::load(&data).skills["spec"].mine);
+    app.restore_bundle_pin.as_mut().unwrap().tree_ok = true;
+
+    let destination = t.home().join(".claude/skills/spec");
+    fs::create_dir(&destination).unwrap();
+    let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
+    assert_eq!(code(&error), "skill_destination_occupied");
+    assert!(placed::load(&data).skills["spec"].mine);
+    fs::remove_dir(&destination).unwrap();
+
+    let skills = checkout.parent().unwrap();
+    let physical = t.home().join("real-skills");
+    fs::rename(skills, &physical).unwrap();
+    std::os::unix::fs::symlink(&physical, skills).unwrap();
+    let engine = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(engine["placed"], json!([]));
+    assert_eq!(engine["placement_repair_allowed"], false);
+    assert_eq!(engine["skills_manual_restore"], json!(["spec"]));
+    assert_eq!(code(&app.setup_placed("skill", "spec", "offer").unwrap_err()), "engine_skill_restore_manual");
+    assert!(placed::load(&data).skills["spec"].mine);
+    std::os::unix::fs::symlink("missing", &destination).unwrap();
+    assert_eq!(app.setup_list().unwrap()["engine"]["skills_manual_restore"], json!([]));
+    fs::remove_file(&destination).unwrap();
+    fs::remove_file(skills).unwrap();
+    fs::rename(&physical, skills).unwrap();
+
+    let writable = fs::metadata(skills).unwrap().permissions();
+    fs::set_permissions(skills, fs::Permissions::from_mode(0o500)).unwrap();
+    let read_only = app.setup_list().unwrap()["engine"].clone();
+    let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
+    fs::set_permissions(skills, writable).unwrap();
+    assert_eq!(read_only["skills_to_restore"], json!([]));
+    assert_eq!(read_only["skills_occupied"], json!(["spec"]));
+    assert_eq!(read_only["placed"], json!([]));
+    assert_eq!(read_only["skills_manual_restore"], json!([]));
+    assert_eq!(code(&error), "skill_destination_occupied");
+    assert!(placed::load(&data).skills["spec"].mine);
+
+    let writable = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(writable["skills_to_restore"], json!(["spec"]));
+    assert_eq!(writable["skills_occupied"], json!([]));
+
+    let workflow = t.home().join(".claude/workflows/vajra-deliver.js");
+    fs::create_dir_all(workflow.parent().unwrap()).unwrap();
+    let dotfiles_workflow = t.home().join("dotfiles-workflow.js");
+    fs::write(&dotfiles_workflow, "agentType: 'arjuna'").unwrap();
+    std::os::unix::fs::symlink(&dotfiles_workflow, &workflow).unwrap();
+    let linked = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(linked["placement_repair_block"], json!("workflows_link"));
+    assert_eq!(linked["skills_to_restore"], json!([]));
+    assert_eq!(linked["skills_occupied"], json!(["spec"]));
+    assert_eq!(code(&app.setup_placed("skill", "spec", "offer").unwrap_err()), "workflows_link");
+    assert!(placed::load(&data).skills["spec"].mine);
+    assert_eq!(fs::read_to_string(&dotfiles_workflow).unwrap(), "agentType: 'arjuna'");
+    fs::remove_file(&workflow).unwrap();
+    assert_eq!(app.setup_list().unwrap()["engine"]["skills_to_restore"], json!(["spec"]));
+
+    let workflows = workflow.parent().unwrap();
+    let writable = fs::metadata(workflows).unwrap().permissions();
+    fs::write(&workflow, "old workflow").unwrap();
+    fs::set_permissions(workflows, fs::Permissions::from_mode(0o500)).unwrap();
+    let stale = app.setup_list().unwrap()["engine"].clone();
+    let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
+    fs::set_permissions(workflows, writable.clone()).unwrap();
+    assert_eq!(stale["placement_repair_block"], json!("workflows_not_writable"));
+    assert_eq!(stale["skills_occupied"], json!(["spec"]));
+    assert_eq!(stale["skills_to_restore"], json!([]));
+    assert_eq!(code(&error), "workflows_not_writable");
+    assert!(placed::load(&data).skills["spec"].mine);
+    assert_eq!(fs::read_to_string(&workflow).unwrap(), "old workflow");
+
+    fs::write(&workflow, "agentType: 'arjuna'").unwrap();
+    fs::set_permissions(workflows, fs::Permissions::from_mode(0o500)).unwrap();
+    let matching = app.setup_list().unwrap()["engine"].clone();
+    fs::set_permissions(workflows, writable).unwrap();
+    assert_eq!(matching["placement_repair_block"], Value::Null);
+    assert_eq!(matching["skills_occupied"], json!([]));
+    assert_eq!(matching["skills_to_restore"], json!(["spec"]));
+
+    let resources = t.0.join("restore-resources");
+    let pin = app.restore_bundle_pin.as_ref().unwrap();
+    let engine = bundle::load(&resources, pin).unwrap();
+    let destination = place::Place::open(&t.home(), &data, place::uid()).unwrap();
+    let staged = destination.stage(&engine, &pin.sha256).unwrap();
+    let journal = destination.swap_in(&staged, &destination.found()).unwrap();
+    let journal = destination.save_before(&journal, place::Before {
+        workflows: [("vajra-deliver.js".into(), Some(b"older workflow".to_vec()))].into(),
+        sig: None, flag: false, added: Default::default(),
+    }).unwrap();
+    let writable = fs::metadata(workflows).unwrap().permissions();
+    fs::set_permissions(workflows, fs::Permissions::from_mode(0o500)).unwrap();
+    let pending = app.setup_list().unwrap()["engine"].clone();
+    let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
+    fs::set_permissions(workflows, writable).unwrap();
+    assert_eq!(pending["placement_repair_block"], json!("workflows_not_writable"));
+    assert_eq!(pending["skills_occupied"], json!(["spec"]));
+    assert_eq!(pending["skills_to_restore"], json!([]));
+    assert_eq!(code(&error), "workflows_not_writable");
+    assert!(placed::load(&data).skills["spec"].mine);
+    assert_eq!(app.setup_list().unwrap()["engine"]["skills_to_restore"], json!(["spec"]));
+    destination.roll_back(&journal).unwrap();
+
+    let state = t.home().join(".claude/vajra");
+    let physical_state = t.home().join("real-vajra-state");
+    fs::rename(&state, &physical_state).unwrap();
+    std::os::unix::fs::symlink(&physical_state, &state).unwrap();
+    let unsafe_state = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(unsafe_state["placement_repair_block"], json!("engine_state_unsafe"));
+    assert_eq!(unsafe_state["skills_to_restore"], json!([]));
+    assert_eq!(unsafe_state["skills_occupied"], json!(["spec"]));
+    assert_eq!(code(&app.setup_placed("skill", "spec", "offer").unwrap_err()), "engine_state_unsafe");
+    assert!(placed::load(&data).skills["spec"].mine);
+    fs::remove_file(&state).unwrap();
+    fs::rename(&physical_state, &state).unwrap();
+    assert_eq!(app.setup_list().unwrap()["engine"]["skills_to_restore"], json!(["spec"]));
+
+    let staging = t.home().join(".claude").join(place::WORK);
+    let writable = fs::metadata(&staging).unwrap().permissions();
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o500)).unwrap();
+    let read_only = app.setup_list().unwrap()["engine"].clone();
+    let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
+    fs::set_permissions(&staging, writable).unwrap();
+    assert_eq!(read_only["placement_repair_block"], json!("engine_staging_not_writable"));
+    assert_eq!(read_only["skills_occupied"], json!(["spec"]));
+    assert_eq!(read_only["skills_to_restore"], json!([]));
+    assert_eq!(code(&error), "engine_staging_not_writable");
+    assert!(placed::load(&data).skills["spec"].mine);
+    assert_eq!(app.setup_list().unwrap()["engine"]["skills_to_restore"], json!(["spec"]));
+
+    fs::rename(skills, &physical).unwrap();
+    let claude = skills.parent().unwrap();
+    let writable = fs::metadata(claude).unwrap().permissions();
+    fs::set_permissions(claude, fs::Permissions::from_mode(0o500)).unwrap();
+    let blocked = app.setup_list().unwrap()["engine"].clone();
+    let error = app.setup_placed("skill", "spec", "offer").unwrap_err();
+    fs::set_permissions(claude, writable).unwrap();
+    assert_eq!(blocked["skills_to_restore"], json!([]));
+    assert_eq!(blocked["skills_occupied"], json!(["spec"]));
+    assert_eq!(code(&error), "skill_destination_occupied");
+    assert!(placed::load(&data).skills["spec"].mine);
+    let ready = app.setup_list().unwrap()["engine"].clone();
+    assert_eq!(ready["skills_to_restore"], json!(["spec"]));
+    assert_eq!(ready["skills_occupied"], json!([]));
+
+    app.setup_placed("skill", "spec", "offer").unwrap();
+    assert!(!placed::load(&data).skills.contains_key("spec"));
+}
+
 // ---------------------------------------------------------------- ADR 16.6 at startup
 
 /// A stored baseline copy with no anchor: `take_or_load` calls it tampered, so the app opens with agents off.

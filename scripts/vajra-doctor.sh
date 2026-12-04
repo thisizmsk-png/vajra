@@ -13,6 +13,8 @@ set -uo pipefail
 # and python3 only from its absolute path, whatever PATH the caller (a Claude Code session, the app) had.
 PATH="/usr/bin:/bin:/usr/sbin:/sbin"; export PATH
 PYTHON3="/usr/bin/python3"
+PLATFORM="$(uname -s)"
+XCODE_SELECT="/usr/bin/xcode-select"
 
 SKILL="${HOME}/.claude/skills/vajra"
 VS="${HOME}/.claude/vajra"
@@ -35,12 +37,152 @@ required_agents() { # workflows-dir -> one name per line, sorted
       done | LC_ALL=C sort -u
   return 0
 }
-missing_agents() { # workflows-dir agents-dir -> space-separated missing names
+missing_agents() { # space-separated required names, agents-dir -> space-separated missing names
   local a out=""
-  for a in $(required_agents "$1"); do [ -f "$2/$a.md" ] || out="$out $a"; done
+  for a in $1; do [ -f "$2/$a.md" ] || out="$out $a"; done
   printf '%s' "${out# }"
 }
-AGENTS_FIX="run: bash ~/.claude/skills/vajra/scripts/install-skills.sh (installs the 20 mahabharat agents), or install them from https://github.com/thisizmsk-png/mahabharat-agents"
+AGENTS_FIX="in Vajra Desktop, open Settings > Providers > Set up. For a removed bundled agent, choose Add back on next install, then Repair. Install any other named agents individually."
+
+python_install_hint() {
+  case "$PLATFORM" in
+    Darwin) printf '%s' 'install Apple Command Line Tools with xcode-select --install' ;;
+    Linux) printf '%s' 'install your distribution package that provides /usr/bin/python3 (often named python3)' ;;
+    *) printf '%s' 'install the system Python 3 package that provides /usr/bin/python3' ;;
+  esac
+}
+
+system_python_configured() {
+  [ -x "$PYTHON3" ] || return 1
+  [ "$PLATFORM" != Darwin ] || "$XCODE_SELECT" -p >/dev/null 2>&1
+}
+
+# Authenticate the exact bytes we parse, independently of the full-tree
+# check. Keep only bundled-agent entries for later restore guidance.
+authenticated_agent_digests() {
+  [ -x "$PYTHON3" ] || return 1
+  "$PYTHON3" -I - "$HOME" "$1" "$2" <<'PY'
+import hashlib
+import hmac
+import json
+import os
+import re
+import stat
+import sys
+
+dirs = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+def open_config(home, physical):
+    if not physical:
+        return os.open(".claude", dirs, dir_fd=os.open(home, dirs))
+    fd = os.open("/", dirs)
+    for name in filter(None, physical.split("/")):
+        try:
+            child = os.open(name, dirs, dir_fd=fd)
+        finally:
+            os.close(fd)
+        fd = child
+    return fd
+
+def read_at(directory, name, cap, *, allowed_modes=None):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, "rb") as file:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("unsafe file")
+        if allowed_modes is not None and stat.S_IMODE(info.st_mode) not in allowed_modes:
+            raise ValueError("unsafe file permissions")
+        data = file.read(cap + 1)
+        if len(data) > cap:
+            raise ValueError("oversized file")
+        return data
+
+try:
+    claude = open_config(sys.argv[1], sys.argv[3])
+    state = os.open("vajra", dirs, dir_fd=claude)
+    checkout = sys.argv[2]
+    if checkout:
+        skill = os.open(checkout, dirs)
+    else:
+        skills = os.open("skills", dirs, dir_fd=claude)
+        skill = os.open("vajra", dirs, dir_fd=skills)
+    key = b"".join(read_at(state, ".hmac-key", 256, allowed_modes=(0o600, 0o400)).split())
+    signature = b"".join(read_at(state, "manifest.sig", 256).split())
+    manifest = read_at(skill, "manifest.json", 8 << 20)
+    if not re.fullmatch(rb"[0-9a-f]{64}", key):
+        sys.exit(1)
+    digest = hashlib.sha256(manifest).hexdigest().encode("ascii")
+    expected = hmac.new(bytes.fromhex(key.decode("ascii")), digest, hashlib.sha256).hexdigest().encode("ascii")
+    if not hmac.compare_digest(expected, signature):
+        sys.exit(1)
+    files = json.loads(manifest)["files"]
+    print(json.dumps({path: digest for path, digest in files.items()
+                      if re.fullmatch(r"bundled-agents/[A-Za-z0-9_-]+\.md", path)
+                      and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)}))
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    sys.exit(1)
+PY
+}
+
+# Check the source against the verified manifest and refuse to suggest copying
+# through links, or onto any existing destination entry.
+safe_agent_restore() {
+  [ -x "$PYTHON3" ] || return 1
+  "$PYTHON3" -I - "$HOME" "$1" "$2" "$3" "$4" "$5" <<'PY'
+import hashlib
+import os
+import stat
+import sys
+
+home, name, expected, checkout, destination, configuration = sys.argv[1:]
+dirs = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+def open_config(home, physical):
+    if not physical:
+        return os.open(".claude", dirs, dir_fd=os.open(home, dirs))
+    fd = os.open("/", dirs)
+    for name in filter(None, physical.split("/")):
+        try:
+            child = os.open(name, dirs, dir_fd=fd)
+        finally:
+            os.close(fd)
+        fd = child
+    return fd
+
+try:
+    claude = open_config(home, configuration)
+    if destination:
+        agents = os.open(destination, dirs)
+    else:
+        try:
+            agents = os.open("agents", dirs, dir_fd=claude)
+        except FileNotFoundError:
+            agents = None
+    if agents is not None:
+        try:
+            os.stat(name, dir_fd=agents, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            sys.exit(1)
+    if checkout:
+        skill = os.open(checkout, dirs)
+    else:
+        skills = os.open("skills", dirs, dir_fd=claude)
+        skill = os.open("vajra", dirs, dir_fd=skills)
+    source_dir = os.open("bundled-agents", dirs, dir_fd=skill)
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source_dir)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            sys.exit(1)
+        cap = 4 << 20
+        data = source.read(cap + 1)
+        sys.exit(0 if len(data) <= cap and hashlib.sha256(data).hexdigest() == expected else 1)
+except OSError:
+    sys.exit(1)
+PY
+}
 
 FAILS=0 WARNS=0
 pass() { printf 'PASS  %s\n' "$1"; }
@@ -51,7 +193,7 @@ warn() { printf 'WARN  %s\n' "$1"; WARNS=$((WARNS + 1)); }
 for dep in bash git jq openssl; do
   if command -v "$dep" >/dev/null 2>&1; then pass "dependency: $dep"; else fail "dependency: $dep not found. Vajra's hooks use only the root-owned /usr/bin, /bin, /usr/sbin and /sbin: a $dep in /opt/homebrew/bin, /usr/local/bin, ~/.local/bin, ~/.nix-profile/bin or an asdf/mise shim is never run, because a same-uid worker can replace it (macOS 15+ ships /usr/bin/jq)"; fi
 done
-if [ -x "$PYTHON3" ]; then pass "dependency: python3"; else warn "dependency: python3 not found at $PYTHON3: the router, atman and the knowledge prime are off. Vajra uses only /usr/bin/python3 (xcode-select --install provides it); a python3 elsewhere is not used"; fi
+if [ -x "$PYTHON3" ]; then pass "dependency: python3"; else warn "dependency: python3 not found at $PYTHON3: the router, atman and the knowledge prime are off. Vajra uses only /usr/bin/python3. To enable it, $(python_install_hint)."; fi
 HAVE_JQ=0; command -v jq >/dev/null 2>&1 && HAVE_JQ=1
 
 # --- Skill files --------------------------------------------------------------
@@ -99,23 +241,52 @@ else
 fi
 
 # --- HMAC key and signature ---------------------------------------------------------
+key_mode_ok=0
 if [ -f "$KEY" ]; then
   mode="$(stat -c %a "$KEY" 2>/dev/null || stat -f %Lp "$KEY" 2>/dev/null)"
   if tr -d '[:space:]' < "$KEY" | grep -Eq '^[0-9a-f]{64}$'; then pass "HMAC key: present, 256-bit"; else fail "HMAC key: empty or malformed (run scripts/install.sh)"; fi
-  if [ "$mode" = "600" ] || [ "$mode" = "400" ]; then pass "HMAC key: mode $mode"; else fail "HMAC key: mode $mode, want 600"; fi
+  if [ "$mode" = "600" ] || [ "$mode" = "400" ]; then
+    key_mode_ok=1
+    pass "HMAC key: mode $mode"
+  else
+    fail "HMAC key: mode $mode, want 600"
+  fi
 else
   fail "HMAC key: missing (run scripts/install.sh)"
 fi
 if [ -f "$SKILL/manifest.json.sig" ]; then warn "legacy shipped manifest.json.sig present; it is ignored (signatures live in ~/.claude/vajra/manifest.sig)"; fi
+integrity_ok=0
+AGENTS_DIR="${HOME}/.claude/agents"
+REQ="$(required_agents "$SKILL/workflows" | tr '\n' ' ')"; REQ="${REQ% }"
+MISS="$(missing_agents "$REQ" "$AGENTS_DIR")"
+linked_checkout=""
+linked_config=""
+agent_digests=""
+restore_python=0
+if [ -n "$MISS" ] && [ "$key_mode_ok" = 1 ] && system_python_configured && "$PYTHON3" -I -c 'pass' >/dev/null 2>&1; then
+  restore_python=1
+  if [ -L "$SKILL" ] || [ -L "${SKILL%/*}" ]; then
+    linked_checkout="$(cd -P -- "$SKILL" 2>/dev/null && pwd -P)" || linked_checkout=""
+  fi
+  if [ -L "$HOME/.claude" ]; then
+    linked_config="$(cd -P -- "$HOME/.claude" 2>/dev/null && pwd -P)" || linked_config=""
+  fi
+  if [ ! -L "$HOME/.claude" ] || [ -n "$linked_config" ]; then
+    agent_digests="$(authenticated_agent_digests "$linked_checkout" "$linked_config")" || agent_digests=""
+  fi
+fi
 if [ -f "$SKILL/hooks/session-start.sh" ]; then
-  problems="$(bash "$SKILL/hooks/session-start.sh" --check 2>&1)"
-  if [ -z "$problems" ]; then
+  if problems="$(bash "$SKILL/hooks/session-start.sh" --check 2>&1)" && [ -z "$problems" ]; then
+    integrity_ok=1
     pass "integrity: manifest signed on this machine and all files match"
   else
     fail "integrity: $(printf '%s\n' "$problems" | head -3 | tr '\n' ';')"
   fi
 fi
-if [ -f "$VS/.integrity-violation" ]; then fail "tamper flag is set: $VS/.integrity-violation (mutations are blocked)"; fi
+if [ -f "$VS/.integrity-violation" ]; then
+  integrity_ok=0
+  fail "tamper flag is set: $VS/.integrity-violation (mutations are blocked)"
+fi
 
 # --- Guard smoke test ---------------------------------------------------------
 if [ -f "$SKILL/hooks/pre-tool-use.sh" ] && [ "$HAVE_JQ" = 1 ]; then
@@ -130,7 +301,9 @@ if [ -f "$SKILL/hooks/pre-tool-use.sh" ] && [ "$HAVE_JQ" = 1 ]; then
 fi
 
 # --- Router smoke test -------------------------------------------------------
-if [ -f "$SKILL/hooks/user-prompt-submit.sh" ]; then
+if [ "$PLATFORM" = Darwin ] && ! system_python_configured; then
+  warn "router and catalog checks skipped because system Python is unavailable"
+elif [ -f "$SKILL/hooks/user-prompt-submit.sh" ]; then
   out="$(printf '%s' '{"session_id":"doctor","hook_event_name":"UserPromptSubmit","prompt":"/vajra help","cwd":"/tmp"}' | bash "$SKILL/hooks/user-prompt-submit.sh" 2>/dev/null)"; rc=$?
   if [ "$rc" != 0 ]; then
     fail "router hook exited $rc (it must always exit 0)"
@@ -166,14 +339,42 @@ done
 [ -f "$SKILL/workflows/vajra-deliver.js" ] || warn "workflows/vajra-deliver.js not shipped in this checkout"
 
 # --- Agents the workflows need ---------------------------------------------------
-AGENTS_DIR="${HOME}/.claude/agents"
-REQ="$(required_agents "$SKILL/workflows" | tr '\n' ' ')"; REQ="${REQ% }"
 if [ -z "$REQ" ]; then
   warn "agents: no agentType found in workflows/*.js"
 else
-  MISS="$(missing_agents "$SKILL/workflows" "$AGENTS_DIR")"
   if [ -z "$MISS" ]; then pass "agents: all $(printf '%s\n' $REQ | wc -l | tr -d ' ') agents the workflows use are in ~/.claude/agents"
-  else fail "agents missing from ~/.claude/agents (the workflows need them): $MISS; $AGENTS_FIX"; fi
+  else
+    fail "agents missing from ~/.claude/agents (the workflows need them): $MISS; $AGENTS_FIX"
+    if [ "$integrity_ok" = 1 ] && [ "$key_mode_ok" = 1 ] && [ "$restore_python" = 0 ]; then
+      printf '      To enable verified restores for the named agents, %s. Then rerun this doctor for the targeted restore instructions.\n' "$(python_install_hint)"
+    fi
+    restore_note=0
+    linked_agents=""
+    if [ -L "$AGENTS_DIR" ]; then
+      linked_agents="$(cd -P -- "$AGENTS_DIR" 2>/dev/null && pwd -P)" || linked_agents=""
+    fi
+    restore_source="${linked_checkout:-${linked_config:-$HOME/.claude}/skills/vajra}/bundled-agents"
+    restore_destination="${linked_config:-$HOME/.claude}/agents"
+    for agent in $MISS; do
+      [ "$integrity_ok" = 1 ] && [ -n "$agent_digests" ] || break
+      expected="$(printf '%s\n' "$agent_digests" | jq -er --arg p "bundled-agents/$agent.md" '.[$p] | strings')" || continue
+      safe_agent_restore "$agent.md" "$expected" "$linked_checkout" "$linked_agents" "$linked_config" || continue
+      if [ -n "$linked_agents" ]; then
+        printf '      Restore %s manually from the verified source. Check that the agents link still points to the real folder %q and that the destination is clear, then copy only %q to %q.\n' "$agent" "$linked_agents" "$restore_source/$agent.md" "$linked_agents/$agent.md"
+        continue
+      fi
+      if [ -n "$linked_checkout" ] || [ -n "$linked_config" ]; then
+        printf '      Restore %s manually from the verified checkout. Check that the source and destination have not changed, then copy only %q to %q. Create the agents folder if needed.\n' "$agent" "$restore_source/$agent.md" "$restore_destination/$agent.md"
+        continue
+      fi
+      source="$SKILL/bundled-agents/$agent.md"
+      if [ "$restore_note" = 0 ]; then
+        printf '%s\n' '      The paths below passed checks when this doctor ran. The copy opens them again. Run the doctor again if the paths or files change.'
+        restore_note=1
+      fi
+      printf '      Restore %s in Terminal: mkdir -p %q && cp -n %q %q\n' "$agent" "$AGENTS_DIR" "$source" "$AGENTS_DIR/$agent.md"
+    done
+  fi
 fi
 
 # --- Campaign script ------------------------------------------------------------

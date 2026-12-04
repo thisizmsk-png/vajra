@@ -469,6 +469,8 @@ export const api = {
   setupConsent: (id: string, hash: string) => call<{ token: string }>("setup_consent", { id, hash }),
   /** Run the consented install; output streams on `setup-<id>`. Parse with `parseSetupRun`. */
   setupRun: (id: string, token: string) => call<unknown>("setup_run", { id, token }),
+  /** Keep a changed engine-placed agent or skill as the owner's, or add a removed one back on the next engine install. */
+  setupPlaced: (kind: "agent" | "skill", name: string, action: "keep" | "offer") => call<unknown>("setup_placed", { kind, name, action }),
   /** `vajra.sandbox_plan/1` (AC-3.4.10): the exact change to Claude Code's settings that turns the OS sandbox on. Read only. */
   sandboxPlan: (guardOnly = false, projectId?: string) => call<unknown>("sandbox_plan", guardOnly ? { guardOnly, ...(projectId ? { projectId } : {}) } : undefined),
   /** The user's Apply click on the sandbox plan with `hash`: a single-use consent token. Keep it in a local only. */

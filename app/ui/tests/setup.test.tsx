@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
 import { parseSetupList, parseSetupRun, SETUP_SCHEMA } from "../src/setupContract";
-import { OneClick, SetupPanel } from "../src/screens/settings/SetupPanel";
+import { OneClick, SetupPanel, useSetup } from "../src/screens/settings/SetupPanel";
 
 const SIGN_IN_EVENT = "vajra:setup-sign-in";
 import { S } from "../strings";
@@ -281,7 +281,8 @@ describe("preserved skills after engine recovery", () => {
   it("reads kept skill names, defaults an older core to none, and refuses malformed names", () => {
     expect(parseSetupRun({ report, kept_skills: ["spec"] })).toMatchObject({ kept_skills: ["spec"] });
     expect(parseSetupRun({ report })).toMatchObject({ kept_skills: [] });
-    for (const names of [["spec/nested"], [".hidden"], ["bad\nname"], "spec", Array(257).fill("spec")]) {
+    expect(parseSetupRun({ report, kept_skills: ["API spec"] })).toMatchObject({ kept_skills: ["API spec"] });
+    for (const names of [["spec/nested"], ["spec\\nested"], [".hidden"], ["bad\nname"], ["spec\n"], ["spéc"], "spec", Array(257).fill("spec")]) {
       expect(parseSetupRun({ report, kept_skills: names })).toBeNull();
     }
   });
@@ -297,9 +298,291 @@ describe("preserved skills after engine recovery", () => {
     expect((await screen.findByText(/Kept your changed skill folder as yours/)).textContent).toContain("~/.claude/skills/spec");
     expect(screen.getByText(C.outcome[outcome])).toBeTruthy();
   });
+  it("names a kept agent too (bhishma L8)", async () => {
+    expect(parseSetupRun({ report, kept_agents: ["review agent.md"] })).toMatchObject({ kept_agents: ["review agent.md"], kept_skills: [] });
+    expect(parseSetupRun({ report })).toMatchObject({ kept_agents: [] });
+    expect(parseSetupRun({ report, kept_agents: ["../arjuna.md"] })).toBeNull();
+    const ipc = fakeIpc({ setup_plan: ENGINE_PLAN, setup_consent: { token: TOKEN },
+      setup_run: { report, kept_agents: ["review agent.md"] }, tail: { lines: [] } });
+    setTransport(ipc.transport);
+    render(<OneClick row={{ id: "engine", name: C.engine, state: "broken", engine: true }} reload={async () => {}} opened={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: C.enginePlan }));
+    fireEvent.click(await screen.findByRole("button", { name: C.engineVerb.update }));
+    expect((await screen.findByText(/Kept your changed agent as yours/)).textContent).toContain("~/.claude/agents/review agent.md");
+  });
+});
+
+describe("entries an engine install placed that changed since (bhishma L4, L7, L8)", () => {
+  const placed = [
+    { kind: "skill", name: "API spec", state: "removed" },
+    { kind: "skill", name: "spec", state: "changed" },
+    { kind: "skill", name: "../escape", state: "changed" },
+    { kind: "skill", name: "nested\\escape", state: "changed" },
+    { kind: "skill", name: "spec\n", state: "changed" },
+    { kind: "tool", name: "x", state: "changed" },
+    { kind: "skill", name: "y", state: "deleted" },
+  ];
+  it("keeps only well-formed entries and reads an older core as none", () => {
+    const r = parseSetupList({ ...engineOn, engine: { ...engineOn.engine, placed } });
+    expect(r.ok && r.value.engine.placed).toEqual([{ kind: "skill", name: "API spec", state: "removed" }, { kind: "skill", name: "spec", state: "changed" }]);
+    const old = parseSetupList(engineOn);
+    expect(old.ok && old.value.engine.placed).toEqual([]);
+  });
+  it("lists each with its path, keeps a changed one as the owner's, and adds a removed one back", async () => {
+    let list: unknown = { ...engineOn, engine: { ...engineOn.engine, placed, skills_to_restore: ["API spec"] } };
+    const ipc = fakeIpc({ setup_list: () => list, setup_placed: () => { list = engineOn; return { ok: true }; } });
+    setTransport(ipc.transport);
+    render(<SetupPanel />);
+    const section = within(await screen.findByRole("region", { name: C.placedTitle }));
+    expect(section.getByText("~/.claude/skills/API spec")).toBeTruthy();
+    expect(section.getByText("~/.claude/skills/spec")).toBeTruthy();
+    expect(section.queryByText(/escape/)).toBeNull();
+    expect(section.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
+    fireEvent.click(section.getByRole("button", { name: C.placedOfferLabel("API spec") }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: C.placedTitle })).toBeNull());
+    expect(ipc.calls.find((c) => c.cmd === "setup_placed")?.args).toEqual({ kind: "skill", name: "API spec", action: "offer" });
+  });
+  it("says so when the choice can't be saved", async () => {
+    const ipc = fakeIpc({ setup_list: { ...engineOn, engine: { ...engineOn.engine, placed } }, setup_placed: new Error("io") });
+    setTransport(ipc.transport);
+    render(<SetupPanel />);
+    const section = within(await screen.findByRole("region", { name: C.placedTitle }));
+    fireEvent.click(section.getByRole("button", { name: C.placedKeepLabel("spec") }));
+    expect(await section.findByText(C.placedFailed)).toBeTruthy();
+  });
+  it("blocks Add back while Repair requests consent and runs", async () => {
+    let finishConsent!: () => void;
+    const consent = new Promise<void>((resolve) => { finishConsent = resolve; });
+    let finishRun!: () => void;
+    const run = new Promise<void>((resolve) => { finishRun = resolve; });
+    const ipc = fakeIpc({
+      setup_list: { ...engineOn, engine: { ...engineOn.engine, skills_to_restore: ["spec"], placed: [{ kind: "skill", name: "spec", state: "removed" }] } },
+      setup_plan: { ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, pin: { ...ENGINE_PLAN.plan.pin, case: "repair" } } },
+      setup_consent: async () => { await consent; return { token: "token" }; },
+      setup_run: async () => { await run; return { report: { outcome: "installed", exit: 0 } }; },
+      setup_placed: { ok: true },
+    });
+    setTransport(ipc.transport);
+    render(<SetupPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: C.enginePlan }));
+    fireEvent.click(await screen.findByRole("button", { name: C.engineVerb.repair }));
+    const addBack = screen.getByRole("button", { name: C.placedOfferLabel("spec") });
+    expect(addBack.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(addBack);
+    expect(ipc.calls.some((call) => call.cmd === "setup_placed")).toBe(false);
+    finishConsent();
+    await waitFor(() => expect(ipc.calls.some((call) => call.cmd === "setup_run")).toBe(true));
+    expect(addBack.getAttribute("aria-disabled")).toBe("true");
+    finishRun();
+    await waitFor(() => expect(addBack.hasAttribute("aria-disabled")).toBe(false));
+  });
+
+  it.each([["skill", true], ["skill", false], ["agent", false]] as const)("blocks Repair until Add back and replan finish for a %s (notice: %s)", async (kind, notice) => {
+    let scheduled = false;
+    const name = kind === "skill" ? "spec" : "arjuna.md";
+    const refreshedHash = "b".repeat(64);
+    let finishSave!: () => void;
+    const save = new Promise<void>((resolve) => { finishSave = resolve; });
+    let finishPlan!: () => void;
+    const refreshedPlan = new Promise<void>((resolve) => { finishPlan = resolve; });
+    const repairPlan = (hash: string, additions: boolean) => ({
+      ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash, pin: {
+        ...ENGINE_PLAN.plan.pin, case: "repair",
+        agents: additions && kind === "agent" ? [name] : [],
+        skills: additions && kind === "skill" ? [name] : [],
+      } },
+    });
+    const ipc = fakeIpc({
+      setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine,
+        agents_to_restore: !scheduled && kind === "agent" ? [name] : [],
+        skills_to_restore: !scheduled && kind === "skill" ? [name] : [],
+        placed: !scheduled && notice ? [{ kind, name, state: "removed" }] : [],
+      } }),
+      setup_plan: () => scheduled ? refreshedPlan.then(() => repairPlan(refreshedHash, true)) : repairPlan(ENGINE_PLAN.plan.hash, false),
+      setup_placed: async () => { await save; scheduled = true; return { ok: true }; },
+      setup_consent: { token: "token" },
+    });
+    setTransport(ipc.transport);
+    render(<SetupPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: C.enginePlan }));
+    const repair = await screen.findByRole("button", { name: C.engineVerb.repair });
+    if (!notice) expect(screen.queryByRole("region", { name: C.placedTitle })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: C.placedOfferLabel(name) }));
+    expect(repair.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(repair);
+    expect(ipc.calls.some((call) => call.cmd === "setup_consent")).toBe(false);
+    finishSave();
+    await waitFor(() => expect(ipc.calls.filter((call) => call.cmd === "setup_plan")).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: C.engineVerb.repair })).toBeNull();
+    finishPlan();
+    expect(ipc.calls.find((call) => call.cmd === "setup_placed")?.args).toEqual({ kind, name, action: "offer" });
+    expect(await screen.findByText(name)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: C.engineVerb.repair }));
+    await waitFor(() => expect(ipc.calls.find((call) => call.cmd === "setup_consent")?.args).toMatchObject({ hash: refreshedHash }));
+  });
 });
 
 describe("engine row", () => {
+  it.each([
+    ["workflows_link", "linked or non-regular Vajra workflow"],
+    ["workflows_not_writable", "Make sure ~/.claude/workflows or its existing parent is writable"],
+    ["engine_state_unsafe", "Check that ~/.claude/vajra is a private directory with safe signing files"],
+    ["engine_staging_not_writable", "Make sure ~/.claude/.vajra-install or its existing parent is writable"],
+  ])("names a blocked skill and explains %s before Add back", async (reason, guidance) => {
+    panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: true, placement_repair_block: reason, skills_occupied: ["spec"], placed: [] } });
+    expect(await screen.findByText((text) => text.includes("can't restore ~/.claude/skills/spec") && text.includes(guidance))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
+  });
+
+  it("offers Add back only for removed agents the core lists as eligible", async () => {
+    panel({ ...engineOn, engine: {
+      ...engineOn.engine, placement_repair_allowed: true, agents_to_restore: ["arjuna.md"],
+      agents_occupied: [], agents_manual_restore: [],
+      placed: [{ kind: "agent", name: "arjuna.md", state: "removed" }, { kind: "agent", name: "legacy.md", state: "removed" }],
+    } });
+    const notice = within(await screen.findByRole("region", { name: C.placedTitle }));
+    expect(notice.getByRole("button", { name: C.placedOfferLabel("arjuna.md") })).toBeTruthy();
+    expect(notice.queryByRole("button", { name: C.placedOfferLabel("legacy.md") })).toBeNull();
+    expect(notice.getByRole("button", { name: C.placedKeepLabel("legacy.md") })).toBeTruthy();
+  });
+
+  it("lets the owner schedule an acknowledged agent before planning a fresh engine install", async () => {
+    const ipc = fakeIpc({
+      setup_list: { ...engineOn, engine: { ...engineOn.engine, state: "missing", installed: false, agents_to_restore: ["arjuna.md"], placed: [] } },
+      setup_placed: { ok: true },
+    });
+    setTransport(ipc.transport);
+    render(<SetupPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: C.placedOfferLabel("arjuna.md") }));
+    await waitFor(() => expect(ipc.calls.find((call) => call.cmd === "setup_placed")?.args).toEqual({ kind: "agent", name: "arjuna.md", action: "offer" }));
+    expect(ipc.calls.some((call) => call.cmd === "setup_plan")).toBe(false);
+  });
+
+  it.each([true, false])("explains a blocked skill destination until it is writable (placement notice %s)", async (notice) => {
+    let writable = false;
+    const ipc = fakeIpc({ setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine, skills_to_restore: writable ? ["spec"] : [], skills_occupied: writable ? [] : ["spec"], placed: notice ? [{ kind: "skill", name: "spec", state: "removed" }] : [] } }) });
+    setTransport(ipc.transport);
+    function Recheck() {
+      const setup = useSetup();
+      return <><button onClick={() => void setup.reload()}>Check again</button><SetupPanel setup={setup} /></>;
+    }
+    render(<Recheck />);
+    const guidance = C.skillDestinationOccupied("~/.claude/skills/spec");
+    expect(await screen.findByText(guidance)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
+    writable = true;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(await screen.findByRole("button", { name: C.placedOfferLabel("spec") })).toBeTruthy();
+    expect(screen.queryByText(guidance)).toBeNull();
+  });
+
+  it("hides Add back for a manually restorable skill even if the bundle can repair other entries", async () => {
+    panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: true, skills_to_restore: ["testing"], skills_manual_restore: ["spec"], placed: [{ kind: "skill", name: "spec", state: "removed" }, { kind: "skill", name: "testing", state: "removed" }] } });
+    expect(await screen.findByText(C.skillsManualRestore("spec"))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
+    expect(screen.getByRole("button", { name: C.placedOfferLabel("testing") })).toBeTruthy();
+  });
+
+  it("names a manual restore for a removed skill on a user-owned engine", async () => {
+    panel({ ...engineOn, engine: { ...engineOn.engine, placement_repair_allowed: false, skills_manual_restore: ["spec"], placed: [{ kind: "skill", name: "spec", state: "removed" }] } });
+    expect(await screen.findByText(/if both the signing key and integrity checks pass.*manifest\.json.*listed files under bundled-skills for spec.*copy only those regular files one at a time.*skip unlisted files and symlinks/i)).toBeTruthy();
+    expect(screen.getByText(C.agentDoctorCommand)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.placedOfferLabel("spec") })).toBeNull();
+    expect(screen.getByRole("button", { name: C.placedKeepLabel("spec") })).toBeTruthy();
+  });
+
+  it("names optional agent restores for a user-owned engine even when no placement notice remains", async () => {
+    panel({ ...engineOn, engine: { ...engineOn.engine, one_click: false, agents_missing: 0, agents_manual_restore: ["krishna.md"], required_agents_manual_restore: [], placed: [] } });
+    expect(await screen.findByText(/if both the signing key and integrity checks pass.*krishna\.md.*signed manifest\.json.*only if its source is a regular file listed there and its SHA-256 matches the listed digest.*skip unlisted files and symlinks/i)).toBeTruthy();
+    expect(screen.getByText(C.agentDoctorCommand)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.placedOfferLabel("krishna.md") })).toBeNull();
+  });
+
+  it("keeps the rollback report and output while the completion reload fetches a new Repair plan", async () => {
+    let cleared = false;
+    let finishRun!: () => void;
+    let finishRetry!: () => void;
+    let finishPlan!: () => void;
+    const run = new Promise<void>((resolve) => { finishRun = resolve; });
+    const retry = new Promise<void>((resolve) => { finishRetry = resolve; });
+    const refreshed = new Promise<void>((resolve) => { finishPlan = resolve; });
+    const hash = "b".repeat(64);
+    const backup = "backup-20261112T201500Z";
+    let runs = 0;
+    const repairPlan = (planHash: string) => ({
+      ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash: planHash, pin: { ...ENGINE_PLAN.plan.pin, case: "repair" } },
+    });
+    const ipc = fakeIpc({
+      setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine, agents_occupied: cleared ? [] : ["arjuna.md"] } }),
+      setup_plan: () => cleared ? refreshed.then(() => repairPlan(hash)) : repairPlan(ENGINE_HASH),
+      setup_consent: { token: "token" },
+      setup_run: async () => {
+        if (++runs === 2) {
+          await retry;
+          return { report: { outcome: "failed", reason: "no_space", exit: null } };
+        }
+        await run;
+        return { report: { outcome: "rolled_back", exit: 1 }, backup, kept_skills: ["spec"] };
+      },
+      tail: (args?: Record<string, unknown>) => ({ lines: args?.afterSeq === 0 ? [{ seq: 1, text: "Installer rolled back" }] : [] }),
+    });
+    setTransport(ipc.transport);
+    render(<SetupPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: C.enginePlan }));
+    fireEvent.click(await screen.findByRole("button", { name: C.engineVerb.repair }));
+    await waitFor(() => expect(ipc.calls.some((call) => call.cmd === "setup_run")).toBe(true));
+    cleared = true;
+    finishRun();
+    await waitFor(() => expect(ipc.calls.filter((call) => call.cmd === "setup_plan")).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: C.engineVerb.repair })).toBeNull();
+    const result = screen.getByText(C.outcome.rolled_back);
+    expect(screen.getByText(C.engineBackup(backup))).toBeTruthy();
+    expect(screen.getByText(C.engineKeptSkill("spec"))).toBeTruthy();
+    expect(screen.getByLabelText(C.output(C.engine)).textContent).toContain("Installer rolled back");
+    finishPlan();
+    const repair = await screen.findByRole("button", { name: C.engineVerb.repair });
+    expect(screen.getByText(C.outcome.rolled_back)).toBe(result);
+    fireEvent.click(repair);
+    expect(screen.queryByLabelText(C.output(C.engine))).toBeNull();
+    await waitFor(() => expect(ipc.calls.filter((call) => call.cmd === "setup_consent").at(-1)?.args).toEqual({ id: "engine", hash }));
+    finishRetry();
+    expect(await screen.findByText(C.outcome.failed)).toBeTruthy();
+    expect(screen.queryByLabelText(C.output(C.engine))).toBeNull();
+    expect(ipc.calls.filter((call) => call.cmd === "tail").at(-1)?.args?.afterSeq).toBe(1);
+  });
+
+  it("refreshes an open Repair plan when Check again finds a cleared agent destination", async () => {
+    let cleared = false;
+    let finishPlan!: () => void;
+    const pendingPlan = new Promise<void>((resolve) => { finishPlan = resolve; });
+    const hash = "b".repeat(64);
+    const repairPlan = (planHash: string, agents: string[]) => ({
+      ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash: planHash, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents, skills: [] } },
+    });
+    const ipc = fakeIpc({
+      setup_list: () => ({ ...engineOn, engine: { ...engineOn.engine, agents_occupied: cleared ? [] : ["arjuna.md"] } }),
+      setup_plan: () => cleared ? pendingPlan.then(() => repairPlan(hash, ["arjuna.md"])) : repairPlan(ENGINE_HASH, []),
+      setup_consent: { token: "token" },
+      setup_run: { report: { outcome: "installed", exit: 0 } },
+    });
+    function Recheck() {
+      const setup = useSetup();
+      return <><button onClick={() => void setup.reload()}>Check again</button><SetupPanel setup={setup} /></>;
+    }
+    setTransport(ipc.transport);
+    render(<Recheck />);
+    fireEvent.click(await screen.findByRole("button", { name: C.enginePlan }));
+    expect(await screen.findByRole("button", { name: C.engineVerb.repair })).toBeTruthy();
+    cleared = true;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(ipc.calls.filter((call) => call.cmd === "setup_plan")).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: C.engineVerb.repair })).toBeNull();
+    expect(ipc.calls.some((call) => call.cmd === "setup_consent")).toBe(false);
+    finishPlan();
+    fireEvent.click(await screen.findByRole("button", { name: C.engineVerb.repair }));
+    await waitFor(() => expect(ipc.calls.find((call) => call.cmd === "setup_consent")?.args).toEqual({ id: "engine", hash }));
+  });
+
   it("shows a Broken engine plainly, with the terminal command, and reads an unknown state as missing", async () => {
     panel({ ...LIST, engine: { ...LIST.engine, state: "broken", one_click: false } });
     const r = await rowOf(C.engine);
@@ -307,7 +590,7 @@ describe("engine row", () => {
     expect(r.getByText(C.engineBroken)).toBeTruthy();
     expect(r.getByText(LIST.engine.command)).toBeTruthy();
     const odd = parseSetupList({ ...LIST, engine: { installed: true, command: "x", state: "magic", one_click: true, line: "skills_copy" } });
-    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null });
+    expect(odd.ok && odd.value.engine).toEqual({ installed: false, command: "x", state: "missing", one_click: false, reason: null, line: "skills_copy", agents_missing: null, agents_to_restore: [], required_agents_to_restore: [], agents_occupied: [], agents_manual_restore: [], required_agents_manual_restore: [], placement_repair_allowed: true, skills_to_restore: [], skills_occupied: [], skills_manual_restore: [], placed: [] });
   });
 
   it("says to remove a leftover folder with no line, keeps only the known reason, and fits the bundled line", async () => {

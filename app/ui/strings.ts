@@ -375,6 +375,7 @@ export const S = {
       add: "Add the missing agents",
       why: "The engine hands each task to a specialist agent: a planner, builders, reviewers.",
       missingWhy: "The engine hands each task to a specialist agent. Adding the missing ones replaces none you already have.",
+      restoreWhy: "Choose a removed agent to include in the next repair.",
     },
     fail: { add: "That folder could not be added." },
     done: {
@@ -1588,6 +1589,32 @@ export const S = {
     engineRestart: "Restart any Claude Code session running in a terminal so it picks up the new engine.",
     engineBackup: (name: string) => `Your edited copy was kept in ~/.claude/.vajra-install/${name}.`,
     engineKeptSkill: (name: string) => `Kept your changed skill folder as yours: ~/.claude/skills/${name}. Future engine installs will leave it alone.`,
+    engineKeptAgent: (name: string) => `Kept your changed agent as yours: ~/.claude/agents/${name}. Future engine installs will leave it alone.`,
+    // bhishma L4, L7, L8 on PR 332: what an engine install placed that has changed or gone since.
+    placedTitle: "Changed since Vajra placed them",
+    placedLede: "The engine install added these. Vajra never overwrites them, and doesn't add a removed one back unless you ask.",
+    placedPath: (kind: "agent" | "skill", name: string) => kind === "agent" ? `~/.claude/agents/${name}` : `~/.claude/skills/${name}`,
+    placedState: { changed: "Changed", removed: "Removed" } as Record<string, string>,
+    placedKeep: "Keep as mine",
+    placedKeepLabel: (name: string) => `Keep ${name} as yours and stop listing it`,
+    placedOffer: "Add back on next install",
+    restoreAgents: "Removed bundled agents",
+    restoreSkills: "Removed bundled skills",
+    agentDestinationOccupied: (path: string) => `Repair can't add the agent at ${path}. Make sure the agent path is clear and the agents and skills folders are writable. If either folder is missing, check that its parent is writable, then check again.`,
+    skillDestinationOccupied: (path: string) => `Repair can't add the skill at ${path}. Make sure the path is clear and the skills folder is writable. If that folder is missing, make sure its parent is writable, then check again.`,
+    restoreRepairBlocked: (path: string, reason: string) => {
+      const fix = reason === "workflows_link" ? "Clear the linked or non-regular Vajra workflow from ~/.claude/workflows"
+        : reason === "workflows_not_writable" ? "Make sure ~/.claude/workflows or its existing parent is writable"
+        : reason === "engine_state_unsafe" ? "Check that ~/.claude/vajra is a private directory with safe signing files"
+        : reason === "engine_staging_not_writable" ? "Make sure ~/.claude/.vajra-install or its existing parent is writable"
+        : "Make sure ~/.claude/workflows is accessible and its Vajra workflows are readable regular files";
+      return `Repair can't restore ${path} yet. ${fix}, then check again.`;
+    },
+    agentsManualRestore: (names: string) => `Run the Vajra doctor in Terminal. If both the signing key and integrity checks pass, look up ${names} under bundled-agents in the signed manifest.json. Copy a named agent into ~/.claude/agents only if its source is a regular file listed there and its SHA-256 matches the listed digest. Skip unlisted files and symlinks. Check the real folder paths and leave existing files in place.`,
+    skillsManualRestore: (names: string) => `Run the Vajra doctor in Terminal. If both the signing key and integrity checks pass, use the verified engine copy's manifest.json to find the listed files under bundled-skills for ${names}. Copy only those regular files one at a time into new folders under ~/.claude/skills, preserving their relative paths. Skip unlisted files and symlinks, and leave existing skill folders in place.`,
+    agentDoctorCommand: "bash ~/.claude/skills/vajra/scripts/vajra-doctor.sh",
+    placedOfferLabel: (name: string) => `Add ${name} back on the next engine install`,
+    placedFailed: "Couldn't save that choice.",
     engineNote: {
       no_hooks: "Vajra's guard is not active in Claude Code. Run install.sh in a terminal to turn it on.",
       copies_workflows: "Copies the Vajra workflows into ~/.claude/workflows.",
@@ -1611,7 +1638,9 @@ export const S = {
       engine_needs_openssl: "macOS is missing /usr/bin/openssl. Run the command above in a terminal.",
       engine_user_copy: "This is your own copy of the engine (for example a git checkout), so Vajra won't replace it.",
       engine_state_unsafe: "Something in ~/.claude/vajra isn't as the engine left it, so Vajra won't install over it. Check that folder, then plan again.",
+      engine_staging_not_writable: "Repair needs to stage the engine. Make sure ~/.claude/.vajra-install or its existing parent is writable, then check again.",
       workflows_link: "A Vajra workflow in ~/.claude/workflows is a link or has extra links, so Vajra won't overwrite it.",
+      workflows_not_writable: "Repair needs to update Vajra workflows. Make sure ~/.claude/workflows or its existing parent is writable, then check again.",
       no_space: "Not enough free disk space for the engine and its rollback copy.",
       not_writable: "You can't write to ~/.claude. Run the command above in a terminal.",
       setup_running: "Another engine install is running.",

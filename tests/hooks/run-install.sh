@@ -26,7 +26,7 @@ check() { if [ "$2" -eq 0 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); e
 
 # A minimal copy of the skill (code-bearing dirs only), with a fresh manifest.
 mkdir -p "$SKILL"
-for d in hooks scripts config workflows atman; do [ -d "$REPO/$d" ] && cp -R "$REPO/$d" "$SKILL/"; done
+for d in hooks scripts config workflows atman bundled-agents; do [ -d "$REPO/$d" ] && cp -R "$REPO/$d" "$SKILL/"; done
 cp "$REPO/SKILL.md" "$SKILL/"
 find "$SKILL" -name '__pycache__' -type d -prune -exec rm -r {} + 2>/dev/null
 VAJRA_OPERATOR_SIGN=1 bash "$SKILL/scripts/generate-manifest.sh" >/dev/null 2>&1
@@ -52,6 +52,13 @@ out="$(bash "$SKILL/scripts/install.sh" --dry-run 2>&1)"; rc=$?
 [ "$(cat "$SETTINGS")" = "$ORIG" ]; check "dry-run leaves settings.json untouched" $?
 [ ! -e "$VS/.hmac-key" ]; check "dry-run creates no key" $?
 printf '%s' "$out" | grep -q "would"; check "dry-run says what it would do" $?
+
+# Desktop Repair keeps intentional removals and warns about other missing agents without offering a bulk restore.
+out="$(VAJRA_DESKTOP_OMITTED_AGENTS=arjuna.md bash "$SKILL/scripts/install.sh" --dry-run --no-hooks 2>&1)"; rc=$?
+[ "$rc" -eq 0 ]; check "desktop dry-run exits 0" $?
+missing="$(printf '%s\n' "$out" | grep 'WARNING: the workflows need agents')"
+[[ " $missing " == *" vidura "* && " $missing " != *" arjuna "* ]]; check "desktop guidance skips intentional omissions but names other missing agents" $?
+[[ "$out" != *install-skills.sh* && "$out" == *"Install the listed agents individually"* ]]; check "desktop guidance offers individual installs rather than a bulk restore" $?
 
 # --- real install ---
 out="$(bash "$SKILL/scripts/install.sh" 2>&1)"; rc=$?
@@ -120,7 +127,165 @@ cmp -s "$SKILL/workflows/vajra-deliver.js" "$HOME/.claude/workflows/vajra-delive
 # --- doctor requires the agents the workflows use ---
 out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ]; check "doctor fails when the mahabharat agents are missing" $?
-printf '%s' "$out" | grep -q "^FAIL  agents missing from ~/.claude/agents.*arjuna.*install-skills.sh"; check "doctor names the missing agents and the fix" $?
+printf '%s' "$out" | grep -q "^FAIL  agents missing from ~/.claude/agents.*arjuna.*Add back on next install"; check "doctor names the missing agents and the targeted fix" $?
+[[ "$out" != *install-skills.sh* ]]; check "doctor does not suggest restoring every bundled entry" $?
+restore="$(printf '%s\n' "$out" | sed -n 's/^      Restore arjuna in Terminal: //p')"
+
+# Simulate an unavailable system Python only in a freshly signed fixture.
+cp "$SKILL/manifest.json" "$TEST_HOME/with-python-manifest.json"
+cp "$VS/manifest.sig" "$TEST_HOME/with-python.sig"
+cp "$SKILL/scripts/vajra-doctor.sh" "$TEST_HOME/with-python-doctor.sh"
+cat > "$TEST_HOME/python-launcher" <<'SH'
+#!/bin/sh
+touch "$HOME/doctor-python-launched"
+exit 1
+SH
+printf '#!/bin/sh\nexit 1\n' > "$TEST_HOME/no-developer-tools"
+chmod +x "$TEST_HOME/python-launcher" "$TEST_HOME/no-developer-tools"
+for platform in Darwin Linux; do
+  case "$platform" in
+    Darwin) hint="xcode-select --install"; wrong_hint="distribution package" ;;
+    Linux) hint="distribution package that provides /usr/bin/python3"; wrong_hint="xcode-select --install" ;;
+  esac
+  awk -v os="$platform" '
+    /^PYTHON3=/ {
+      print "PYTHON3=\"$HOME/" (os == "Darwin" ? "python-launcher" : "unavailable-python3") "\""
+      next
+    }
+    /^PLATFORM=/ { print "PLATFORM=" os; next }
+    /^XCODE_SELECT=/ { print "XCODE_SELECT=\"$HOME/no-developer-tools\""; next }
+    { print }
+  ' "$TEST_HOME/with-python-doctor.sh" > "$SKILL/scripts/vajra-doctor.sh"
+  VAJRA_OPERATOR_SIGN=1 bash "$SKILL/scripts/generate-manifest.sh" >/dev/null 2>&1
+  out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+  [[ "$out" == *"PASS  integrity:"* && "$out" == *"arjuna"* &&
+    "$out" == *"verified restores for the named agents"*"$hint"*"rerun this doctor"* &&
+    "$out" != *"$wrong_hint"* && "$out" != *"Restore arjuna in Terminal:"* && "$out" != *"Restore arjuna manually"* ]];
+  check "doctor explains verified targeted restores without system Python on $platform" $?
+done
+[ ! -e "$TEST_HOME/doctor-python-launched" ]; check "doctor leaves the macOS Python launcher alone without active developer tools" $?
+mv "$TEST_HOME/with-python-doctor.sh" "$SKILL/scripts/vajra-doctor.sh"
+mv "$TEST_HOME/with-python-manifest.json" "$SKILL/manifest.json"
+mv "$TEST_HOME/with-python.sig" "$VS/manifest.sig"
+
+mv "$VS/manifest.sig" "$TEST_HOME/saved.sig"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"FAIL  integrity:"* && "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor suppresses terminal repair when integrity verification fails" $?
+mv "$TEST_HOME/saved.sig" "$VS/manifest.sig"
+
+chmod 644 "$VS/.hmac-key"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"FAIL  HMAC key: mode 644"* && "$out" == *"PASS  integrity:"* &&
+  "$out" != *"Restore arjuna in Terminal:"* && "$out" != *"Restore arjuna manually"* &&
+  "$out" != *"To enable verified restores"* ]]
+check "doctor withholds verified restore guidance when the signing key is readable by others" $?
+chmod 600 "$VS/.hmac-key"
+
+# Sign a tree without Arjuna, then put the unlisted source back.
+cp "$SKILL/manifest.json" "$TEST_HOME/listed-agent-manifest.json"
+cp "$VS/manifest.sig" "$TEST_HOME/listed-agent.sig"
+mv "$SKILL/bundled-agents/arjuna.md" "$TEST_HOME/unlisted-arjuna.md"
+VAJRA_OPERATOR_SIGN=1 bash "$SKILL/scripts/generate-manifest.sh" >/dev/null 2>&1
+mv "$TEST_HOME/unlisted-arjuna.md" "$SKILL/bundled-agents/arjuna.md"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"PASS  integrity:"* && "$out" == *"FAIL  agents missing"*arjuna* &&
+  "$out" != *"Restore arjuna in Terminal:"* && "$out" != *"Restore arjuna manually"* ]]
+check "doctor withholds restore for a bundled agent absent from the signed manifest" $?
+mv "$TEST_HOME/listed-agent-manifest.json" "$SKILL/manifest.json"
+mv "$TEST_HOME/listed-agent.sig" "$VS/manifest.sig"
+
+# In this isolated fixture, replace the manifest at the instant the full
+# integrity check succeeds. The doctor must still use the authenticated digest.
+cp "$SKILL/manifest.json" "$TEST_HOME/original-manifest.json"
+cp "$VS/manifest.sig" "$TEST_HOME/original.sig"
+cp "$SKILL/hooks/session-start.sh" "$TEST_HOME/original-session-start.sh"
+awk '
+  index($0, "[ -z \"$PROBLEMS\" ] && exit 0") {
+    print "  if [ -z \"$PROBLEMS\" ]; then mv \"$HOME/swapped-manifest.json\" \"$MANIFEST\" || exit 1; exit 0; fi"
+    next
+  }
+  { print }
+' "$TEST_HOME/original-session-start.sh" > "$SKILL/hooks/session-start.sh"
+VAJRA_OPERATOR_SIGN=1 bash "$SKILL/scripts/generate-manifest.sh" >/dev/null 2>&1
+jq '.files["bundled-agents/arjuna.md"] = ("0" * 64)' "$SKILL/manifest.json" > "$TEST_HOME/swapped-manifest.json"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[ ! -e "$TEST_HOME/swapped-manifest.json" ] &&
+  [[ "$out" == *"PASS  integrity:"* && "$out" == *"Restore arjuna in Terminal:"* ]]; check "doctor uses authenticated agent digest after the manifest is replaced" $?
+mv "$TEST_HOME/original-session-start.sh" "$SKILL/hooks/session-start.sh"
+mv "$TEST_HOME/original-manifest.json" "$SKILL/manifest.json"
+mv "$TEST_HOME/original.sig" "$VS/manifest.sig"
+
+mv "$SKILL/bundled-agents/arjuna.md" "$TEST_HOME/arjuna.md"
+ln -s "$TEST_HOME/arjuna.md" "$SKILL/bundled-agents/arjuna.md"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor refuses a linked bundled agent with matching bytes" $?
+rm "$SKILL/bundled-agents/arjuna.md"
+mv "$TEST_HOME/arjuna.md" "$SKILL/bundled-agents/arjuna.md"
+
+mv "$SKILL/bundled-agents" "$TEST_HOME/bundled-agents"
+ln -s "$TEST_HOME/bundled-agents" "$SKILL/bundled-agents"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor refuses a linked bundled agents directory" $?
+rm "$SKILL/bundled-agents"
+mv "$TEST_HOME/bundled-agents" "$SKILL/bundled-agents"
+
+mkdir "$TEST_HOME/redirected-agents"
+ln -s "$TEST_HOME/redirected-agents" "$HOME/.claude/agents"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor refuses a linked destination directory" $?
+[[ "$out" == *"PASS  integrity:"* && "$out" == *"Restore arjuna manually from the verified source."*"agents link still points to the real folder"* &&
+  "$out" == *"bundled-agents/arjuna.md"*"redirected-agents/arjuna.md"* && ! -e "$TEST_HOME/redirected-agents/arjuna.md" ]];
+check "doctor names the verified source and real linked destination for manual restore" $?
+ln -s "$TEST_HOME/nonexistent-agent" "$TEST_HOME/redirected-agents/arjuna.md"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" != *"Restore arjuna in Terminal:"* && "$out" != *"Restore arjuna manually"* ]];
+check "doctor refuses an occupied name inside a linked destination directory" $?
+rm "$TEST_HOME/redirected-agents/arjuna.md"
+rm "$HOME/.claude/agents"
+mkdir "$HOME/.claude/agents"
+ln -s "$TEST_HOME/redirected-agents/arjuna.md" "$HOME/.claude/agents/arjuna.md"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" != *"Restore arjuna in Terminal:"* ]]; check "doctor refuses a dangling destination link" $?
+rm "$HOME/.claude/agents/arjuna.md"
+
+mv "$SKILL" "$TEST_HOME/linked-checkout"
+ln -s "$TEST_HOME/linked-checkout" "$SKILL"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"PASS  integrity:"* && "$out" == *"Restore arjuna manually from the verified checkout."* &&
+  "$out" == *"linked-checkout/bundled-agents/arjuna.md"* && "$out" != *"Restore arjuna in Terminal:"* ]];
+check "doctor gives a named manual restore from a verified linked checkout without a copy command" $?
+rm "$SKILL"
+mv "$TEST_HOME/linked-checkout" "$SKILL"
+
+skills_dir="${SKILL%/*}"
+mv "$skills_dir" "$TEST_HOME/linked-skills"
+ln -s "$TEST_HOME/linked-skills" "$skills_dir"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"PASS  integrity:"* && "$out" == *"Restore arjuna manually from the verified checkout."* &&
+  "$out" == *"linked-skills/vajra/bundled-agents/arjuna.md"* && "$out" != *"Restore arjuna in Terminal:"* ]]
+check "doctor names the physical verified source when the skills folder is linked" $?
+rm "$skills_dir"
+mv "$TEST_HOME/linked-skills" "$skills_dir"
+
+mv "$HOME/.claude" "$TEST_HOME/linked-config"
+ln -s "$TEST_HOME/linked-config" "$HOME/.claude"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"PASS  integrity:"* && "$out" == *"Restore arjuna manually from the verified checkout."* &&
+  "$out" == *"linked-config/skills/vajra/bundled-agents/arjuna.md"*"/linked-config/agents/arjuna.md"* &&
+  "$out" != *"Restore arjuna in Terminal:"* ]]
+check "doctor names the verified physical paths when the Claude configuration is linked" $?
+mv "$SKILL/bundled-agents/arjuna.md" "$TEST_HOME/linked-config-arjuna.md"
+ln -s "$TEST_HOME/linked-config-arjuna.md" "$SKILL/bundled-agents/arjuna.md"
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" != *"Restore arjuna manually"* && "$out" != *"Restore arjuna in Terminal:"* ]]
+check "doctor refuses a linked bundled source inside a linked configuration" $?
+rm "$SKILL/bundled-agents/arjuna.md"
+mv "$TEST_HOME/linked-config-arjuna.md" "$SKILL/bundled-agents/arjuna.md"
+rm "$HOME/.claude"
+mv "$TEST_HOME/linked-config" "$HOME/.claude"
+
+[ -n "$restore" ] && bash -c "$restore" && cmp -s "$SKILL/bundled-agents/arjuna.md" "$HOME/.claude/agents/arjuna.md" &&
+  [ ! -e "$HOME/.claude/agents/bhishma.md" ]; check "doctor terminal repair restores only the named bundled agent" $?
 mkdir -p "$HOME/.claude/agents"
 cp "$REPO/bundled-agents/"*.md "$HOME/.claude/agents/"
 mv "$HOME/.claude/agents/bhishma.md" "$TEST_HOME/bhishma.md"
@@ -136,6 +301,28 @@ out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"; rc=$?
 printf '%s' "$out" | grep -q "PASS  hook registered: PreToolUse"; check "doctor reports PASS lines" $?
 printf '%s' "$out" | grep -q "PASS  agents: all [0-9][0-9]* agents the workflows use"; check "doctor passes the agents check" $?
 printf '%s' "$out" | grep -q "$KEY1"; [ $? -ne 0 ]; check "doctor never prints the key" $?
+
+# A healthy agent install can still verify the catalog, but needs no restore probe.
+cat > "$TEST_HOME/python-launcher" <<'SH'
+#!/bin/sh
+case "$2" in -|-c) touch "$HOME/doctor-restore-python-probed" ;; esac
+exec /usr/bin/python3 "$@"
+SH
+cp "$SKILL/manifest.json" "$TEST_HOME/healthy-manifest.json"
+cp "$VS/manifest.sig" "$TEST_HOME/healthy.sig"
+cp "$SKILL/scripts/vajra-doctor.sh" "$TEST_HOME/healthy-doctor.sh"
+awk '
+  /^PYTHON3=/ { print "PYTHON3=\"$HOME/python-launcher\""; next }
+  /^PLATFORM=/ { print "PLATFORM=Linux"; next }
+  { print }
+' "$TEST_HOME/healthy-doctor.sh" > "$SKILL/scripts/vajra-doctor.sh"
+VAJRA_OPERATOR_SIGN=1 bash "$SKILL/scripts/generate-manifest.sh" >/dev/null 2>&1
+out="$(bash "$SKILL/scripts/vajra-doctor.sh" 2>&1)"
+[[ "$out" == *"PASS  integrity:"* && "$out" == *"PASS  agents: all"* && ! -e "$TEST_HOME/doctor-restore-python-probed" ]]
+check "doctor skips targeted restore Python probes when all required agents are present" $?
+mv "$TEST_HOME/healthy-doctor.sh" "$SKILL/scripts/vajra-doctor.sh"
+mv "$TEST_HOME/healthy-manifest.json" "$SKILL/manifest.json"
+mv "$TEST_HOME/healthy.sig" "$VS/manifest.sig"
 
 # --- session-start on a clean signed install ---
 out="$(printf '%s' '{"session_id":"s","source":"startup"}' | bash "$SKILL/hooks/session-start.sh")"; rc=$?

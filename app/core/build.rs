@@ -19,6 +19,7 @@ const COMMANDS: &[&str] = &[
     "setup_plan",
     "setup_consent",
     "setup_run",
+    "setup_placed",
     "sandbox_plan",
     "sandbox_consent",
     "sandbox_apply",

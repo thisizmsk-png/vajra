@@ -1243,8 +1243,156 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(f.calls.find((c) => c.cmd === "setup_plan")?.args).toMatchObject({ id: "engine" });
   });
 
+  it("schedules an acknowledged required agent without restoring optional agents before Repair", async () => {
+    let scheduled = false;
+    const restoreHash = "cd".repeat(32);
+    boot({
+      engine: engineRow(true, {
+        agents_missing: 1, agents_to_restore: ["arjuna.md", "bhima.md"], required_agents_to_restore: ["arjuna.md"], placed: [],
+      }), sandbox: SBX_ON,
+      extra: {
+        setup_plan: () => ({ ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash: scheduled ? restoreHash : ENGINE_PLAN.plan.hash, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents: scheduled ? ["arjuna.md"] : [], skills: [] } } }),
+        setup_placed: () => {
+          scheduled = true;
+          world.engine = engineRow(true, { agents_missing: 1, agents_to_restore: ["bhima.md"], required_agents_to_restore: [] });
+          return { ok: true };
+        },
+        setup_consent: { token: "token" },
+        setup_run: { report: { outcome: "installed", exit: 0 } },
+      },
+    });
+    await pickFirstRepo();
+    const restore = await screen.findByRole("button", { name: S.setup.placedOfferLabel("arjuna.md") });
+    expect(within(rowHead(W.agents.title)).getByText(W.agents.missingSummary(1))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: S.setup.placedOfferLabel("bhima.md") })).toBeNull();
+    expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+    expect(count("setup_consent")).toBe(0);
+    fireEvent.click(restore);
+    fireEvent.click(await screen.findByRole("button", { name: W.agents.add }));
+    expect(f.calls.find((call) => call.cmd === "setup_placed")?.args).toEqual({ kind: "agent", name: "arjuna.md", action: "offer" });
+    await waitFor(() => expect(f.calls.find((call) => call.cmd === "setup_consent")?.args).toEqual({ id: "engine", hash: restoreHash }));
+  });
+
+  it("lets Welcome continue when an acknowledged optional agent is absent", async () => {
+    boot({ ...ALL_READY, engine: engineRow(true, {
+      agents_missing: 0, agents_to_restore: ["krishna.md"], required_agents_to_restore: [], placed: [],
+    }) });
+    await pickFirstRepo();
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(isOpen(W.agents.title)).toBe(false);
+  });
+
+  it.each([false, true])("refreshes consent after an occupied agent destination is cleared (partial repair: %s)", async (partialRepair) => {
+    const refreshHash = "ab".repeat(32);
+    const repairPlan = (hash: string, agents: string[]) => ({
+      ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents, skills: [] } },
+    });
+    let cleared = false;
+    let finishPlan!: () => void;
+    const refreshed = new Promise<void>((resolve) => { finishPlan = resolve; });
+    boot({
+      engine: engineRow(true, { agents_missing: partialRepair ? 2 : 1, agents_occupied: ["arjuna.md"] }), sandbox: SBX_ON,
+      extra: {
+        setup_plan: () => cleared ? refreshed.then(() => repairPlan(refreshHash, ["arjuna.md"])) : repairPlan(ENGINE_PLAN.plan.hash, partialRepair ? ["bhima.md"] : []),
+        setup_consent: { token: "token" },
+        setup_run: () => {
+          world.engine = engineRow(true, { agents_missing: cleared ? 0 : 1, agents_occupied: cleared ? [] : ["arjuna.md"] });
+          return { report: { outcome: "installed", exit: 0 } };
+        },
+        tail: { lines: [{ seq: 1, text: "Installer added an agent" }] },
+      },
+    });
+    await pickFirstRepo();
+    expect(await screen.findByText(S.setup.agentDestinationOccupied("~/.claude/agents/arjuna.md"))).toBeTruthy();
+    if (partialRepair) {
+      fireEvent.click(await screen.findByRole("button", { name: W.agents.add }));
+      const output = await screen.findByLabelText(S.setup.output(W.engine.title));
+      expect(output.closest("details")?.open).toBe(false);
+    } else {
+      expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+    }
+    await waitFor(() => expect(within(rowHead(W.agents.title)).getByText(W.agents.missingSummary(1))).toBeTruthy());
+    expect(screen.queryByRole("button", { name: S.setup.placedOfferLabel("arjuna.md") })).toBeNull();
+    await waitFor(() => expect(count("setup_plan")).toBe(1));
+    cleared = true;
+    world.engine = engineRow(true, { agents_missing: 1, agents_occupied: [] });
+    await focusWindow();
+    await waitFor(() => expect(count("setup_plan")).toBe(2));
+    expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+    expect(count("setup_consent")).toBe(partialRepair ? 1 : 0);
+    finishPlan();
+    fireEvent.click(await screen.findByRole("button", { name: W.agents.add }));
+    await waitFor(() => expect(f.calls.filter((call) => call.cmd === "setup_consent").at(-1)?.args).toEqual({ id: "engine", hash: refreshHash }));
+  });
+
+  it("opens Engine recovery when adding agents leaves the engine broken", async () => {
+    boot({
+      engine: engineRow(true, { agents_missing: 1 }),
+      sandbox: SBX_ON,
+      extra: {
+        setup_plan: ENGINE_PLAN,
+        setup_consent: { token: "token" },
+        setup_run: () => {
+          world.engine = engineRow(false, { state: "broken", reason: "rollback_failed" });
+          return { report: { outcome: "broken", reason: "rollback_failed", exit: null } };
+        },
+      },
+    });
+
+    await pickFirstRepo();
+    fireEvent.click(await screen.findByRole("button", { name: W.agents.add }));
+    await waitFor(() => expect(isOpen(W.engine.title)).toBe(true));
+    expect(isOpen(W.agents.title)).toBe(false);
+    expect(count("setup_run")).toBe(1);
+  });
+
+  it("refreshes a refused plan when signing state is fixed after scheduling a required agent", async () => {
+    const refreshHash = "ef".repeat(32);
+    let blocked = true;
+    let finishPlan!: () => void;
+    const ready = new Promise<void>((resolve) => { finishPlan = resolve; });
+    boot({
+      engine: engineRow(true, { agents_missing: 1, agents_occupied: [], placement_repair_block: "engine_state_unsafe" }),
+      sandbox: SBX_ON,
+      extra: {
+        setup_plan: () => blocked
+          ? { schema: ENGINE_PLAN.schema, id: "engine", manual: "engine_state_unsafe" }
+          : ready.then(() => ({ ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash: refreshHash, pin: { ...ENGINE_PLAN.plan.pin, case: "repair", agents: ["arjuna.md"] } } })),
+        setup_consent: { token: "token" },
+        setup_run: { report: { outcome: "installed", exit: 0 } },
+      },
+    });
+    await pickFirstRepo();
+    expect(await screen.findByText(S.setup.engineManual.engine_state_unsafe)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+
+    blocked = false;
+    world.engine = engineRow(true, { agents_missing: 1, agents_occupied: [] });
+    await focusWindow();
+    await waitFor(() => expect(count("setup_plan")).toBe(2));
+    expect(isOpen(W.agents.title)).toBe(true);
+    expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+    expect(count("setup_consent")).toBe(0);
+    finishPlan();
+    fireEvent.click(await screen.findByRole("button", { name: W.agents.add }));
+    await waitFor(() => expect(f.calls.find((call) => call.cmd === "setup_consent")?.args).toEqual({ id: "engine", hash: refreshHash }));
+  });
+
+  it("keeps Agents blocked and names the manual doctor route when workflows cannot be scanned", async () => {
+    boot({
+      engine: engineRow(true, { one_click: false, agents_missing: 1, agents_manual_restore: ["arjuna.md"] }),
+      sandbox: SBX_ON,
+    });
+    await pickFirstRepo();
+    expect(await screen.findByText(/arjuna\.md.*signed manifest\.json.*only if its source is a regular file listed there and its SHA-256 matches the listed digest/i)).toBeTruthy();
+    expect(screen.getByText(S.setup.agentDoctorCommand)).toBeTruthy();
+    expect(within(rowHead(W.agents.title)).getByText(W.agents.missingSummary(1))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+  });
+
   it("all five ready: every step is closed, one line says so, and the way on is the Director-General", async () => {
-    boot(ALL_READY);
+    boot({ ...ALL_READY, engine: engineRow(true, { one_click: false, agents_manual_restore: ["krishna.md"], required_agents_manual_restore: [] }) });
     await pickFirstRepo();
     expect(await screen.findByText(W.readyLine)).toBeTruthy();
     expect(screen.getByText(W.progress(5))).toBeTruthy();

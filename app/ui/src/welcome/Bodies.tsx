@@ -7,7 +7,7 @@ import { Button, Input, Text } from "../../components/ui/base";
 import { S } from "../../strings";
 import { api } from "../ipc";
 import type { PreflightRow } from "../ipc";
-import { OneClick, Steps } from "../screens/settings/SetupPanel";
+import { ManualRestore, OccupiedAgents, OneClick, Steps } from "../screens/settings/SetupPanel";
 import { Recovered, SandboxSheet, SandboxWarnings } from "../screens/settings/SandboxSheet";
 import type { SandboxResult, SandboxWarning } from "../sandboxContract";
 import { Problem } from "../screens/states";
@@ -207,14 +207,19 @@ function TerminalLine({ engine }: { engine: EngineRow }) {
 }
 
 /** `label`: the install button's words (the agents step reuses this body to add what is missing). */
-export function EngineBody({ engine, reload, why = C.engine.why, label }: { engine: EngineRow | null; reload: () => Promise<void>; why?: string; label?: string }) {
+export function EngineBody({ engine, reload, why = C.engine.why, label, agentsStep = false, onInstallRunning }: { engine: EngineRow | null; reload: () => Promise<void>; why?: string; label?: string; agentsStep?: boolean; onInstallRunning?: (running: boolean) => void }) {
   // Once the sheet has shown it stays, whatever a refresh reports, so its outcome is still there after the install.
   const [opened, setOpened] = useState(false);
   if (!engine) return <Text variant="body-sm" muted>{C.checking}</Text>;
   const offer = engine.one_click || opened;
+  const agentsToRestore = agentsStep ? (engine.required_agents_to_restore ?? engine.agents_to_restore) : undefined;
+  const occupied = agentsStep ? engine.agents_occupied ?? [] : [];
+  const needsRestore = agentsStep && (agentsToRestore?.length ?? 0) >= (engine.agents_missing ?? 1);
+  const chooseAgentFirst = needsRestore || occupied.length > 0;
   return (
     <>
-      {offer && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} guided label={label} why={why} />}
+      <OccupiedAgents names={occupied} repairBlock={engine.placement_repair_block} />
+      {offer && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} guided label={label} why={needsRestore ? C.agents.restoreWhy : why} agentsToRestore={agentsToRestore} chooseAgentFirst={chooseAgentFirst} onInstallRunning={onInstallRunning} planRevision={JSON.stringify([occupied, engine.placement_repair_block])} />}
       {!offer && !engine.installed && !engine.line && <Text variant="body-sm">{engine.reason === "leftover_folder" ? C.engine.leftover : C.engine.noBundle}</Text>}
       {!offer && !engine.installed && engine.line && <Text variant="body-sm">{C.engine.cannotInstall}</Text>}
       {!offer && <Text variant="body-sm" muted>{why}</Text>}
@@ -290,10 +295,12 @@ export function SafetyBody({ sandbox, hasSandboxChanges, missingSafetyAssets, wa
 
 /* ---- 5. Agents ------------------------------------------------------------------------------------------------------ */
 
-export function AgentsBody({ engine, reload }: { engine: EngineRow | null; reload: () => Promise<void> }) {
+export function AgentsBody({ engine, reload, onInstallRunning }: { engine: EngineRow | null; reload: () => Promise<void>; onInstallRunning: (running: boolean) => void }) {
   if (!engine) return <Text variant="body-sm" muted>{C.checking}</Text>;
+  const manualRestore = engine.required_agents_manual_restore ?? engine.agents_manual_restore;
+  if (manualRestore?.length) return <ManualRestore names={manualRestore} />;
   const missing = engine.installed && (engine.agents_missing ?? 0) > 0;
   if (!missing) return <Text variant="body-sm" muted>{C.agents.why}</Text>;
   // The same consented install as the engine step: it adds what is absent and replaces nothing.
-  return <EngineBody engine={engine} reload={reload} why={C.agents.missingWhy} label={C.agents.add} />;
+  return <EngineBody engine={engine} reload={reload} why={C.agents.missingWhy} label={C.agents.add} agentsStep onInstallRunning={onInstallRunning} />;
 }

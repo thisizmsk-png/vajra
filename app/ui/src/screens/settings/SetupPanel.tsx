@@ -6,7 +6,7 @@ import { Button, Text } from "../../../components/ui/base";
 import { S } from "../../../strings";
 import { api } from "../../ipc";
 import { parseSetupList, parseSetupPlan, parseSetupRun } from "../../setupContract";
-import type { RunReport, SetupList, SetupPlan, SetupRow } from "../../setupContract";
+import type { PlacedItem, RunReport, SetupList, SetupPlan, SetupRow } from "../../setupContract";
 import { LoadingRows, Problem, problemDetail } from "../states";
 import { ProviderIcon } from "../ProviderIcon";
 import { openSignIn } from "../../terminal/TerminalDock";
@@ -70,7 +70,7 @@ type Sheet =
   | { at: "manual"; code: string }
   | { at: "plan"; plan: SetupPlan }
   | { at: "running"; plan: SetupPlan }
-  | { at: "done"; plan: SetupPlan; report: RunReport };
+  | { at: "done" };
 
 const MAX_OUTPUT = 400;
 
@@ -79,16 +79,17 @@ function useOutput(stream: string, on: boolean) {
   const [lines, setLines] = useState<string[]>([]);
   const after = useRef(0);
   const pull = useCallback(() => api.tail(stream, after.current).then((t) => {
-    if (!t?.lines?.length) return;
-    after.current = t.lines[t.lines.length - 1].seq;
-    setLines((l) => [...l, ...t.lines.map((x) => x.text)].slice(-MAX_OUTPUT));
+    const unread = t?.lines?.filter((line) => line.seq > after.current);
+    if (!unread?.length) return;
+    after.current = unread[unread.length - 1].seq;
+    setLines((l) => [...l, ...unread.map((line) => line.text)].slice(-MAX_OUTPUT));
   }, () => undefined), [stream]);
   useEffect(() => {
     if (!on) return;
     const t = setInterval(pull, 400);
     return () => clearInterval(t);
   }, [on, pull]);
-  return { lines, pull };
+  return { lines, pull, clear: () => setLines([]) };
 }
 
 /** What a one-click sheet installs: a catalog harness row, or the engine scripts (id `engine`, D7). */
@@ -117,12 +118,17 @@ function EngineFacts({ p }: { p: SetupPlan }) {
 /** `guided` (the setup flow): the plan is read as soon as the sheet shows (reading it changes nothing), so installing is
  * one click; the sheet says in a sentence what will be added, and the exact command, hash and file lists are under
  * Details, there before the click. `label` names the button. Settings leaves both out and shows everything. */
-export function OneClick({ row, reload, opened, guided = false, label, why }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string }) {
+export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], skillsToRestore = [], chooseAgentFirst = false, planRevision = 0, placementPending = false, onPlacementPending, onInstallRunning }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; skillsToRestore?: string[]; chooseAgentFirst?: boolean; planRevision?: number | string; placementPending?: boolean; onPlacementPending?: (pending: boolean) => void; onInstallRunning?: (running: boolean) => void }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
+  const [completed, setCompleted] = useState<{ plan: SetupPlan; report: RunReport } | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState("");
   const titleId = useId();
   const out = useOutput(`setup-${row.id}`, s.at === "running");
   const eng = row.engine === true;
   const auto = useRef(false);
+  const seenRevision = useRef(planRevision);
+  const planRequest = useRef(0);
   useEffect(() => {
     if (!guided || auto.current) return;
     auto.current = true;
@@ -131,36 +137,92 @@ export function OneClick({ row, reload, opened, guided = false, label, why }: { 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [guided]);
   const plan = () => {
+    const request = ++planRequest.current;
     opened();
     setS({ at: "planning" });
     api.setupPlan(row.id).then((v) => {
+      if (request !== planRequest.current) return;
       const r = parseSetupPlan(v);
       if (!r.ok) setS({ at: "error", detail: r.reason === "unsupported_version" ? C.updateNeeded : C.unreadable });
       else setS(r.value.kind === "plan" ? { at: "plan", plan: r.value.plan } : { at: "manual", code: r.value.code });
-    }, (e) => setS({ at: "error", detail: problemDetail(e) }));
+    }, (e) => {
+      if (request === planRequest.current) setS({ at: "error", detail: problemDetail(e) });
+    });
   };
+  useEffect(() => {
+    if (seenRevision.current === planRevision || s.at === "running") return;
+    seenRevision.current = planRevision;
+    if (s.at !== "idle") plan();
+    // Refresh when a saved choice or a changed destination invalidates the plan.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [planRevision, s.at]);
   const install = async (p: SetupPlan) => {
+    onInstallRunning?.(true);
+    setCompleted(null);
+    out.clear();
     setS({ at: "running", plan: p });
     try {
       const { token } = await api.setupConsent(row.id, p.hash);
       const report = parseSetupRun(await api.setupRun(row.id, token));
       await out.pull();
-      setS(report ? { at: "done", plan: p, report } : { at: "error", detail: C.unreadable });
+      if (report) {
+        setCompleted({ plan: p, report });
+        setS({ at: "done" });
+      } else {
+        setS({ at: "error", detail: C.unreadable });
+      }
     } catch (e) {
       setS({ at: "error", detail: problemDetail(e) });
     }
-    await reload();
+    await reload().finally(() => onInstallRunning?.(false));
   };
+  const offerPlacement = async (kind: PlacedItem["kind"], name: string) => {
+    setRestoring(true);
+    onPlacementPending?.(true);
+    setRestoreError("");
+    try {
+      await api.setupPlaced(kind, name, "offer");
+      if (s.at !== "idle") plan();
+      await reload();
+    } catch (e) {
+      setRestoreError(problemDetail(e));
+    } finally {
+      setRestoring(false);
+      onPlacementPending?.(false);
+    }
+  };
+  const restoreChoices = (agentsToRestore.length > 0 || skillsToRestore.length > 0) && (
+    <>
+      {([
+        ["agent", C.restoreAgents, agentsToRestore],
+        ["skill", C.restoreSkills, skillsToRestore],
+      ] as const).map(([kind, title, names]) => names.length > 0 && (
+        <ul key={kind} className="v-setup__cmds v-setup__placed" aria-label={title}>
+          {names.map((name) => (
+            <li key={name}>
+              <span className="v-setup__tool">{C.placedState.removed}</span>
+              <code className="v-prov__path">{name}</code>
+              <span className="v-setup__actions"><Button size="sm" variant="ghost" disabled={restoring || placementPending} aria-label={C.placedOfferLabel(name)} onClick={() => offerPlacement(kind, name)}>{C.placedOffer}</Button></span>
+            </li>
+          ))}
+        </ul>
+      ))}
+      {restoreError && <Problem title={C.placedFailed} detail={restoreError} />}
+    </>
+  );
   if (s.at === "idle" && guided) return why ? <Text variant="body-sm" muted>{why}</Text> : null;
   if (s.at === "idle") {
-    return <div className="v-setup__actions"><Button size="sm" onClick={plan}>{eng ? C.enginePlan : C.planOneClick(row.name)}</Button></div>;
+    return <>{restoreChoices}<div className="v-setup__actions"><Button size="sm" disabled={restoring || placementPending} onClick={plan}>{eng ? C.enginePlan : C.planOneClick(row.name)}</Button></div></>;
   }
   // The step's sentence stays under whatever the sheet is showing, so the step never reads as a bare spinner or error.
   const whyLine = guided && why ? <Text variant="body-sm" muted>{why}</Text> : null;
-  if (s.at === "planning") return <><LoadingRows rows={1} label={eng ? C.enginePlanning : C.planning} />{whyLine}</>;
-  if (s.at === "error") return <><Problem title={C.planFailed} detail={s.detail} retry={plan} />{whyLine}</>;
-  if (s.at === "manual") return <><Text variant="body-sm" muted>{(eng ? C.engineManual[s.code] : C.manual[s.code]) ?? C.manualOther}</Text>{whyLine}</>;
-  const p = s.plan;
+  const planning = s.at === "planning" ? <LoadingRows rows={1} label={eng ? C.enginePlanning : C.planning} />
+    : s.at === "error" ? <Problem title={C.planFailed} detail={s.detail} retry={plan} />
+    : s.at === "manual" ? <Text variant="body-sm" muted>{(eng ? C.engineManual[s.code] : C.manual[s.code]) ?? C.manualOther}</Text>
+    : null;
+  const p = "plan" in s ? s.plan : completed?.plan;
+  if (!p) return <>{s.at !== "planning" && restoreChoices}{planning}{whyLine}</>;
+  const report = completed?.report;
   const verb = eng ? C.engineVerb[p.engine?.case ?? "fresh"] ?? C.engineVerb.fresh : row.state === "broken" ? C.repair(row.name) : C.install(row.name);
   const notes = eng ? C.engineNote : C.note;
   const facts = (
@@ -192,12 +254,17 @@ export function OneClick({ row, reload, opened, guided = false, label, why }: { 
       </dl>
   );
   const noteLines = p.notes.map((n) => notes[n] && <Text key={n} variant="body-sm" muted>{notes[n]}</Text>);
-  const keptSkills = s.at === "done" && s.report.kept_skills.map((name) => <Text key={name} variant="body-sm">{C.engineKeptSkill(name)}</Text>);
+  const keptSkills = report && (
+    <>
+      {report.kept_agents.map((name) => <Text key={`a-${name}`} variant="body-sm">{C.engineKeptAgent(name)}</Text>)}
+      {report.kept_skills.map((name) => <Text key={`s-${name}`} variant="body-sm">{C.engineKeptSkill(name)}</Text>)}
+    </>
+  );
   const progress = (
     <>
       {s.at === "running" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.running}</Text></p>}
-      {s.at === "done" && <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[s.report.outcome] ?? C.outcome.broken}</Text></p>}
-      {s.at === "done" && s.report.backup && <Text variant="body-sm" muted>{C.engineBackup(s.report.backup)}</Text>}
+      {report && <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[report.outcome] ?? C.outcome.broken}</Text></p>}
+      {report?.backup && <Text variant="body-sm" muted>{C.engineBackup(report.backup)}</Text>}
       {keptSkills}
     </>
   );
@@ -205,21 +272,23 @@ export function OneClick({ row, reload, opened, guided = false, label, why }: { 
     const e = p.engine;
     return (
       <div className="v-setup__guided">
-        {s.at === "plan" && !p.needs_admin && (
+        {s.at === "plan" && !p.needs_admin && (!chooseAgentFirst || (e?.agents.length ?? 0) > 0) && (
           <div className="v-setup__actions">
-            <Button size="sm" variant="primary" onClick={() => install(p)} data-autofocus>{label ?? verb}</Button>
+            <Button size="sm" variant="primary" disabled={restoring || seenRevision.current !== planRevision} onClick={() => install(p)} data-autofocus>{label ?? verb}</Button>
             {e && <Text as="span" variant="body-sm" muted>{C.guidedAdds(e.agents.length, e.skills.length)}</Text>}
           </div>
         )}
+        {s.at !== "running" && restoreChoices}
         {p.needs_admin && <Text variant="body-sm">{C.admin[p.needs_admin.reason] ?? C.admin.not_writable}</Text>}
         {progress}
+        {planning}
         {why && <Text variant="body-sm" muted>{why}</Text>}
         <details className="v-wel__details">
           <summary>{S.welcome.details}</summary>
           <div className="v-wel__detailsbody">
             {facts}
             {noteLines}
-            {(s.at === "running" || s.at === "done") && out.lines.length > 0 && (
+            {(s.at === "running" || report) && out.lines.length > 0 && (
               <pre className="v-setup__output" aria-label={C.output(row.name)}>{out.lines.join("\n")}</pre>
             )}
           </div>
@@ -233,21 +302,23 @@ export function OneClick({ row, reload, opened, guided = false, label, why }: { 
       {facts}
       {noteLines}
       {eng && s.at === "plan" && <Text variant="body-sm" muted>{C.engineRestart}</Text>}
+      {s.at !== "running" && restoreChoices}
       {p.needs_admin && <Text variant="body-sm">{C.admin[p.needs_admin.reason] ?? C.admin.not_writable}</Text>}
       {s.at === "plan" && !p.needs_admin && (
         <div className="v-setup__actions">
-          <Button size="sm" onClick={() => install(p)}>{verb}</Button>
+          <Button size="sm" disabled={restoring || placementPending || seenRevision.current !== planRevision} onClick={() => install(p)}>{verb}</Button>
           <Text as="span" variant="body-sm" muted>{C.consentHint}</Text>
         </div>
       )}
       {s.at === "running" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.running}</Text></p>}
-      {(s.at === "running" || s.at === "done") && out.lines.length > 0 && (
+      {(s.at === "running" || report) && out.lines.length > 0 && (
         <pre className="v-setup__output" aria-label={C.output(row.name)}>{out.lines.join("\n")}</pre>
       )}
-      {s.at === "done" && <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[s.report.outcome] ?? C.outcome.broken}</Text></p>}
-      {s.at === "done" && eng && s.report.outcome === "installed" && <Text variant="body-sm" muted>{C.engineRestart}</Text>}
-      {s.at === "done" && s.report.backup && <Text variant="body-sm" muted>{C.engineBackup(s.report.backup)}</Text>}
+      {report && <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[report.outcome] ?? C.outcome.broken}</Text></p>}
+      {eng && report?.outcome === "installed" && <Text variant="body-sm" muted>{C.engineRestart}</Text>}
+      {report?.backup && <Text variant="body-sm" muted>{C.engineBackup(report.backup)}</Text>}
       {keptSkills}
+      {planning}
     </section>
   );
 }
@@ -284,11 +355,38 @@ function Row({ row, reload }: { row: SetupRow; reload: () => Promise<void> }) {
 
 /** The engine-scripts row. Its state chip reuses the harness states' colours: broken is broken, installing and missing
  * read as manual. Once the security review turns the gate on (`one_click`), the same one-click sheet as a harness. */
+export function OccupiedAgents({ names, repairBlock }: { names: string[]; repairBlock?: string }) {
+  return <>{names.map((name) => {
+    const path = C.placedPath("agent", name);
+    return <Text key={name} variant="body-sm">{repairBlock ? C.restoreRepairBlocked(path, repairBlock) : C.agentDestinationOccupied(path)}</Text>;
+  })}</>;
+}
+
+export function ManualRestore({ names, kind = "agent" }: { names: string[]; kind?: "agent" | "skill" }) {
+  if (names.length === 0) return null;
+  const guidance = kind === "skill" ? C.skillsManualRestore : C.agentsManualRestore;
+  return <><Text variant="body-sm">{guidance(names.join(", "))}</Text><code className="v-prov__path">{C.agentDoctorCommand}</code></>;
+}
+
 function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () => Promise<void> }) {
   const id = useId();
   const [opened, setOpened] = useState(false);
+  const [placementRevision, setPlacementRevision] = useState(0);
+  const [placementPending, setPlacementPending] = useState(false);
+  const [installRunning, setInstallRunning] = useState(false);
   const open = useCallback(() => setOpened(true), []);
   const chip = engine.state === "installed" ? "installed" : engine.state === "broken" ? "broken" : "manual";
+  const placed = engine.placed ?? [];
+  const occupied = engine.agents_occupied ?? [];
+  const occupiedSkills = engine.skills_occupied ?? [];
+  const manualRestore = engine.agents_manual_restore ?? [];
+  const repairAllowed = engine.placement_repair_allowed !== false;
+  // Unacknowledged removals already have an Add back button in the placement list.
+  const hasRemovalNotice = (kind: PlacedItem["kind"], name: string) => placed.some((item) => item.kind === kind && item.name === name && item.state === "removed");
+  const eligibleAgents = repairAllowed ? engine.agents_to_restore ?? [] : [];
+  const agentsToRestore = eligibleAgents.filter((name) => !hasRemovalNotice("agent", name));
+  const eligibleSkills = repairAllowed ? engine.skills_to_restore ?? [] : [];
+  const skillsToRestore = eligibleSkills.filter((name) => !hasRemovalNotice("skill", name));
   return (
     <section className="v-prov v-setup__row" aria-labelledby={id}>
       <h3 id={id} className="v-prov__title">{C.engine}</h3>
@@ -310,7 +408,58 @@ function Engine({ engine, reload }: { engine: SetupList["engine"]; reload: () =>
           )}
         </div>
       )}
-      {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} />}
+      <OccupiedAgents names={occupied} repairBlock={engine.placement_repair_block} />
+      {occupiedSkills.map((name) => {
+        const path = C.placedPath("skill", name);
+        return <Text key={name} variant="body-sm">{engine.placement_repair_block ? C.restoreRepairBlocked(path, engine.placement_repair_block) : C.skillDestinationOccupied(path)}</Text>;
+      })}
+      <ManualRestore names={manualRestore} />
+      <ManualRestore kind="skill" names={engine.skills_manual_restore ?? []} />
+      {(engine.one_click || opened) && <OneClick row={{ id: "engine", name: C.engine, state: engine.state, engine: true }} reload={reload} opened={open} agentsToRestore={agentsToRestore} skillsToRestore={skillsToRestore} planRevision={JSON.stringify([placementRevision, occupied, occupiedSkills, engine.placement_repair_block])} placementPending={placementPending} onPlacementPending={setPlacementPending} onInstallRunning={setInstallRunning} />}
+      {placed.length > 0 && <Placed items={placed} reload={reload} offered={() => setPlacementRevision((revision) => revision + 1)} pending={placementPending} onPending={setPlacementPending} eligibleAgents={eligibleAgents} eligibleSkills={eligibleSkills} installRunning={installRunning} />}
+    </section>
+  );
+}
+
+/** bhishma L4, L7, L8 on PR 332: what an engine install placed that changed or went since. A changed one can be kept as
+ * the owner's (no longer listed); a removed one can be added back by the next engine install. Neither button touches
+ * the folder or file itself. */
+function Placed({ items, reload, offered, pending, onPending, eligibleAgents, eligibleSkills, installRunning }: { items: PlacedItem[]; reload: () => Promise<void>; offered: () => void; pending: boolean; onPending: (pending: boolean) => void; eligibleAgents: string[]; eligibleSkills: string[]; installRunning: boolean }) {
+  const id = useId();
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const decide = (i: PlacedItem, action: "keep" | "offer") => {
+    setBusy(`${i.kind}:${i.name}`);
+    if (action === "offer") onPending(true);
+    setError("");
+    api.setupPlaced(i.kind, i.name, action).then(() => {
+      if (action === "offer") offered();
+      return reload();
+    }, (e) => setError(problemDetail(e))).finally(() => {
+      setBusy("");
+      if (action === "offer") onPending(false);
+    });
+  };
+  return (
+    <section className="v-setup__steps" aria-labelledby={id}>
+      <h4 id={id} className="v-prov__title">{C.placedTitle}</h4>
+      <Text variant="body-sm" muted>{C.placedLede}</Text>
+      <ul className="v-setup__cmds v-setup__placed">
+        {items.map((i) => {
+          const canOffer = i.state === "removed" && (i.kind === "skill" ? eligibleSkills : eligibleAgents).includes(i.name);
+          return (
+            <li key={`${i.kind}:${i.name}`}>
+              <span className="v-setup__tool">{C.placedState[i.state]}</span>
+              <code className="v-prov__path">{C.placedPath(i.kind, i.name)}</code>
+              <span className="v-setup__actions">
+                {canOffer && <Button size="sm" variant="ghost" disabled={installRunning || pending || busy !== ""} aria-label={C.placedOfferLabel(i.name)} onClick={() => decide(i, "offer")}>{C.placedOffer}</Button>}
+                <Button size="sm" variant="ghost" disabled={pending || busy !== ""} aria-label={C.placedKeepLabel(i.name)} onClick={() => decide(i, "keep")}>{C.placedKeep}</Button>
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {error && <Problem title={C.placedFailed} detail={error} />}
     </section>
   );
 }
