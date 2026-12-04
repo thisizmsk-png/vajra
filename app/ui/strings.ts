@@ -1662,7 +1662,7 @@ export const S = {
     journalUnreadable: "Vajra couldn’t read the Safety recovery journal.",
     moveUnreadableJournal: "Close all agent sessions and runs. In Vajra’s data folder, open sandbox-backups and move pending.json to a safe location. Keep your settings and backups, then check again.",
     doctorInterrupted: "Vajra's check did not finish. Check again to retry verification.",
-    restoreInterrupted: "If the check keeps failing, close any open agent sessions, copy the saved backup over ~/.claude/settings.json, then check again.",
+    restoreInterrupted: "If the check keeps failing, close any open runs, agent sessions, and terminals. Restore the backup only if you know ~/.claude/settings.json hasn’t been edited or replaced since Apply. Before restoring, save a separate copy of the current file. If the file changed or you’re unsure, keep it in place. Then select Check again.",
     moveCreatedSettings: "This repair created your first settings file. Close open agent sessions and terminals. If you haven’t edited or replaced the new file, move ~/.claude/settings.json to a safe location and keep it as a copy, then select Check again.",
     doctorLines: "What Vajra's check reported",
     backup: (path: string) => `Copy of your old settings: ${path}`,
