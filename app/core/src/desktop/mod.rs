@@ -760,7 +760,7 @@ impl App {
 
     fn setup_project_hooks_enabled(&self, id: &str) -> Result<bool, crate::providers::install::sandbox::SetupHookError> {
         let project = self.projects.get(id).map_err(|_| crate::providers::install::sandbox::SetupHookError { code: "project_hook_settings_unread", detail: "Could not read the selected project.".into() })?;
-        crate::providers::install::sandbox::check_setup_project_hooks(Path::new(&project.root))
+        crate::providers::install::sandbox::check_setup_project_hooks(&self.home, Path::new(&project.root))
     }
 
     /// The worker runtime (6d dispatches through it), built the first time it is asked for. Refused while agents are off.

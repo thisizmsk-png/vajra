@@ -671,18 +671,21 @@ pub(crate) fn check_effective_hooks(home: &Path, hooks_enabled_override: bool) -
 
 /// Project-local overrides live at the main Git checkout, including launches from a subdirectory or linked worktree.
 /// Shared settings and any older local file come from the starting directory.
-pub(crate) fn check_setup_project_hooks(cwd: &Path) -> Result<bool, SetupHookError> {
-    check_setup_project_hooks_with_version(cwd, installed_claude_version)
+pub(crate) fn check_setup_project_hooks(home: &Path, cwd: &Path) -> Result<bool, SetupHookError> {
+    check_setup_project_hooks_with_version(home, cwd, installed_claude_version)
 }
 
-fn check_setup_project_hooks_with_version(cwd: &Path, version: impl FnOnce() -> Option<(u32, u32, u32)>) -> Result<bool, SetupHookError> {
+fn check_setup_project_hooks_with_version(home: &Path, cwd: &Path, version: impl FnOnce() -> Option<(u32, u32, u32)>) -> Result<bool, SetupHookError> {
     let root = cwd.ancestors().find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok()).unwrap_or(cwd);
     let common = crate::projects::identity::git_common_dir(root);
     let local_root = common.as_deref().filter(|dir| dir.file_name().is_some_and(|name| name == ".git"))
         .and_then(Path::parent).unwrap_or(root);
     let root_settings = local_root.join(".claude/settings.local.json");
     let mut paths = Vec::new();
-    if local_root != cwd && !std::fs::symlink_metadata(&root_settings).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+    let home_checkout = [root, local_root].contains(&home) || home.canonicalize().is_ok_and(|home| {
+        [root, local_root].into_iter().any(|dir| dir.canonicalize().is_ok_and(|root| root == home))
+    });
+    if local_root != cwd && !home_checkout && !std::fs::symlink_metadata(&root_settings).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
         let version = version().ok_or_else(|| SetupHookError {
             code: "project_hook_settings_unread",
             detail: "Could not read the Claude Code version to locate project-local settings. Check again in Safety.".into(),

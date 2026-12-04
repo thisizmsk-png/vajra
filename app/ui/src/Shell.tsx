@@ -212,7 +212,7 @@ function Frame() {
   // In a project, the Director-General's chat stays the top view; while a step needs you it carries one line naming it.
   const setupNext = needsYou ? setup.first ?? "other" : null;
   const setupClassicOnly = setup.other.every((row) => row.name === "vajra doctor") &&
-    (setupNext === "other" || (setupNext === "safety" && setup.guardOff && setup.steps.safety.kind === "warn" && setup.ready === 4));
+    (setupNext === "other" || (setupNext === "safety" && setup.guardOnlyBlocker && setup.ready === 4));
   const view = useMemo(() => ({ ...current, setup: setupNext !== null, setupNext, setupClassicOnly }), [current, setupNext, setupClassicOnly]);
   // The steps change while you are elsewhere (a sign-in finishing in its tab): keep reading on the same events.
   useRefreshOnReturn(needsYou && !welcoming);

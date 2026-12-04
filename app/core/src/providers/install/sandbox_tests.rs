@@ -1371,7 +1371,7 @@ fn setup_project_local_settings_use_the_installed_claude_version() {
     }
     let root_settings = root.join(".claude/settings.local.json");
     std::fs::write(&root_settings, r#"{"disableAllHooks":true}"#).unwrap();
-    let check = |version| check_setup_project_hooks_with_version(&nested, || version);
+    let check = |version| check_setup_project_hooks_with_version(&h.home(), &nested, || version);
     assert!(matches!(check(Some((2, 1, 210))), Ok(false)));
     assert_eq!(check(Some((2, 1, 211))).unwrap_err().code, "project_hook_settings");
     assert_eq!(check(None).unwrap_err().code, "project_hook_settings_unread");
@@ -1381,6 +1381,20 @@ fn setup_project_local_settings_use_the_installed_claude_version() {
     assert_eq!(check(Some((2, 1, 211))).unwrap_err().code, "project_hook_settings");
     std::fs::write(&root_settings, "{}").unwrap();
     assert!(matches!(check(Some((2, 1, 211))), Ok(true)));
+}
+
+#[test]
+fn setup_uses_the_starting_folder_when_the_repository_is_home() {
+    let h = Home::new();
+    let home = h.home();
+    let nested = home.join("projects/site");
+    std::fs::create_dir_all(home.join(".git")).unwrap();
+    std::fs::create_dir_all(nested.join(".claude")).unwrap();
+    std::fs::write(home.join(".claude/settings.local.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    let check = || check_setup_project_hooks_with_version(&home, &nested, || panic!("the home exception does not need a version"));
+    assert!(matches!(check(), Ok(false)));
+    std::fs::write(nested.join(".claude/settings.local.json"), r#"{"disableAllHooks":false}"#).unwrap();
+    assert!(matches!(check(), Ok(true)));
 }
 
 #[test]
@@ -1414,7 +1428,7 @@ fn setup_refuses_oversized_or_linked_project_settings_as_unread() {
     let settings = project.join(".claude/settings.local.json");
     let file = std::fs::File::create(&settings).unwrap();
     file.set_len(SETTINGS_CAP + 1).unwrap();
-    let check = || check_setup_project_hooks(&project).unwrap_err().code;
+    let check = || check_setup_project_hooks(&project, &project).unwrap_err().code;
     assert_eq!(check(), "project_hook_settings_unread");
     std::fs::remove_file(&settings).unwrap();
     let target = h.root.join("linked.json");
@@ -1423,7 +1437,7 @@ fn setup_refuses_oversized_or_linked_project_settings_as_unread() {
     assert_eq!(check(), "project_hook_settings_unread");
     std::fs::remove_file(&settings).unwrap();
     std::fs::write(&settings, r#"{"disableAllHooks":false}"#).unwrap();
-    assert!(check_setup_project_hooks(&project).unwrap_or(false));
+    assert!(check_setup_project_hooks(&project, &project).unwrap_or(false));
 }
 
 #[test]

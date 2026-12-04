@@ -50,6 +50,7 @@ export type Setup = Model & {
   guardOff: boolean;
   guardCheck?: "pending" | "unread";
   sandboxCheck?: "off" | "unread";
+  guardOnlyBlocker?: boolean;
   /** Failing Start checks that are no step's business (a refused projects folder, a missing tool). */
   other: Preflight["rows"];
 };
@@ -88,7 +89,10 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   }
   if (!guardOff || m.steps.safety.kind === "fail") return { ...m, guardOff, sandboxCheck, other };
   const summary = sandbox === "on" && !sandboxCheck ? C.safety.guardSummary : C.safety.guardOffSummary;
-  return { ...reStep(m, { ...m.steps.safety, kind: "warn", word: C.word.warn, summary, ready: false }), guardOff, other };
+  const guardOnlyBlocker = sbxRow?.ok === true && sbxRow.checked !== false &&
+    f.sandbox?.kind === "plan" && f.sandbox.plan.changes.every((change) => change.block === "hooks") &&
+    (!last || last === "applied") && (!f.sandboxRecovered || f.sandboxRecovered.outcome === "applied" || f.sandboxRecovered.reason === "settings_changed");
+  return { ...reStep(m, { ...m.steps.safety, kind: "warn", word: C.word.warn, summary, ready: false }), guardOff, guardOnlyBlocker, other };
 }
 
 /** The model with its safety step replaced, its blocker and count worked out again. */
