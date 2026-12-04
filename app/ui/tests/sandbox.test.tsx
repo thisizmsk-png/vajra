@@ -604,10 +604,16 @@ describe("Settings > Providers > OS sandbox", () => {
     expect(screen.queryByText(C.outcome.broken)).toBeNull();
   });
 
-  it("keeps the apply's result readable after the refreshed state reads On", async () => {
+  it("keeps the applied report during an unresolved refresh and after recovery clears", async () => {
     let applied = false;
+    let settlePreview: ((result: unknown) => void) | undefined;
+    const matching = { ...PLAN, plan: { ...PLAN.plan, changes: [] } };
     setTransport(fakeIpc({
-      sandbox_plan: () => (applied ? { ...PLAN, plan: { ...PLAN.plan, changes: [] } } : PLAN),
+      sandbox_plan: () => {
+        if (!applied) return PLAN;
+        if (settlePreview) return { ...matching, recovery_pending: false };
+        return new Promise((resolve) => { settlePreview = resolve; });
+      },
       sandbox_consent: { token: "t".repeat(32) },
       sandbox_apply: () => { applied = true; return { outcome: "applied", reason: null, backup: "/data/sandbox-backups/settings-1.json", doctor: { active: true, lines: ["PASS  x (denyWrite active)"] } }; },
     }).transport);
@@ -615,11 +621,26 @@ describe("Settings > Providers > OS sandbox", () => {
     const panel = screen.getByRole("region", { name: C.title });
     fireEvent.click(await within(panel).findByRole("button", { name: C.review }));
     fireEvent.click(await within(panel).findByRole("button", { name: C.apply }));
-    await waitFor(() => expect(within(panel).getByText(C.state.on)).toBeTruthy());
-    expect(within(panel).getByText(C.outcome.applied)).toBeTruthy();
-    expect(within(panel).getByLabelText(C.doctorLines).textContent).toContain("denyWrite active");
-    expect(within(panel).getByText(C.backup("/data/sandbox-backups/settings-1.json"))).toBeTruthy();
-    expect(within(panel).getByText(C.restart)).toBeTruthy();
+    await waitFor(() => expect(settlePreview).toBeTypeOf("function"));
+    const report = within(panel);
+    const expectAppliedDetails = () => {
+      expect(report.getByText(C.outcome.applied)).toBeTruthy();
+      expect(report.getByLabelText(C.diffLabel)).toBeTruthy();
+      expect(report.getByLabelText(C.doctorLines).textContent).toContain("denyWrite active");
+      expect(report.getByText(C.backup("/data/sandbox-backups/settings-1.json"))).toBeTruthy();
+      expect(report.getByText(C.restart)).toBeTruthy();
+    };
+    expectAppliedDetails();
+    settlePreview?.({ ...matching, busy: true, recovery_pending: null });
+    const retry = await report.findByRole("button", { name: C.checkAgain });
+    expectAppliedDetails();
+    expect(report.queryByRole("button", { name: C.review })).toBeNull();
+    expect(report.queryByRole("button", { name: C.apply })).toBeNull();
+    expect(report.queryByRole("button", { name: C.verify })).toBeNull();
+    fireEvent.click(retry);
+    expect(await report.findByText(C.state.on)).toBeTruthy();
+    expect(report.queryByRole("button", { name: C.checkAgain })).toBeNull();
+    expectAppliedDetails();
   });
 
   // bhishma-335 N5: a broken apply can leave every rule in the file (the doctor didn't confirm, the rollback couldn't
