@@ -712,6 +712,7 @@ fn check_setup_project_hooks_with(home: &Path, cwd: &Path, version: impl FnOnce(
     }
     paths.push(cwd.join(".claude/settings.local.json"));
     paths.push(cwd.join(SETTINGS));
+    let mut enabling_override: Option<PathBuf> = None;
     for path in paths {
         let unread = || SetupHookError { code: "project_hook_settings_unread", detail: format!("Could not read {} to check the project guard. Check that it is a regular JSON file no larger than 1 MiB, then check again.", path.display()) };
         let bytes = match fsx::read_nofollow_capped(&path, SETTINGS_CAP) {
@@ -720,11 +721,16 @@ fn check_setup_project_hooks_with(home: &Path, cwd: &Path, version: impl FnOnce(
             Err(_) => return Err(unread()),
         };
         let policy: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|_| unread())?;
-        match policy.get(HOOKS_OFF).and_then(Value::as_bool) {
-            Some(true) => return Err(SetupHookError { code: "project_hook_settings", detail: format!("{} sets disableAllHooks to true. Set it to false or remove the setting, then check again.", path.display()) }),
-            // An enabling key shadows the lower project source, but JSON alone cannot establish Claude accepted it.
-            Some(false) => return Ok(()),
-            None => {}
+        match (policy.get(HOOKS_OFF).and_then(Value::as_bool), &enabling_override) {
+            (Some(true), Some(higher)) => {
+                return Err(SetupHookError {
+                    code: "project_hook_settings_unread",
+                    detail: format!("{} disables all hooks. Vajra cannot confirm Claude Code accepted the enabling override in {}. Fix the conflicting project settings, then check again.", path.display(), higher.display()),
+                });
+            }
+            (Some(true), None) => return Err(SetupHookError { code: "project_hook_settings", detail: format!("{} sets disableAllHooks to true. Set it to false or remove the setting, then check again.", path.display()) }),
+            (Some(false), None) => enabling_override = Some(path),
+            _ => {}
         }
     }
     Ok(())

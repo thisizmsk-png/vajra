@@ -6735,7 +6735,9 @@ fn setup_checks_the_selected_projects_local_guard_override() {
         (None, None, None, true, Some("disabled all hooks")),
         (None, None, Some(true), false, Some("settings.json sets disableAllHooks")),
         (None, Some(true), Some(false), false, Some("settings.local.json sets disableAllHooks")),
-        (None, Some(false), Some(true), true, Some("disabled all hooks")),
+        (None, Some(false), Some(true), false, Some("cannot confirm Claude Code accepted")),
+        (None, Some(false), Some(true), true, Some("cannot confirm Claude Code accepted")),
+        (None, Some(false), Some(false), false, None),
         (None, None, Some(false), true, Some("disabled all hooks")),
         (Some(false), Some(true), Some(true), true, None),
         (Some(true), Some(false), Some(false), false, Some("administrator")),
@@ -6758,9 +6760,15 @@ fn setup_checks_the_selected_projects_local_guard_override() {
     fs::write(&local, r#"{"disableAllHooks":false,"cleanupPeriodDays":"bad"}"#).unwrap();
     user["disableAllHooks"] = json!(true);
     fs::write(&user_file, user.to_string()).unwrap();
+    fs::write(&shared, r#"{"disableAllHooks":false}"#).unwrap();
     assert_eq!(check(&off)["fix_reason"], "user_hook_settings");
     user["disableAllHooks"] = json!(false);
     fs::write(&user_file, user.to_string()).unwrap();
+    fs::write(&shared, r#"{"disableAllHooks":true}"#).unwrap();
+    let row = check(&off);
+    assert_eq!(row["fix_reason"], "project_hook_settings_unread");
+    assert_eq!(row["checked"], false);
+    assert!(row["detail"].as_str().unwrap().contains("settings.local.json"));
     fs::write(&local, r#"{"disableAllHooks":true}"#).unwrap();
     assert_eq!(check(&off)["fix_reason"], "project_hook_settings");
     assert_eq!(check(&on)["ok"], true);
