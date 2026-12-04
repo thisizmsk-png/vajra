@@ -1371,7 +1371,7 @@ export const S = {
     discard: "Discard changes", reset: "Reset this scope", more: "More", saved: "Saved.", retry: "Retry same action",
     unsaved: "Unsaved change", projectSource: "Project override", globalSource: "Global default",
     scopeHint: "Save or discard changes before switching scope.",
-    scopeDescription: (name?: string) => `${name ? `Overrides for ${name}` : "Global defaults"}. Changes apply only after Save.`,
+    scopeDescription: (name?: string) => `${name ? `Overrides for ${name}` : "Used by every project that has no override"}. Changes apply only after Save.`,
     inherit: (label: string) => `Use global ${label}`,
     inheritShortcuts: "Use global shortcuts (both)",
     theme: "Theme", systemTheme: "Follow system", dark: "Dark", light: "Light",

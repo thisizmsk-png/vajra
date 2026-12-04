@@ -65,7 +65,54 @@ describe("an open file whose view throws", () => {
     expect(screen.getByText(S.files.noFile)).toBeTruthy();
   });
 
-  it("another file opened next shows normally; the crash stays with its own tab", async () => {
+  it("after Show source focus stays inside the panel, and the tree and tabs keep working", async () => {
+    render(<FilesPanel projectId="p1" layout="full" />);
+    act(() => { openFileAt("deep.md"); });
+    fireEvent.click(await screen.findByRole("button", { name: S.files.showSource }));
+    expect(await screen.findByText("source of deep.md")).toBeTruthy();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(screen.getByRole("region", { name: S.files.panel }).contains(document.activeElement)).toBe(true);
+    expect(screen.getByRole("treeitem", { name: "deep.md" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: S.files.closeTab("deep.md") })).toBeTruthy();
+  });
+
+  it("a window focus leaves the failure card (and its focused button) alone; the Refresh button asks the view again", async () => {
+    render(<FilesPanel projectId="p1" layout="full" />);
+    act(() => { openFileAt("deep.md"); });
+    const show = await screen.findByRole("button", { name: S.files.showSource });
+    show.focus();
+    const before = crash.renders.length;
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    await act(async () => {});
+    expect(crash.renders.length).toBe(before);
+    expect(screen.getByRole("button", { name: S.files.showSource })).toBe(show);
+    expect(document.activeElement).toBe(show);
+    fireEvent.click(screen.getByRole("button", { name: S.files.refresh }));
+    await waitFor(() => expect(crash.renders.length).toBeGreaterThan(before));
+  });
+
+  it("closing a tab and reopening the file starts from the default view, not the source", async () => {
+    render(<FilesPanel projectId="p1" layout="full" />);
+    act(() => { openFileAt("deep.md"); });
+    fireEvent.click(await screen.findByRole("button", { name: S.files.showSource }));
+    expect(await screen.findByText("source of deep.md")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: S.files.closeTab("deep.md") }));
+    await waitFor(() => expect(filesState().tabs).toHaveLength(0));
+    act(() => { openFileAt("deep.md"); });
+    expect(await screen.findByText(S.files.viewFailed)).toBeTruthy();
+  });
+
+  it("closing a failed file with no tree row to land on keeps focus off the page body", async () => {
+    crash.sourceThrows = true;
+    render(<FilesPanel projectId="p1" layout="full" />);
+    act(() => { openFileAt("deep.md"); });
+    fireEvent.click(await screen.findByRole("button", { name: S.files.showSource }));
+    fireEvent.click(await screen.findByRole("button", { name: S.files.closeFile }));
+    await waitFor(() => expect(filesState().tabs).toHaveLength(0));
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("another file opened next gets its own default view, not the source mode of the last one", async () => {
     render(<FilesPanel projectId="p1" layout="full" />);
     act(() => { openFileAt("deep.md"); });
     expect(await screen.findByText(S.files.viewFailed)).toBeTruthy();
