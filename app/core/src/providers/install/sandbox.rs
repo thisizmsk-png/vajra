@@ -689,10 +689,12 @@ pub fn hooks_disabled(home: &Path) -> bool {
 
 /// Detect known whole-file rejection without claiming Claude Code accepts other settings.
 fn validate_user_settings(settings: &Map<String, Value>) -> Result<(), SetupHookError> {
-    if settings.get("cleanupPeriodDays").is_some_and(|value| !value.is_number()) {
+    if settings.get("cleanupPeriodDays").is_some_and(|value| {
+        value.as_f64().is_none_or(|days| days < 1.0 || days.fract() != 0.0)
+    }) {
         return Err(SetupHookError {
             code: "user_settings_invalid",
-            detail: "Claude Code user settings must use a number for cleanupPeriodDays. Correct or remove that setting, then check again.".into(),
+            detail: "Claude Code user settings must use a whole number of at least 1 for cleanupPeriodDays. Correct or remove that setting, then check again.".into(),
         });
     }
     Ok(())

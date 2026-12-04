@@ -287,8 +287,9 @@ function Result({ r, guardOnly }: { r: SandboxResult; guardOnly: boolean }) {
 /** Settings > Providers: the sandbox's state and the sheet. */
 export function SandboxPanel() {
   const sb = useSandboxPlan();
-  // The session's last apply, shared with the setup Safety step: after a broken one the chip never reads On.
-  const last = useFacts(false).sandboxLastApply?.result.outcome ?? null;
+  // Only a full sandbox operation can leave its verification outstanding in this panel.
+  const lastApply = useFacts(false).sandboxLastApply;
+  const last = lastApply?.guardOnly === false ? lastApply.result.outcome : null;
   const recoveryInterrupted = sandboxRecoveryNeedsRetry(sb.recovered);
   const recoveryPending = sb.pending || recoveryInterrupted;
   const state = recoveryInterrupted ? "failed" : recoveryPending ? "unknown" : sandboxState(sb.answer, last);

@@ -536,6 +536,21 @@ describe("Settings > Providers > OS sandbox", () => {
     expect(f.calls.some((call) => call.cmd === "sandbox_apply")).toBe(false);
   });
 
+  it.each([true, false])("uses a retained Verify failure for the sandbox panel only if its scope is full (guardOnly=%s)", async (guardOnly) => {
+    setTransport(fakeIpc({ sandbox_plan: { ...PLAN, plan: { ...PLAN.plan, changes: [] } } }).transport);
+    noteSandboxApply({ outcome: "not_active", reason: "nothing_to_change", backup: null, doctor: null }, guardOnly);
+    render(<SandboxPanel />);
+    const panel = within(screen.getByRole("region", { name: C.title }));
+    expect(await panel.findByText(guardOnly ? C.state.on : C.state.off)).toBeTruthy();
+    if (guardOnly) {
+      expect(panel.queryByRole("button", { name: C.review })).toBeNull();
+      expect(panel.queryByRole("button", { name: C.verify })).toBeNull();
+    } else {
+      fireEvent.click(panel.getByRole("button", { name: C.review }));
+      expect(await panel.findByRole("button", { name: C.verify })).toBeTruthy();
+    }
+  });
+
   it("shows the state, and no sheet once the policy is in", async () => {
     setTransport(fakeIpc({ sandbox_plan: { ...PLAN, plan: { ...PLAN.plan, changes: [] } } }).transport);
     render(<SandboxPanel />);

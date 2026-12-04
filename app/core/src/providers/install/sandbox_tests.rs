@@ -244,7 +244,7 @@ fn a_stale_vajra_hook_is_replaced_and_a_users_hook_in_the_same_group_is_kept() {
 #[test]
 fn invalid_user_settings_block_guard_preview_apply_verify_and_recovery() {
     let h = Home::new();
-    let invalid = json!({"cleanupPeriodDays": "30"});
+    let invalid = json!({"cleanupPeriodDays": 0});
     h.write_settings(&invalid);
     assert!(matches!(plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false), Offer::Manual("user_settings_invalid")));
 
@@ -254,7 +254,7 @@ fn invalid_user_settings_block_guard_preview_apply_verify_and_recovery() {
     h.write_settings(&invalid);
     repair.before = Some(std::fs::read(h.settings()).unwrap());
     let mut repaired: Value = serde_json::from_slice(&repair.after).unwrap();
-    repaired["cleanupPeriodDays"] = json!("30");
+    repaired["cleanupPeriodDays"] = invalid["cleanupPeriodDays"].clone();
     repair.after = serde_json::to_vec(&repaired).unwrap();
     let result = apply(&h.home(), &h.data(), &repair, 1, &hooks_only);
     assert_eq!(result.outcome, "rolled_back");

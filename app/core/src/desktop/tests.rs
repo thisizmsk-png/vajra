@@ -6696,18 +6696,22 @@ fn setup_reports_invalid_cleanup_period_even_with_matching_hooks() {
         let report = app.setup_preflight(None).unwrap();
         report["rows"].as_array().unwrap().iter().find(|row| row["name"] == "hooks registered").unwrap().clone()
     };
-    settings["cleanupPeriodDays"] = json!("30");
-    fs::write(&path, settings.to_string()).unwrap();
-    let hooks = check();
-    assert_eq!(hooks["ok"], false);
-    assert_eq!(hooks["checked"], false);
-    assert_eq!(hooks["fix_reason"], "user_hook_settings_unread");
-    assert!(hooks["detail"].as_str().unwrap().contains("cleanupPeriodDays"));
+    for invalid in [json!("30"), json!(0), json!(-1), json!(1.5)] {
+        settings["cleanupPeriodDays"] = invalid;
+        fs::write(&path, settings.to_string()).unwrap();
+        let hooks = check();
+        assert_eq!(hooks["ok"], false, "{settings}");
+        assert_eq!(hooks["checked"], false);
+        assert_eq!(hooks["fix_reason"], "user_hook_settings_unread");
+        assert!(hooks["detail"].as_str().unwrap().contains("whole number of at least 1"));
+    }
     assert_eq!(app.start_gate(GateKind::Classic), Ok(()));
 
-    settings["cleanupPeriodDays"] = json!(30);
-    fs::write(&path, settings.to_string()).unwrap();
-    assert_eq!(check()["ok"], true);
+    for valid in [json!(1), json!(1.0), json!(30)] {
+        settings["cleanupPeriodDays"] = valid;
+        fs::write(&path, settings.to_string()).unwrap();
+        assert_eq!(check()["ok"], true, "{settings}");
+    }
 }
 
 #[test]
