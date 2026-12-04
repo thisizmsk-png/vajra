@@ -1673,6 +1673,7 @@ export const S = {
       policy_refused: "The engine's safety rules would loosen the sandbox, so Vajra won't apply them. Install the engine again in Setup.",
       settings_link: "Your agent settings file is a link to another file, so Vajra won't write through it. Replace the link with the file itself, then review again.",
       settings_unreadable: "Your agent settings file isn't valid settings Vajra can read. Fix or move it, then review again.",
+      user_settings_invalid: "Use a number for cleanupPeriodDays in your agent settings, or remove that setting. Then review again.",
       settings_too_large: "The repaired agent settings would exceed 1 MiB. Reduce the size of the settings file, then review again.",
       project_hook_settings_unread: "Vajra couldn’t read the selected project settings. Check the file and try again in Safety.",
       project_hook_settings: "The selected project's agent settings prevent verifying the guard. Fix the project settings and check again in Safety.",

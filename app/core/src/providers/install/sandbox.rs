@@ -544,6 +544,9 @@ pub(crate) fn plan_for_project(home: &Path, data: &Path, pin: &Pinned, include_s
         Ok(None) => (None, Map::new()),
         Err(c) => return Offer::Manual(c),
     };
+    if !include_sandbox && let Err(detail) = validate_user_settings(&map) {
+        return Offer::Manual(detail.code);
+    }
     let mut changes = Vec::new();
     if let Some(policy) = policy
         && let Err(code) = merge(&mut map, &policy, "", &mut changes)
@@ -611,6 +614,8 @@ pub struct Doctor {
     pub hooks: bool,
     pub exit: Option<i32>,
     pub lines: Vec<String>,
+    #[serde(skip)]
+    missing_hook_references: Vec<String>,
 }
 
 impl Doctor {
@@ -630,7 +635,19 @@ impl Doctor {
             .take(12)
             .map(|l| l.chars().filter(|c| !c.is_control()).take(300).collect())
             .collect();
-        Doctor { active: rule_active(stdout), hooks: hooks_registered(stdout), exit, lines }
+        let missing_hook_references = if exit == Some(1)
+            && ["PASS  PreToolUse guard fails closed (onFailure: block)",
+                "PASS  guard blocks a dangerous command (exit 2)",
+                "PASS  guard allows a safe command (exit 0)"].into_iter().all(|pass| stdout.lines().any(|line| line == pass))
+        {
+            // Any other failure, including a failed smoke test, rules out this exception.
+            stdout.lines().filter_map(|line| line.strip_prefix("FAIL  ")).map(|failure| {
+                failure.strip_prefix("hook registered: ").filter(|line| line.contains(" points at missing file:")).map(str::to_owned)
+            }).collect::<Option<Vec<_>>>().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Doctor { active: rule_active(stdout), hooks: hooks_registered(stdout), exit, lines, missing_hook_references }
     }
 
     /// Whether this verdict confirms every block in `blocks`.
@@ -653,31 +670,52 @@ pub fn hooks_disabled(home: &Path) -> bool {
     }
 }
 
+/// Detect known whole-file rejection without claiming Claude Code accepts other settings.
+fn validate_user_settings(settings: &Map<String, Value>) -> Result<(), SetupHookError> {
+    if settings.get("cleanupPeriodDays").is_some_and(|value| !value.is_number()) {
+        return Err(SetupHookError {
+            code: "user_settings_invalid",
+            detail: "Claude Code user settings must use a number for cleanupPeriodDays. Correct or remove that setting, then check again.".into(),
+        });
+    }
+    Ok(())
+}
+
 /// Compare every required matcher and handler using the same in-memory merge as the editable preview.
 /// Claude Code can use a linked settings file even though the editor refuses to replace it.
 pub(crate) fn check_effective_hooks(home: &Path, hooks_enabled_override: bool) -> Result<(), SetupHookError> {
     let unread = || SetupHookError { code: "user_hook_settings_unread", detail: "Could not read the Claude Code settings to verify Vajra’s hooks. Check that the file contains valid JSON and is no larger than 1 MiB.".into() };
     let mut settings: Map<String, Value> = read_settings(&home.join(SETTINGS), None, &mut { SETTINGS_CAP }).map_err(|_| unread())?.unwrap_or_default();
-    // This detects a documented whole-file rejection. Matching the local hook entries
-    // does not establish that Claude Code accepts every other setting in the file.
-    if settings.get("cleanupPeriodDays").is_some_and(|value| !value.is_number()) {
-        return Err(SetupHookError {
-            code: "user_hook_settings_unread",
-            detail: "Claude Code user settings must use a number for cleanupPeriodDays. Correct or remove that setting, then check again.".into(),
-        });
-    }
+    validate_user_settings(&settings).map_err(|error| SetupHookError { code: "user_hook_settings_unread", ..error })?;
     if !hooks_enabled_override && settings.get(HOOKS_OFF).is_some_and(|v| v != &Value::Bool(false) && !v.is_null()) {
         return Err(SetupHookError { code: "user_hook_settings", detail: "Claude Code user settings have disabled all hooks, including Vajra's guard. Review the guard-only repair to enable them.".into() });
     }
+    match stock_hooks_match(&mut settings, hooks_enabled_override) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(SetupHookError { code: "user_hook_settings", detail: "The Vajra hook matchers or handlers no longer match the engine's guard settings.".into() }),
+        Err(_) => Err(unread()),
+    }
+}
+
+fn stock_hooks_match(settings: &mut Map<String, Value>, hooks_enabled_override: bool) -> Result<bool, &'static str> {
     let expected: Value = serde_json::from_slice(Pinned::BUILT.hooks).expect("bundled Vajra hooks are JSON");
     let want = expected["hooks"].as_object().expect("bundled Vajra hooks contain event groups");
     let mut changes = Vec::new();
-    merge_hooks_with_override(&mut settings, want, &mut changes, hooks_enabled_override).map_err(|_| unread())?;
-    if changes.is_empty() {
-        Ok(())
-    } else {
-        Err(SetupHookError { code: "user_hook_settings", detail: "The Vajra hook matchers or handlers no longer match the engine's guard settings.".into() })
-    }
+    merge_hooks_with_override(settings, want, &mut changes, hooks_enabled_override)?;
+    Ok(changes.is_empty())
+}
+
+fn only_custom_missing_references(settings: &Map<String, Value>, failures: &[String]) -> bool {
+    !failures.is_empty() && failures.iter().all(|failure| {
+        let Some((event, paths)) = failure.split_once(" points at missing file:") else { return false };
+        let paths = paths.trim();
+        !paths.is_empty() && paths.split_ascii_whitespace().all(|path| {
+            settings.get("hooks").and_then(|hooks| hooks.get(event)).and_then(Value::as_array).into_iter().flatten()
+                .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
+                .filter(|handler| !is_vajra(handler))
+                .any(|handler| handler["command"].as_str().and_then(hook_script).as_deref() == Some(path))
+        })
+    })
 }
 
 /// Project-local overrides live at the main Git checkout, including launches from a subdirectory or linked worktree.
@@ -1158,6 +1196,28 @@ fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor, guard_only: bool, project: 
     } else {
         false
     };
+    if guard_only {
+        match current(home) {
+            Ok(Some((_, mut settings))) => {
+                if let Err(error) = validate_user_settings(&settings) {
+                    d.hooks = false;
+                    d.lines.push(format!("FAIL  {}", error.detail));
+                    return d;
+                }
+                if !d.hooks && only_custom_missing_references(&settings, &d.missing_hook_references)
+                    && stock_hooks_match(&mut settings, hooks_override) == Ok(true)
+                {
+                    d.hooks = true;
+                    d.lines.push("PASS  Stock Vajra hook registrations match. The missing script references belong to retained custom hooks.".into());
+                }
+            }
+            _ => {
+                d.hooks = false;
+                d.lines.push("FAIL  Could not read the Claude Code user settings after the guard check.".into());
+                return d;
+            }
+        }
+    }
     if hooks_disabled(home) && !hooks_override {
         d.hooks = false;
         d.lines.push(format!("FAIL  {HOOKS_OFF} is on in the settings file: every hook, the guard included, is off"));

@@ -92,11 +92,13 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   }
   if (!guardOff || m.steps.safety.kind === "fail") return { ...m, guardOff, sandboxCheck, other };
   const guardRolledBack = last === "rolled_back" && f.sandboxLastApply?.guardOnly === true;
-  const summary = guardRolledBack ? C.safety.applyUndone
+  const guardRecoveryRolledBack = f.sandboxRecovered?.guardOnly === true && f.sandboxRecovered.outcome === "rolled_back" && f.sandboxRecovered.reason === "recovered";
+  const summary = guardRecoveryRolledBack ? C.safety.recoveredUndone
+    : guardRolledBack ? C.safety.applyUndone
     : sandbox === "on" && !sandboxCheck ? C.safety.guardSummary : C.safety.guardOffSummary;
   const guardOnlyBlocker = sbxRow?.ok === true && sbxRow.checked !== false &&
     f.sandbox?.kind === "plan" && f.sandbox.plan.changes.every((change) => change.block === "hooks") &&
-    (!last || last === "applied" || guardRolledBack) && (!f.sandboxRecovered || f.sandboxRecovered.outcome === "applied" || f.sandboxRecovered.reason === "settings_changed");
+    (!last || last === "applied" || guardRolledBack) && (!f.sandboxRecovered || f.sandboxRecovered.outcome === "applied" || guardRecoveryRolledBack || f.sandboxRecovered.reason === "settings_changed");
   return { ...reStep(m, { ...m.steps.safety, kind: "warn", word: C.word.warn, summary, ready: false }), guardOff, guardOnlyBlocker, other };
 }
 

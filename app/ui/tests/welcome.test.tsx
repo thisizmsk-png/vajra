@@ -1119,20 +1119,24 @@ describe("setup: leaving and coming back never starts again", () => {
 });
 
 describe("setup: beside the Director-General's chat, never in place of it", () => {
-  it.each(["configured", "off", "unread", "needs changes", "off with interrupted doctor", "off with linked settings and unread project hooks"] as const)("applies the seated Setup hold with guard failure and sandbox %s", async (sandbox) => {
+  it.each(["configured", "off", "unread", "needs changes", "off with interrupted doctor", "off with linked settings and unread project hooks", "configured after guard recovery rollback"] as const)("applies the seated Setup hold with guard failure and sandbox %s", async (sandbox) => {
     const proposal = { id: "proposal:seated", kind: "run_proposal", project_id: P, title: "A seated run", body: "Implement the plan", actions: ["start", "dismiss"],
       seats_card: { max_in_flight: 1, seats: [{ seat: "w1", harness: "codex" }], evidence: { seat: null, trust: "guarded" } } };
+    const recoveryRollback = sandbox === "configured after guard recovery rollback";
+    const configured = sandbox === "configured" || recoveryRollback;
     const linked = sandbox === "off with linked settings and unread project hooks";
     const guardUnread = linked || sandbox === "off with interrupted doctor";
     const preview = linked ? { schema: "vajra.sandbox_plan/1", manual: "settings_link" }
+      : recoveryRollback ? { ...SBX_ON, recovered: { outcome: "rolled_back", reason: "recovered", guard_only: true },
+        plan: { ...SBX_ON.plan, changes: [{ block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] }] } }
       : sandbox === "off" || sandbox === "needs changes" || guardUnread ? SBX_OFF : SBX_ON;
     const hooks = { ...HOOKS_OFF, checked: !guardUnread,
       fix_reason: linked ? "project_hook_settings_unread" : guardUnread ? undefined : "managed_hook_policy" };
-    boot({ ...ALL_READY, sandbox: preview, listed: true, pre: { start_enabled: false, rows: [...GIT_OK.slice(0, 2), hooks, { name: "sandbox", ok: sandbox === "configured" || sandbox === "needs changes", checked: sandbox !== "unread", advisory: true, detail: "", fix: "" }] },
+    boot({ ...ALL_READY, sandbox: preview, listed: true, pre: { start_enabled: false, rows: [...GIT_OK.slice(0, 2), hooks, { name: "sandbox", ok: configured || sandbox === "needs changes", checked: sandbox !== "unread", advisory: true, detail: "", fix: "" }] },
     extra: { inbox: { count: 1, items: [proposal] } } }, `#/p/${P}/orch`);
     expect(await screen.findByText(S.dg.setup.next.safety)).toBeTruthy();
     const card = await screen.findByRole("article", { name: S.dg.proposal });
-    expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled") === "true").toBe(sandbox !== "configured");
+    expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled") === "true").toBe(!configured);
     if (sandbox === "configured") {
       act(() => noteSandboxApply({ outcome: "rolled_back", reason: "doctor_failed", backup: null, doctor: null }, true));
       expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).not.toBe("true");

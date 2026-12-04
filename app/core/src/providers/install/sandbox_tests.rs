@@ -240,6 +240,63 @@ fn a_stale_vajra_hook_is_replaced_and_a_users_hook_in_the_same_group_is_kept() {
 }
 
 #[test]
+fn invalid_user_settings_block_guard_preview_apply_verify_and_recovery() {
+    let h = Home::new();
+    let invalid = json!({"cleanupPeriodDays": "30"});
+    h.write_settings(&invalid);
+    assert!(matches!(plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false), Offer::Manual("user_settings_invalid")));
+
+    // Model a guard plan created before the static check was added.
+    h.write_settings(&json!({}));
+    let Offer::Plan(mut repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    h.write_settings(&invalid);
+    repair.before = Some(std::fs::read(h.settings()).unwrap());
+    let mut repaired: Value = serde_json::from_slice(&repair.after).unwrap();
+    repaired["cleanupPeriodDays"] = json!("30");
+    repair.after = serde_json::to_vec(&repaired).unwrap();
+    let result = apply(&h.home(), &h.data(), &repair, 1, &hooks_only);
+    assert_eq!(result.outcome, "rolled_back");
+    assert!(result.doctor.unwrap().lines.iter().any(|line| line.contains("cleanupPeriodDays")));
+    assert_eq!(std::fs::read(h.settings()).unwrap(), *repair.before.as_ref().unwrap());
+
+    let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        apply(&h.home(), &h.data(), &repair, 2, &|| panic!("crash after publish"));
+    }));
+    assert!(crash.is_err() && h.journal().exists());
+    let result = recover(&h.home(), &h.data(), &hooks_only).unwrap();
+    assert_eq!(result.outcome, "rolled_back");
+    assert!(!h.journal().exists());
+    assert_eq!(std::fs::read(h.settings()).unwrap(), *repair.before.as_ref().unwrap());
+
+    h.write_settings(&repaired);
+    repair.before = Some(std::fs::read(h.settings()).unwrap());
+    repair.plan.changes.clear();
+    assert_eq!(apply(&h.home(), &h.data(), &repair, 3, &hooks_only).outcome, "not_active");
+}
+
+#[test]
+fn guard_only_accepts_only_proven_custom_missing_references() {
+    let custom = json!({"type": "command", "command": "echo \"$HOME/.claude/skills/vajra/hooks/retired.sh\""});
+    let smoke = "PASS  PreToolUse guard fails closed (onFailure: block)\nPASS  guard blocks a dangerous command (exit 2)\nPASS  guard allows a safe command (exit 0)\n";
+    for (event, path, extra, exit, expected) in [
+        ("PreToolUse", "retired", "", Some(1), "applied"),
+        ("PreToolUse", "retired", "FAIL  integrity: mismatch\n", Some(1), "rolled_back"),
+        ("PostToolUse", "retired", "", Some(1), "rolled_back"),
+        ("PreToolUse", "pre-tool-use", "", Some(1), "rolled_back"),
+        ("PreToolUse", "retired", "", None, "rolled_back"),
+    ] {
+        let h = Home::new();
+        h.write_settings(&json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [custom.clone()]}]}}));
+        let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+        let doctor = || Doctor::read(&format!("{smoke}FAIL  hook registered: {event} points at missing file: hooks/{path}.sh\n{extra}"), exit);
+        assert_eq!(apply(&h.home(), &h.data(), &repair, 1, &doctor).outcome, expected);
+        let settings: Value = serde_json::from_slice(&std::fs::read(h.settings()).unwrap()).unwrap();
+        assert!(settings["hooks"]["PreToolUse"].as_array().unwrap().iter()
+            .any(|group| group["hooks"].as_array().unwrap().contains(&custom)));
+    }
+}
+
+#[test]
 fn guard_only_preview_and_verdict_check_the_project_even_when_user_hooks_are_enabled() {
     let h = Home::new();
     h.write_settings(&json!({"disableAllHooks": false}));
