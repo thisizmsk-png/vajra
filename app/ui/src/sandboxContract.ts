@@ -19,7 +19,7 @@ export type SandboxAnswer = ({ kind: "plan"; plan: SandboxPlan; busy: boolean } 
 
 export type SandboxOutcome = "applied" | "not_active" | "rolled_back" | "broken";
 const OUTCOMES: readonly SandboxOutcome[] = ["applied", "not_active", "rolled_back", "broken"];
-export interface SandboxResult { outcome: SandboxOutcome; reason: string | null; backup: string | null; guardOnly?: boolean; doctor: { active: boolean; hooks: boolean; lines: string[] } | null }
+export interface SandboxResult { outcome: SandboxOutcome; reason: string | null; backup: string | null; createdSettings?: boolean; guardOnly?: boolean; doctor: { active: boolean; hooks: boolean; lines: string[] } | null }
 
 type O = Record<string, unknown>;
 const obj = (v: unknown): v is O => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -76,7 +76,10 @@ export function parseSandboxResult(v: unknown): SandboxResult | null {
   const backup = text(v.backup, 4096) ? v.backup : null;
   const d = v.doctor;
   const doctor = obj(d) ? { active: d.active === true, hooks: d.hooks === true, lines: Array.isArray(d.lines) ? d.lines.filter((l): l is string => text(l, 300)).slice(0, 12) : [] } : null;
-  return { outcome, reason, backup, doctor, ...(v.guard_only === true ? { guardOnly: true } : {}) };
+  return { outcome, reason, backup, doctor,
+    ...(v.guard_only === true ? { guardOnly: true } : {}),
+    ...(v.created_settings === true ? { createdSettings: true } : {}),
+  };
 }
 
 /** One line of the diff: `+` added, `-` removed (the old value of a changed key, or a stale entry taken out). */

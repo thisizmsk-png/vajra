@@ -821,6 +821,23 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
   });
 
+  it("shows how to recover an interrupted first settings write in Setup", async () => {
+    let movedAside = false;
+    boot({ ...ALL_READY, extra: {
+      sandbox_plan: () => movedAside ? { ...SBX_OFF, recovery_pending: false, recovered: { outcome: "rolled_back", reason: "settings_changed" } }
+        : { ...SBX_ON, recovery_pending: true, recovered: { outcome: "broken", reason: "doctor_interrupted", created_settings: true } },
+    } });
+    await pickFirstRepo();
+    expect(await screen.findByText(S.sandbox.moveCreatedSettings)).toBeTruthy();
+    expect(screen.queryByText(S.sandbox.restoreInterrupted)).toBeNull();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    movedAside = true;
+    fireEvent.click(screen.getByRole("button", { name: W.retry }));
+    expect(await screen.findByRole("button", { name: S.sandbox.apply })).toBeTruthy();
+    expect(screen.queryByText(S.sandbox.moveCreatedSettings)).toBeNull();
+    expect(count("sandbox_apply")).toBe(0);
+  });
+
   it("keeps the normal Launch route in Setup after recovery is interrupted on restart", async () => {
     let interrupted = true;
     const backup = "/data/sandbox-backups/settings-7.json";

@@ -1292,6 +1292,9 @@ pub struct Applied {
     pub reason: Option<&'static str>,
     /// The backup of the old file, when there was one.
     pub backup: Option<String>,
+    /// The interrupted recovery verified it was checking a settings file that Apply created.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub created_settings: bool,
     pub doctor: Option<Doctor>,
 }
 
@@ -1317,6 +1320,8 @@ fn still_our_write(path: &Path, written: &std::fs::File, expected: &[u8]) -> boo
 #[derive(Debug, Serialize, Deserialize)]
 struct Journal {
     after: String,
+    // A missing field is not proof of an absent file. Journals explicitly store null on a first install.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     before: Option<String>,
     backup: Option<String>,
     blocks: Vec<String>,
@@ -1470,7 +1475,7 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
 }
 
 pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor, check_project_hooks: &dyn Fn(&str) -> Result<(), SetupHookError>) -> Applied {
-    let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { guard_only: !prep.include_sandbox, outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
+    let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { guard_only: !prep.include_sandbox, outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), created_settings: false, doctor };
     if prep.plan.changes.is_empty() {
         let d = verdict(home, doctor, !prep.include_sandbox, prep.guard_project.as_deref(), check_project_hooks);
         // A guard-only plan attests to the matchers in the consented file, which the doctor does not check.
@@ -1575,7 +1580,7 @@ pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<
 pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor, check_project_hooks: &dyn Fn(&str) -> Result<(), SetupHookError>) -> Option<Applied> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = data.join(BACKUPS);
-    let unreadable = || Applied { guard_only: false, outcome: "broken", reason: Some("journal_unreadable"), backup: None, doctor: None };
+    let unreadable = || Applied { guard_only: false, outcome: "broken", reason: Some("journal_unreadable"), backup: None, created_settings: false, doctor: None };
     let bytes = match fsx::read_nofollow_capped(&dir.join(JOURNAL), ENGINE_CAP) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
@@ -1589,7 +1594,7 @@ pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() ->
     let now = fsx::read_nofollow_capped(&path, SETTINGS_CAP).ok();
     let Some(now) = now.filter(|b| sha(b) == j.after) else {
         clear_journal(data);
-        return Some(Applied { guard_only: j.guard_only, outcome: "rolled_back", reason: Some("settings_changed"), backup: None, doctor: None });
+        return Some(Applied { guard_only: j.guard_only, outcome: "rolled_back", reason: Some("settings_changed"), backup: None, created_settings: false, doctor: None });
     };
     let name_ok = |n: &str| n.starts_with("settings-") && n.ends_with(".json") && !n.contains('/') && !n.contains("..");
     let backup = j.backup.as_deref().filter(|n| name_ok(n)).map(|n| dir.join(n));
@@ -1598,20 +1603,21 @@ pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() ->
         // bhishma-332 L10: the bytes are the crashed apply's, but the file can't be shown to be the one it wrote (a
         // hard link, say). It is neither confirmed nor safe to restore: say so, never drop the journal silently.
         clear_journal(data);
-        return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("not_ours"), backup: shown, doctor: None });
+        return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("not_ours"), backup: shown, created_settings: false, doctor: None });
     };
     let d = verdict(home, doctor, j.guard_only, j.guard_project.as_deref(), check_project_hooks);
     let engine_matches = engine_unchanged(home, &j.engine);
     if j.guard_only && !still_our_write(&path, &owner, &now) {
         clear_journal(data);
-        return Some(Applied { guard_only: true, outcome: "rolled_back", reason: Some("settings_changed"), backup: shown, doctor: Some(d) });
+        return Some(Applied { guard_only: true, outcome: "rolled_back", reason: Some("settings_changed"), backup: shown, created_settings: false, doctor: Some(d) });
     }
     if d.exit.is_none() && engine_matches {
-        return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("doctor_interrupted"), backup: shown, doctor: Some(d) });
+        let created_settings = j.before.is_none() && j.backup.is_none() && still_our_write(&path, &owner, &now);
+        return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("doctor_interrupted"), backup: shown, created_settings, doctor: Some(d) });
     }
     if engine_matches && (!j.guard_only || d.hooks) && d.confirms(&j.blocks) {
         clear_journal(data);
-        return Some(Applied { guard_only: j.guard_only, outcome: "applied", reason: Some("recovered"), backup: shown, doctor: Some(d) });
+        return Some(Applied { guard_only: j.guard_only, outcome: "applied", reason: Some("recovered"), backup: shown, created_settings: false, doctor: Some(d) });
     }
     let before = match (&j.before, &backup) {
         (None, _) => Ok(None),
@@ -1624,7 +1630,7 @@ pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() ->
         Err(()) => ("broken", "recovered"),
     };
     clear_journal(data);
-    Some(Applied { guard_only: j.guard_only, outcome, reason: Some(reason), backup: shown, doctor: Some(d) })
+    Some(Applied { guard_only: j.guard_only, outcome, reason: Some(reason), backup: shown, created_settings: false, doctor: Some(d) })
 }
 
 #[cfg(test)]

@@ -464,6 +464,23 @@ describe("Settings > Providers > OS sandbox", () => {
     expect(panel.queryByText(C.doctorInterrupted)).toBeNull();
   });
 
+  it.each([true, undefined])("only gives move-aside guidance when the journal confirms a first settings write (%s)", async (createdSettings) => {
+    let interrupted = true;
+    const ipc = fakeIpc({ sandbox_plan: () => ({
+      ...PLAN, recovery_pending: interrupted,
+      ...(interrupted ? { recovered: { outcome: "broken", reason: "doctor_interrupted", backup: null, created_settings: createdSettings } } : {}),
+    }) });
+    setTransport(ipc.transport);
+    render(<SandboxPanel />);
+    expect(await screen.findByText(C.doctorInterrupted)).toBeTruthy();
+    expect(!!screen.queryByText(C.moveCreatedSettings)).toBe(createdSettings === true);
+    interrupted = false;
+    fireEvent.click(screen.getByRole("button", { name: C.checkAgain }));
+    expect(await screen.findByRole("button", { name: C.review })).toBeTruthy();
+    expect(screen.queryByText(C.moveCreatedSettings)).toBeNull();
+    expect(ipc.calls.map(({ cmd }) => cmd)).toEqual(["sandbox_plan", "sandbox_plan"]);
+  });
+
   it("shows how to preserve an unreadable journal and retries after it is moved", async () => {
     let unreadable = true;
     setTransport(fakeIpc({ sandbox_plan: () => ({

@@ -252,6 +252,7 @@ export function Recovered({ r }: { r: SandboxResult }) {
         <Text variant="body-sm" muted>{C.backup(r.backup)}</Text>
         <Text variant="body-sm">{C.restoreInterrupted}</Text>
       </>}
+      {!r.backup && r.createdSettings && <Text variant="body-sm" muted>{C.moveCreatedSettings}</Text>}
     </div>
   );
   return (

@@ -1068,6 +1068,44 @@ fn a_crashed_apply_the_doctor_still_rejects_is_rolled_back_from_the_backup() {
 }
 
 #[test]
+fn interrupted_first_settings_write_reports_the_created_file_and_preserves_it() {
+    let h = Home::new();
+    assert!(crashed(&h, None).is_none());
+    let journal = std::fs::read(h.journal()).unwrap();
+    let settings = std::fs::read(h.settings()).unwrap();
+    let interrupted = recover(&h.home(), &h.data(), &|| Doctor::read("", None)).unwrap();
+    assert_eq!(interrupted.reason, Some("doctor_interrupted"));
+    assert!(interrupted.backup.is_none());
+    assert!(interrupted.created_settings);
+    assert_eq!(std::fs::read(h.journal()).unwrap(), journal);
+    assert_eq!(std::fs::read(h.settings()).unwrap(), settings);
+
+    let aside = h.root.join("settings-created.json");
+    std::fs::rename(h.settings(), &aside).unwrap();
+    let superseded = recover(&h.home(), &h.data(), &|| panic!("there is no write to verify")).unwrap();
+    assert_eq!(superseded.reason, Some("settings_changed"));
+    assert!(!superseded.created_settings);
+    assert_eq!(std::fs::read(aside).unwrap(), settings);
+    assert!(!h.settings().exists());
+    assert!(!h.journal().exists());
+}
+
+#[test]
+fn missing_original_settings_metadata_is_not_a_first_install() {
+    let h = Home::new();
+    crashed(&h, None);
+    let mut journal: Value = serde_json::from_slice(&std::fs::read(h.journal()).unwrap()).unwrap();
+    journal.as_object_mut().unwrap().remove("before");
+    let unknown = serde_json::to_vec(&journal).unwrap();
+    std::fs::write(h.journal(), &unknown).unwrap();
+    let result = recover(&h.home(), &h.data(), &|| panic!("the original file state is unknown")).unwrap();
+    assert_eq!(result.reason, Some("journal_unreadable"));
+    assert!(!result.created_settings);
+    assert_eq!(std::fs::read(h.journal()).unwrap(), unknown);
+    assert!(h.settings().exists());
+}
+
+#[test]
 fn a_crashed_apply_whose_file_changed_since_or_whose_backup_is_wrong_is_never_written_over() {
     let h = Home::new();
     crashed(&h, Some(&json!({"model": "a"})));
