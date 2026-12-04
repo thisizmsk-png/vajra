@@ -1112,16 +1112,22 @@ describe("setup: leaving and coming back never starts again", () => {
 });
 
 describe("setup: beside the Director-General's chat, never in place of it", () => {
-  it.each(["configured", "off", "unread", "needs changes"] as const)("applies the seated Setup hold with guard failure and sandbox %s", async (sandbox) => {
+  it.each(["configured", "off", "unread", "needs changes", "off with interrupted doctor"] as const)("applies the seated Setup hold with guard failure and sandbox %s", async (sandbox) => {
     const proposal = { id: "proposal:seated", kind: "run_proposal", project_id: P, title: "A seated run", body: "Implement the plan", actions: ["start", "dismiss"],
       seats_card: { max_in_flight: 1, seats: [{ seat: "w1", harness: "codex" }], evidence: { seat: null, trust: "guarded" } } };
-    boot({ ...ALL_READY, sandbox: sandbox === "off" || sandbox === "needs changes" ? SBX_OFF : SBX_ON, listed: true, pre: { start_enabled: false, rows: [...GIT_OK.slice(0, 2), {
-      ...HOOKS_OFF, fix_reason: "managed_hook_policy",
+    boot({ ...ALL_READY, sandbox: sandbox === "off" || sandbox === "needs changes" || sandbox === "off with interrupted doctor" ? SBX_OFF : SBX_ON, listed: true, pre: { start_enabled: false, rows: [...GIT_OK.slice(0, 2), {
+      ...HOOKS_OFF, ...(sandbox === "off with interrupted doctor" ? { checked: false } : { fix_reason: "managed_hook_policy" }),
     }, { name: "sandbox", ok: sandbox === "configured" || sandbox === "needs changes", checked: sandbox !== "unread", advisory: true, detail: "", fix: "" }] },
     extra: { inbox: { count: 1, items: [proposal] } } }, `#/p/${P}/orch`);
     expect(await screen.findByText(S.dg.setup.next.safety)).toBeTruthy();
     const card = await screen.findByRole("article", { name: S.dg.proposal });
     expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled") === "true").toBe(sandbox !== "configured");
+    if (sandbox === "off with interrupted doctor") {
+      goto(`#/p/${P}/launch?setup=1`);
+      await openSafety();
+      expect(await screen.findByText(W.safety.guardUnread)).toBeTruthy();
+      expect(screen.getByRole("button", { name: W.retry })).toBeTruthy();
+    }
   });
 
   it("the Director-General tab is a working chat before setup is finished, with one line naming the step that needs you", async () => {

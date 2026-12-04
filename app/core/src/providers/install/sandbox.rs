@@ -904,6 +904,12 @@ fn file_guard_policy_with(
             Err(_) => return Err(()),
         };
         for (key, value) in file.into_iter().filter(|(key, _)| MANAGED_GUARD_KEYS.contains(&key.as_str()) || key == MANAGED_SOURCES_BEHAVIOR || key == POLICY_HELPER) {
+            if key == POLICY_HELPER {
+                if let (Some(Value::Object(earlier)), Value::Object(later)) = (effective.get_mut(&key), &value) {
+                    earlier.extend(later.clone());
+                    continue;
+                }
+            }
             if let (Some(Value::Array(earlier)), Value::Array(later)) = (effective.get_mut(&key), &value) {
                 for item in later {
                     if !earlier.contains(item) {

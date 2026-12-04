@@ -70,6 +70,8 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
     ? reStep(model, { ...model.steps.safety, kind: sandboxCheck === "off" ? "warn" : "todo", word: sandboxCheck === "off" ? C.word.warn : C.word.todo,
       summary: sandboxCheck === "off" ? C.safety.doctorOff : C.safety.previewUnread, ready: false })
     : model;
+  const sandboxBlocked = sandboxCheck === "off" ||
+    (f.sandbox?.kind === "plan" && f.sandbox.plan.changes.some((change) => change.block === "sandbox"));
   // The guard is required. The plan can detect a hook repair even when the doctor sees registered commands.
   const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
   const settingsUnread = hooks?.fix_reason === "project_hook_settings_unread" || hooks?.fix_reason === "managed_hook_policy_unread" || hooks?.fix_reason === "user_hook_settings_unread";
@@ -78,10 +80,11 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
     (!COVERED.has(r.name) || (r.name === "vajra doctor" && m.steps.engine.ready && r.checked !== false)));
   if (m.steps.engine.ready && m.steps.safety.kind !== "fail" && (!hooks || hooks.checked === false) && !guardOff) {
     const guardCheck = f.pre || f.preFailed ? "unread" : "pending";
+    if (sandboxBlocked) return { ...m, guardOff, guardCheck, sandboxCheck, other };
     const summary = guardCheck === "unread" ? C.unread : C.checking;
     return { ...reStep(m, { ...m.steps.safety, kind: "todo", word: C.word.todo, summary, ready: false }), guardOff, guardCheck, other };
   }
-  if (!guardOff && f.hookPreviewPending && m.steps.safety.kind !== "fail") {
+  if (!guardOff && !sandboxBlocked && f.hookPreviewPending && m.steps.safety.kind !== "fail") {
     return {
       ...reStep(m, { ...m.steps.safety, kind: "todo", word: C.word.todo, summary: C.checking, ready: false }),
       guardOff, other,

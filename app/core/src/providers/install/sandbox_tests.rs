@@ -1327,6 +1327,22 @@ fn managed_guard_policy_uses_alphabetical_drop_ins_and_merges_lists() {
 }
 
 #[test]
+fn managed_file_helper_merges_fields_before_validation() {
+    let h = Home::new();
+    let drop_ins = h.root.join("managed-settings.d");
+    std::fs::create_dir_all(&drop_ins).unwrap();
+    std::fs::write(h.root.join("managed-settings.json"), r#"{"policyHelper":{"path":"/usr/local/bin/claude-policy"}}"#).unwrap();
+    std::fs::write(drop_ins.join("20-timeout.json"), r#"{"policyHelper":{"timeoutMs":2000}}"#).unwrap();
+    std::fs::write(drop_ins.join("10-timeout.json"), r#"{"policyHelper":{"timeoutMs":1000}}"#).unwrap();
+    let file = file_guard_policy(&h.root).unwrap();
+    assert_eq!(file[POLICY_HELPER], json!({"path": "/usr/local/bin/claude-policy", "timeoutMs": 2000}));
+    assert_eq!(
+        managed_guard_from_sources(&Map::new(), &ManagedProfile::default(), || None, || Ok(file)),
+        Ok(ManagedGuard::Restricted),
+    );
+}
+
+#[test]
 fn empty_managed_files_are_empty_policy_but_malformed_files_fail() {
     let h = Home::new();
     let base = h.root.join("managed-settings.json");
