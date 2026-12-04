@@ -1383,6 +1383,29 @@ describe("setup: the engine, safety and agents steps", () => {
     },
   );
 
+  it("does not attach an earlier Agents report to a later unrelated Engine recovery", async () => {
+    boot({
+      engine: engineRow(true, { agents_missing: 1 }),
+      sandbox: SBX_ON,
+      extra: {
+        setup_consent: { token: "token" },
+        setup_run: { report: { outcome: "failed", reason: "io", exit: null } },
+        tail: { lines: [{ seq: 1, text: "Output from the earlier install" }] },
+      },
+    });
+
+    await pickFirstRepo();
+    const add = await screen.findByRole("button", { name: W.agents.add });
+    await act(async () => { fireEvent.click(add); });
+    expect(screen.getByText(S.setup.runReason.io)).toBeTruthy();
+
+    world.engine = engineRow(false, { state: "broken" });
+    await focusWindow();
+    await waitFor(() => expect(isOpen(W.engine.title)).toBe(true));
+    expect(screen.queryByText(S.setup.runReason.io)).toBeNull();
+    expect(screen.queryByText("Output from the earlier install")).toBeNull();
+  });
+
   it("refreshes a refused plan when signing state is fixed after scheduling a required agent", async () => {
     const refreshHash = "ef".repeat(32);
     let blocked = true;

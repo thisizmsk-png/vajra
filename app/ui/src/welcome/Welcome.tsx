@@ -14,7 +14,7 @@ import { InstallRecoveryResult } from "../screens/settings/SetupPanel";
 import type { InstallResult } from "../screens/settings/SetupPanel";
 import { AgentsBody, ClaudeBody, Details, EngineBody, FolderBody, SafetyBody } from "./Bodies";
 import { CheckList, CheckRow } from "./CheckRow";
-import { noteSandboxApply, refreshFacts, rememberSetupDone, scanRepos, useFacts, useRefreshOnReturn } from "./facts";
+import { currentEngineState, noteSandboxApply, refreshAfterAgentInstall, refreshFacts, rememberSetupDone, scanRepos, useFacts, useRefreshOnReturn } from "./facts";
 import { reason, STEPS } from "./model";
 import type { Picked, StepId } from "./model";
 import { agentsOf, sandboxOf, setupDone, setupModel, toolsOf } from "./setup";
@@ -52,8 +52,17 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   // The step that needs you is open. Opening or closing one by hand holds until the blocker moves on.
   // Keep the active install and its result open until the user moves to another step.
   const [held, setHeld] = useState<StepId | null>(null);
-  const [agentsResult, setAgentsResult] = useState<InstallResult | null>(null);
+  const [agentsResult, setAgentsResult] = useState<{ projectId: string | undefined; result: InstallResult } | null>(null);
+  const installAttempt = useRef(0);
+  const projectId = picked?.id;
+  useEffect(() => {
+    installAttempt.current++;
+    setAgentsResult(null);
+  }, [projectId]);
   const releaseAgents = f.setup?.engine.state === "broken";
+  useEffect(() => {
+    if (f.setup?.engine.installed) setAgentsResult(null);
+  }, [f.setup?.engine.installed]);
   const heldStep = held === "agents" && releaseAgents ? null : held;
   const open = heldStep ?? (manual && manual.at === m.first ? manual.id : m.first);
   useEffect(() => {
@@ -109,13 +118,20 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
     folder: <FolderBody repos={f.repos} picked={picked} onUse={(p) => void use(p)} busy={addBusy} error={addErr} onLookAgain={() => scanRepos(true)} />,
     claude: <ClaudeBody agents={agents} tools={toolsOf(f.pre)} error={f.setupError} reload={refreshFacts} onInstallTools={() => api.installDevTools().then(() => C.claude.toolsStarted)} />,
     engine: <>
-      {releaseAgents && agentsResult && <InstallRecoveryResult name={C.engine.title} result={agentsResult} />}
+      {releaseAgents && agentsResult && agentsResult.projectId === projectId && <InstallRecoveryResult name={C.engine.title} result={agentsResult.result} />}
       <EngineBody engine={engine} reload={refreshFacts} onInstallRunning={(running) => {
-        if (running) { setAgentsResult(null); setHeld("engine"); }
+        if (running) { installAttempt.current++; setAgentsResult(null); setHeld("engine"); }
       }} />
     </>,
     safety: <SafetyBody sandbox={sandbox} hasSandboxChanges={f.sandbox?.kind === "plan" && f.sandbox.plan.blocks.includes("sandbox")} missingSafetyAssets={engine?.installed === true && f.sandbox?.kind === "manual" && f.sandbox.code === "engine_missing"} warnings={f.sandbox?.kind === "plan" ? f.sandbox.plan.warnings : undefined} guardOff={m.guardOff} guardCheck={m.guardCheck} sandboxCheck={m.sandboxCheck} manualRepair={manualRepair} guardCheckDetail={unreadSettings || manualRepair || doctorError} failedHooks={failedHooks} projectId={picked?.id} recovered={f.sandboxRecovered} recoveryPending={f.sandboxRecoveryPending} last={f.sandboxLastApply} reload={refreshFacts} onApplied={(r, guardOnly) => { noteSandboxApply(r, guardOnly); setHeld("safety"); }} />,
-    agents: <AgentsBody engine={engine} reload={refreshFacts} onCompleted={setAgentsResult} onInstallRunning={(running) => {
+    agents: <AgentsBody engine={engine} reload={refreshAfterAgentInstall} captureResult={() => {
+      const attempt = ++installAttempt.current;
+      return (result) => {
+        if (installAttempt.current === attempt && currentEngineState() === "broken") {
+          setAgentsResult({ projectId, result });
+        }
+      };
+    }} onInstallRunning={(running) => {
       if (running) { setAgentsResult(null); setHeld("agents"); }
     }} />,
   };

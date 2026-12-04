@@ -125,7 +125,7 @@ function EngineFacts({ p }: { p: SetupPlan }) {
 /** `guided` (the setup flow): the plan is read as soon as the sheet shows (reading it changes nothing), so installing is
  * one click; the sheet says in a sentence what will be added, and the exact command, hash and file lists are under
  * Details, there before the click. `label` names the button. Settings leaves both out and shows everything. */
-export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], skillsToRestore = [], chooseAgentFirst = false, planRevision = 0, placementPending = false, onPlacementPending, onInstallRunning, onCompleted }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; skillsToRestore?: string[]; chooseAgentFirst?: boolean; planRevision?: number | string; placementPending?: boolean; onPlacementPending?: (pending: boolean) => void; onInstallRunning?: (running: boolean) => void; onCompleted?: (result: InstallResult) => void }) {
+export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], skillsToRestore = [], chooseAgentFirst = false, planRevision = 0, placementPending = false, onPlacementPending, onInstallRunning, captureResult }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; skillsToRestore?: string[]; chooseAgentFirst?: boolean; planRevision?: number | string; placementPending?: boolean; onPlacementPending?: (pending: boolean) => void; onInstallRunning?: (running: boolean) => void; captureResult?: () => (result: InstallResult) => void }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const [completed, setCompleted] = useState<{ plan: SetupPlan; report: RunReport } | null>(null);
   const [restoring, setRestoring] = useState(false);
@@ -165,6 +165,8 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
   }, [planRevision, s.at]);
   const install = async (p: SetupPlan) => {
     onInstallRunning?.(true);
+    const saveResult = captureResult?.();
+    let result: InstallResult | undefined;
     setCompleted(null);
     out.clear();
     setS({ at: "running", plan: p });
@@ -173,7 +175,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
       const report = parseSetupRun(await api.setupRun(row.id, token));
       const lines = await out.pull();
       if (report) {
-        onCompleted?.({ report, lines });
+        result = { report, lines };
         setCompleted({ plan: p, report });
         setS({ at: "done" });
       } else {
@@ -184,6 +186,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
       setS({ at: "error", detail: reason ?? problemDetail(e) });
     }
     await reload().finally(() => onInstallRunning?.(false));
+    if (result) saveResult?.(result);
   };
   const offerPlacement = async (kind: PlacedItem["kind"], name: string) => {
     setRestoring(true);
