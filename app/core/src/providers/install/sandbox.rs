@@ -1360,6 +1360,17 @@ fn clear_journal(data: &Path) {
     let _ = std::fs::remove_file(data.join(BACKUPS).join(JOURNAL));
 }
 
+fn read_journal(data: &Path) -> std::io::Result<Journal> {
+    let bytes = fsx::read_nofollow_capped(&data.join(BACKUPS).join(JOURNAL), ENGINE_CAP)?;
+    serde_json::from_slice(&bytes).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
+
+/// Scope of the current readable journal. Call while holding the sandbox consent slot.
+pub(crate) fn pending_recovery_guard_only(data: &Path) -> Option<bool> {
+    let journal = read_journal(data).ok()?;
+    Some(journal.guard_only && journal.blocks.as_slice() == [HOOKS_BLOCK])
+}
+
 /// Observe journal presence without reading or modifying it. Treat absence as authoritative only under the recovery slot.
 pub(crate) fn recovery_pending(data: &Path) -> Option<bool> {
     match std::fs::symlink_metadata(data.join(BACKUPS).join(JOURNAL)) {
@@ -1596,13 +1607,10 @@ pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() ->
     use std::os::unix::fs::OpenOptionsExt;
     let dir = data.join(BACKUPS);
     let unreadable = || Applied { guard_only: false, outcome: "broken", reason: Some("journal_unreadable"), backup: None, created_settings: false, doctor: None };
-    let bytes = match fsx::read_nofollow_capped(&dir.join(JOURNAL), ENGINE_CAP) {
-        Ok(bytes) => bytes,
+    let j = match read_journal(data) {
+        Ok(journal) => journal,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(_) => return Some(unreadable()),
-    };
-    let Ok(j) = serde_json::from_slice::<Journal>(&bytes) else {
-        return Some(unreadable());
     };
     let path = home.join(SETTINGS);
     let owner = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path).ok();

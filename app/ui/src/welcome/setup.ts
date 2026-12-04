@@ -80,8 +80,9 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
     (!COVERED.has(r.name) || (r.name === "vajra doctor" && m.steps.engine.ready && r.checked !== false)));
   if (f.sandboxRecoveryPending) {
     const preview = f.sandbox;
-    const guardOnlyBlocker = preview?.kind === "plan" && preview.recoveryPending === true &&
-      preview.recovered?.reason === "doctor_interrupted" && preview.recovered.guardOnly === true &&
+    const guardOnlyRecovery = preview?.recoveryGuardOnly ??
+      (preview?.recovered?.reason === "doctor_interrupted" && preview.recovered.guardOnly === true);
+    const guardOnlyBlocker = preview?.kind === "plan" && preview.recoveryPending === true && guardOnlyRecovery &&
       sbxRow?.ok === true && sbxRow.checked !== false && !preview.plan.blocks.includes("sandbox") &&
       (!last || last === "applied" || f.sandboxLastApply?.guardOnly === true);
     const summary = sandboxRecoveryNeedsRetry(f.sandboxRecovered) ? C.safety.recoveredBroken : C.safety.recoveryPending;

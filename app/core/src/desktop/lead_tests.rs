@@ -2303,6 +2303,43 @@ fn an_apply_cut_short_by_a_crash_is_finished_on_the_next_plan() {
 }
 
 #[test]
+fn a_busy_preview_reports_the_scope_of_a_readable_recovery_journal() {
+    use crate::providers::install::sandbox as sbx;
+    use sha2::Digest;
+
+    let t = Tmp::new();
+    let app = t.app();
+    let settings = sandbox_home(&t, None);
+    let sbx::Offer::Plan(prep) = sbx::plan(&t.home(), &t.data(), &sbx::Pinned::BUILT) else { panic!("plan") };
+    std::fs::write(&settings, &prep.after).unwrap();
+    let backups = t.data().join(sbx::BACKUPS);
+    std::fs::create_dir_all(&backups).unwrap();
+    let journal_path = backups.join(sbx::JOURNAL);
+    let journal = json!({
+        "after": crate::providers::install::plan::hex(&sha2::Sha256::digest(&prep.after)),
+        "before": null, "blocks": ["hooks"], "guard_only": true,
+    }).to_string();
+    std::fs::write(&journal_path, &journal).unwrap();
+
+    app.set_terminals_live(Arc::new(|| true));
+    let busy = app.sandbox_plan().unwrap();
+    assert_eq!(busy["busy"], true);
+    assert_eq!(busy["recovery_pending"], true);
+    assert_eq!(busy["recovery_guard_only"], true);
+    assert!(busy.get("recovered").is_none());
+    assert_eq!(std::fs::read_to_string(&journal_path).unwrap(), journal);
+    assert_eq!(std::fs::read(&settings).unwrap(), prep.after);
+
+    let _held = app.consents.begin(sbx::ID).unwrap();
+    assert!(app.sandbox_plan().unwrap().get("recovery_guard_only").is_none());
+    drop(_held);
+    std::fs::write(journal_path, "unreadable").unwrap();
+    let unknown = app.sandbox_plan().unwrap();
+    assert_eq!(unknown["recovery_pending"], true);
+    assert!(unknown.get("recovery_guard_only").is_none());
+}
+
+#[test]
 fn sandbox_preview_serializes_its_settings_and_journal_reads_with_guard_apply() {
     use std::sync::mpsc;
     use std::time::Duration;

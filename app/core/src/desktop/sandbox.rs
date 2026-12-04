@@ -72,6 +72,11 @@ impl App {
         // Without the slot, presence is useful evidence but absence cannot confirm the preview is settled.
         let pending = sandbox::recovery_pending(&self.data).filter(|pending| *pending || slot.is_some());
         out["recovery_pending"] = json!(pending);
+        if slot.is_some() && pending == Some(true)
+            && let Some(guard_only) = sandbox::pending_recovery_guard_only(&self.data)
+        {
+            out["recovery_guard_only"] = json!(guard_only);
+        }
         Ok(out)
     }
 
