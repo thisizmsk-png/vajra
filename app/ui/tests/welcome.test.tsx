@@ -13,6 +13,7 @@ import type { EngineRow } from "../src/setupContract";
 import { Shell } from "../src/Shell";
 import { CheckList, CheckRow } from "../src/welcome/CheckRow";
 import { derive } from "../src/welcome/model";
+import { noteSandboxApply } from "../src/welcome/facts";
 import type { AgentInfo, Inputs } from "../src/welcome/model";
 import { toolsOf } from "../src/welcome/setup";
 import { S } from "../strings";
@@ -535,17 +536,18 @@ describe("setup: the engine, safety and agents steps", () => {
   });
 
   it.each([
-    { guardReady: true, unread: false },
-    { guardReady: false, unread: false },
-    { guardReady: false, unread: true },
-  ])("handles a missing sandbox policy with guard readiness $guardReady and unread hooks $unread", async ({ guardReady, unread }) => {
+    { guardReady: true, unread: false, missingHooks: false },
+    { guardReady: true, unread: false, missingHooks: true },
+    { guardReady: false, unread: false, missingHooks: false },
+    { guardReady: false, unread: true, missingHooks: false },
+  ])("handles missing engine assets with guard readiness $guardReady, unread hooks $unread, and missing hook files $missingHooks", async ({ guardReady, unread, missingHooks }) => {
     const repair = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [
       { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] },
     ] } };
     let repaired = guardReady;
     boot({ ...ALL_READY, extra: {
       preflight: () => ({ rows: repaired ? GIT_OK : [...GIT_OK.slice(0, 2), { ...HOOKS_OFF, checked: !unread }], start_enabled: repaired }),
-      sandbox_plan: (args?: Record<string, unknown>) => args?.guardOnly ? (repaired ? SBX_ON : repair) : SBX_NO_ENGINE,
+      sandbox_plan: (args?: Record<string, unknown>) => args?.guardOnly && !missingHooks ? (repaired ? SBX_ON : repair) : SBX_NO_ENGINE,
       sandbox_consent: { token: "t".repeat(32) },
       sandbox_apply: () => {
         repaired = true;
@@ -565,7 +567,7 @@ describe("setup: the engine, safety and agents steps", () => {
       expect(f.calls.find((call) => call.cmd === "sandbox_apply")?.args?.projectId).toBe(P);
       fireEvent.click(await screen.findByRole("button", { name: W.safety.reviewSandbox }));
     }
-    expect(await screen.findByText(W.safety.missingPolicy)).toBeTruthy();
+    expect(await screen.findByText(W.safety.missingAssets)).toBeTruthy();
     expect(screen.getByRole("button", { name: W.retry })).toBeTruthy();
   });
 
@@ -1131,6 +1133,12 @@ describe("setup: beside the Director-General's chat, never in place of it", () =
     expect(await screen.findByText(S.dg.setup.next.safety)).toBeTruthy();
     const card = await screen.findByRole("article", { name: S.dg.proposal });
     expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled") === "true").toBe(sandbox !== "configured");
+    if (sandbox === "configured") {
+      act(() => noteSandboxApply({ outcome: "rolled_back", reason: "doctor_failed", backup: null, doctor: null }, true));
+      expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).not.toBe("true");
+      act(() => noteSandboxApply({ outcome: "rolled_back", reason: "doctor_failed", backup: null, doctor: null }, false));
+      expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).toBe("true");
+    }
     if (guardUnread) {
       goto(`#/p/${P}/launch?setup=1`);
       await openSafety();

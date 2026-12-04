@@ -301,6 +301,20 @@ describe("the sandbox sheet", () => {
     expect(ipc.calls.map((c) => c.cmd)).toEqual(["sandbox_plan", "sandbox_plan"]);
   });
 
+  it("reviews a fresh guard plan after linked settings are replaced", async () => {
+    let linked = true;
+    const guardPlan = { ...PLAN, plan: { ...PLAN.plan,
+      changes: [{ block: "hooks", path: "hooks.PostToolUse", op: "set", after: [] }] } };
+    const ipc = fakeIpc({ sandbox_plan: () => linked ? { schema: "vajra.sandbox_plan/1", manual: "settings_link" } : guardPlan });
+    setTransport(ipc.transport);
+    render(<SandboxSheet start guardOnly guardProjectId="project-a" />);
+    expect(await screen.findByText(C.manual.settings_link)).toBeTruthy();
+    linked = false;
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    expect(await screen.findByRole("button", { name: C.apply })).toBeTruthy();
+    expect(ipc.calls.map(({ args }) => args?.projectId)).toEqual(["project-a", "project-a"]);
+  });
+
   it("explains a manual answer in words", async () => {
     sheet({ sandbox_plan: { schema: "vajra.sandbox_plan/1", manual: "settings_link" } });
     fireEvent.click(screen.getByRole("button", { name: C.review }));

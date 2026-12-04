@@ -93,7 +93,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
   if (s.at === "planning") return <LoadingRows rows={2} label={C.reviewing} />;
   if (s.at === "error") return <Problem title={C.failed} detail={s.detail} retry={plan} />;
   const recovered = (s.at === "manual" || s.at === "plan") && s.recovered ? <Recovered r={s.recovered} /> : null;
-  if (s.at === "manual") return <>{recovered}<Text variant="body-sm" muted>{C.manual[s.code] ?? C.manualOther}</Text></>;
+  if (s.at === "manual") return <>{recovered}<Text variant="body-sm" muted>{C.manual[s.code] ?? C.manualOther}</Text>{guardOnly && <Button size="sm" onClick={plan}>{C.review}</Button>}</>;
   const p = s.plan;
   const settingsChanged = s.at === "done" && s.result.reason === "settings_changed";
   const canReviewAgain = settingsChanged || (guardOnly && s.at === "done" && (s.result.outcome === "rolled_back" || s.result.outcome === "not_active"));

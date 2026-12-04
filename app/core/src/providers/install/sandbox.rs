@@ -737,24 +737,29 @@ fn check_setup_project_hooks_with(home: &Path, cwd: &Path, version: impl FnOnce(
 }
 
 const MANAGED_GUARD_KEYS: [&str; 3] = [
-    MANAGED_HOOKS_ONLY, "disableAllHooks", "strictPluginOnlyCustomization",
+    MANAGED_HOOKS_ONLY, "disableAllHooks", CUSTOMIZATION_LOCK,
 ];
 const MANAGED_HOOKS_ONLY: &str = "allowManagedHooksOnly";
 const POLICY_HELPER: &str = "policyHelper";
 const MANAGED_SOURCES_BEHAVIOR: &str = "managedSourcesBehavior";
+const CUSTOMIZATION_LOCK: &str = "strictPluginOnlyCustomization";
 
-fn managed_value_restricts_guard(key: &str, value: &Value, accepts_boolean_strings: bool) -> bool {
+fn malformed_customization_lock(value: &Value) -> bool {
+    !matches!(value, Value::Null | Value::Bool(_) | Value::Array(_))
+}
+
+fn managed_value_restricts_guard(key: &str, value: &Value, modern_policy: Option<bool>) -> bool {
     match key {
         "disableAllHooks" => value.as_bool() == Some(true),
         POLICY_HELPER => value.get("path").is_some_and(Value::is_string)
             && value.get("timeoutMs").is_none_or(|v| v.as_u64().is_some_and(|ms| ms >= 1000))
             && value.get("refreshIntervalMs").is_none_or(|v| v.as_u64().is_some_and(|ms| ms == 0 || ms >= 60_000)),
-        MANAGED_HOOKS_ONLY if accepts_boolean_strings && value.as_str() == Some("false") => false,
-        "strictPluginOnlyCustomization" => match value {
+        MANAGED_HOOKS_ONLY if modern_policy == Some(true) && value.as_str() == Some("false") => false,
+        CUSTOMIZATION_LOCK => match value {
             Value::Null => false,
             Value::Bool(active) => *active,
             Value::Array(surfaces) => surfaces.iter().any(|surface| surface.as_str().is_none_or(|name| name == "hooks")),
-            _ => true,
+            _ => modern_policy != Some(false),
         },
         _ => !value.is_null() && value != &Value::Bool(false),
     }
@@ -775,7 +780,7 @@ pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<ManagedGuard, Se
 
 fn has_managed_policy(settings: &Map<String, Value>) -> bool {
     settings.iter().any(|(key, value)| !value.is_null() && key != MANAGED_SOURCES_BEHAVIOR && key != "wslInheritsWindowsSettings"
-        && (key != POLICY_HELPER || managed_value_restricts_guard(POLICY_HELPER, value, false)))
+        && (key != POLICY_HELPER || managed_value_restricts_guard(POLICY_HELPER, value, None)))
 }
 
 #[derive(Default)]
@@ -829,17 +834,18 @@ fn managed_guard_from_sources(
     let sources = [(remote, remote_present), (&profile.guard, profile_present)];
     let highest = sources.into_iter().find(|(s, present)| *present || s.contains_key(MANAGED_SOURCES_BEHAVIOR)).map(|(s, _)| s);
     let requests_merge = highest.and_then(|s| s.get(MANAGED_SOURCES_BEHAVIOR)).and_then(Value::as_str) == Some("merge");
-    let has_quoted_false = [remote, &profile.guard, &file].iter().any(|source| {
+    let needs_version = [remote, &profile.guard, &file].iter().any(|source| {
         source.get(MANAGED_HOOKS_ONLY).and_then(Value::as_str) == Some("false")
+            || source.get(CUSTOMIZATION_LOCK).is_some_and(malformed_customization_lock)
     });
-    let version = (requests_merge || has_quoted_false).then(version).flatten();
+    let version = (requests_merge || needs_version).then(version).flatten();
     let merge = requests_merge && version.ok_or(())? >= (2, 1, 242);
-    let accepts_boolean_strings = version.is_some_and(|version| version >= (2, 1, 282));
+    let modern_policy = version.map(|version| version >= (2, 1, 282));
     let selected = sources.into_iter().find(|(_, present)| *present).map(|(s, _)| s);
-    let helper = |policy: &Map<String, Value>| policy.get(POLICY_HELPER).is_some_and(|value| managed_value_restricts_guard(POLICY_HELPER, value, false));
+    let helper = |policy: &Map<String, Value>| policy.get(POLICY_HELPER).is_some_and(|value| managed_value_restricts_guard(POLICY_HELPER, value, None));
     if !merge && let Some(selected) = selected {
         return Ok(ManagedGuard::from_policy(
-            managed_policy_restricts_guard(selected, accepts_boolean_strings) || (!remote_present && helper(selected)),
+            managed_policy_restricts_guard(selected, modern_policy) || (!remote_present && helper(selected)),
             selected.get(HOOKS_OFF).and_then(Value::as_bool),
         ));
     }
@@ -848,18 +854,18 @@ fn managed_guard_from_sources(
         return Ok(ManagedGuard::Restricted);
     }
     if !merge {
-        return Ok(ManagedGuard::from_policy(managed_policy_restricts_guard(&file, accepts_boolean_strings), file.get(HOOKS_OFF).and_then(Value::as_bool)));
+        return Ok(ManagedGuard::from_policy(managed_policy_restricts_guard(&file, modern_policy), file.get(HOOKS_OFF).and_then(Value::as_bool)));
     }
     let sources = [remote, &profile.guard, &file];
     let disable_all_hooks = sources.iter().filter_map(|source| source.get(HOOKS_OFF)).find_map(Value::as_bool);
     let restricted = MANAGED_GUARD_KEYS.into_iter().filter(|key| *key != HOOKS_OFF).any(|key| {
-        sources.iter().filter_map(|source| source.get(key)).any(|value| managed_value_restricts_guard(key, value, accepts_boolean_strings))
+        sources.iter().filter_map(|source| source.get(key)).any(|value| managed_value_restricts_guard(key, value, modern_policy))
     });
     Ok(ManagedGuard::from_policy(restricted, disable_all_hooks))
 }
 
-fn managed_policy_restricts_guard(policy: &Map<String, Value>, accepts_boolean_strings: bool) -> bool {
-    MANAGED_GUARD_KEYS.into_iter().any(|key| policy.get(key).is_some_and(|value| managed_value_restricts_guard(key, value, accepts_boolean_strings)))
+fn managed_policy_restricts_guard(policy: &Map<String, Value>, modern_policy: Option<bool>) -> bool {
+    MANAGED_GUARD_KEYS.into_iter().any(|key| policy.get(key).is_some_and(|value| managed_value_restricts_guard(key, value, modern_policy)))
 }
 
 fn file_guard_policy(system: &Path) -> Result<Map<String, Value>, ()> {
@@ -1056,7 +1062,7 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
                 } else if key == "disableAllHooks" {
                     // Claude Code drops an invalid hook-disable value, but the forced key still counts as policy.
                     Ok(Value::Null)
-                } else if key == "strictPluginOnlyCustomization" && CFGetTypeID(value) == CFArrayGetTypeID() {
+                } else if key == CUSTOMIZATION_LOCK && CFGetTypeID(value) == CFArrayGetTypeID() {
                     let hooks = CFStringCreateWithCString(std::ptr::null(), c"hooks".as_ptr(), 0x0800_0100);
                     let contains_hooks = hooks.is_null() || (0..CFArrayGetCount(value)).any(|i| {
                         let surface = CFArrayGetValueAtIndex(value, i);
@@ -1064,6 +1070,8 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
                     });
                     if !hooks.is_null() { CFRelease(hooks); }
                     Ok(Value::Bool(contains_hooks))
+                } else if key == CUSTOMIZATION_LOCK {
+                    Ok(Value::Object(Map::new()))
                 } else {
                     Ok(Value::Bool(true))
                 };

@@ -1317,7 +1317,7 @@ fn managed_guard_policy_uses_alphabetical_drop_ins_and_merges_lists() {
     std::fs::write(drop_ins.join("20-allow.json"), r#"{"disableAllHooks":false}"#).unwrap();
     std::fs::write(drop_ins.join("10-block.json"), r#"{"disableAllHooks":true}"#).unwrap();
     std::fs::write(drop_ins.join(".ignored.json"), r#"{"allowManagedHooksOnly":true}"#).unwrap();
-    let restricts = || file_guard_policy(&system).map(|policy| managed_policy_restricts_guard(&policy, false));
+    let restricts = || file_guard_policy(&system).map(|policy| managed_policy_restricts_guard(&policy, None));
     assert_eq!(restricts(), Ok(false));
     std::fs::write(drop_ins.join("15-surfaces.json"), r#"{"strictPluginOnlyCustomization":["hooks"]}"#).unwrap();
     std::fs::write(drop_ins.join("30-surfaces.json"), r#"{"strictPluginOnlyCustomization":["mcp"]}"#).unwrap();
@@ -1352,7 +1352,7 @@ fn empty_managed_files_are_empty_policy_but_malformed_files_fail() {
     std::fs::write(drop_ins.join("10-empty.json"), "").unwrap();
     assert_eq!(file_guard_policy(&h.root), Ok(Map::new()));
     std::fs::write(drop_ins.join("20-lock.json"), r#"{"disableAllHooks":true}"#).unwrap();
-    assert!(managed_policy_restricts_guard(&file_guard_policy(&h.root).unwrap(), false));
+    assert!(managed_policy_restricts_guard(&file_guard_policy(&h.root).unwrap(), None));
     std::fs::write(base, "{").unwrap();
     assert_eq!(file_guard_policy(&h.root), Err(()));
 }
@@ -1548,7 +1548,7 @@ fn managed_file_policy_skips_denied_reads_and_rejects_other_errors() {
     let read = |kind| file_guard_policy_with(&h.root, |path, remaining| {
         if path == base { Err(Error::from(kind)) } else { read_settings(path, Some(Map::new()), remaining) }
     });
-    assert!(managed_policy_restricts_guard(&read(ErrorKind::PermissionDenied).unwrap(), false));
+    assert!(managed_policy_restricts_guard(&read(ErrorKind::PermissionDenied).unwrap(), None));
     assert_eq!(read(ErrorKind::Other), Err(()));
     assert_eq!(file_guard_policy(&h.root), Err(()));
 
@@ -1598,7 +1598,7 @@ fn only_a_boolean_true_disables_hooks_in_managed_policy() {
         let document = json!({"disableAllHooks": value});
         std::fs::write(&base, document.to_string()).unwrap();
         let file = file_guard_policy(&h.root).unwrap();
-        assert_eq!(managed_policy_restricts_guard(&file, false), value == json!(true), "{value}");
+        assert_eq!(managed_policy_restricts_guard(&file, None), value == json!(true), "{value}");
     }
     let remote = json!({"managedSourcesBehavior": "merge", "disableAllHooks": "false"}).as_object().unwrap().clone();
     assert_eq!(managed_guard_from_sources(&remote, &ManagedProfile::default(), || Some((2, 1, 282)), || file_guard_policy(&h.root)), Ok(ManagedGuard::Restricted));
@@ -1607,15 +1607,30 @@ fn only_a_boolean_true_disables_hooks_in_managed_policy() {
 }
 
 #[test]
+fn malformed_customization_lock_uses_installed_claude_version() {
+    let profile = ManagedProfile {
+        guard: Map::from_iter([(CUSTOMIZATION_LOCK.into(), json!(42))]),
+        ..Default::default()
+    };
+    for (version, expected) in [
+        (Some((2, 1, 281)), ManagedGuard::Unspecified),
+        (Some((2, 1, 282)), ManagedGuard::Restricted),
+        (None, ManagedGuard::Restricted),
+    ] {
+        assert_eq!(managed_guard_from_sources(&Map::new(), &profile, || version, || Ok(Map::new())), Ok(expected));
+    }
+}
+
+#[test]
 fn managed_customization_locks_only_the_named_surfaces() {
     use serde_json::json;
     let key = "strictPluginOnlyCustomization";
     for value in [json!(true), json!(["mcp", "hooks"]), json!("true"), json!({}), json!([1])] {
-        assert!(managed_value_restricts_guard(key, &value, false), "{value}");
+        assert!(managed_value_restricts_guard(key, &value, None), "{value}");
     }
     for value in [json!(false), json!(null), json!([]), json!(["mcp", "future-surface"])] {
-        assert!(!managed_value_restricts_guard(key, &value, false), "{value}");
+        assert!(!managed_value_restricts_guard(key, &value, None), "{value}");
     }
-    assert!(!managed_value_restricts_guard("disableAllHooks", &json!(false), false));
-    assert!(managed_value_restricts_guard("disableAllHooks", &json!(true), false));
+    assert!(!managed_value_restricts_guard("disableAllHooks", &json!(false), None));
+    assert!(managed_value_restricts_guard("disableAllHooks", &json!(true), None));
 }
