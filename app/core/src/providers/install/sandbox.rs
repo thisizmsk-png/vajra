@@ -746,6 +746,9 @@ const MANAGED_SOURCES_BEHAVIOR: &str = "managedSourcesBehavior";
 fn managed_value_restricts_guard(key: &str, value: &Value, accepts_boolean_strings: bool) -> bool {
     match key {
         "disableAllHooks" => value.as_bool() == Some(true),
+        POLICY_HELPER => value.get("path").is_some_and(Value::is_string)
+            && value.get("timeoutMs").is_none_or(|v| v.as_u64().is_some_and(|ms| ms >= 1000))
+            && value.get("refreshIntervalMs").is_none_or(|v| v.as_u64().is_some_and(|ms| ms == 0 || ms >= 60_000)),
         MANAGED_HOOKS_ONLY if accepts_boolean_strings && value.as_str() == Some("false") => false,
         "strictPluginOnlyCustomization" => match value {
             Value::Null => false,
@@ -771,7 +774,8 @@ pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<ManagedGuard, Se
 }
 
 fn has_managed_policy(settings: &Map<String, Value>) -> bool {
-    settings.iter().any(|(key, value)| !value.is_null() && key != MANAGED_SOURCES_BEHAVIOR && key != "wslInheritsWindowsSettings")
+    settings.iter().any(|(key, value)| !value.is_null() && key != MANAGED_SOURCES_BEHAVIOR && key != "wslInheritsWindowsSettings"
+        && (key != POLICY_HELPER || managed_value_restricts_guard(POLICY_HELPER, value, false)))
 }
 
 #[derive(Default)]
@@ -932,6 +936,12 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
         fn CFBooleanGetTypeID() -> usize;
         fn CFBooleanGetValue(value: *const c_void) -> u8;
         fn CFStringGetTypeID() -> usize;
+        fn CFStringGetCString(value: *const c_void, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
+        fn CFDictionaryGetTypeID() -> usize;
+        fn CFDictionaryGetValue(dict: *const c_void, key: *const c_void) -> *const c_void;
+        fn CFNumberGetTypeID() -> usize;
+        fn CFNumberIsFloatType(value: *const c_void) -> u8;
+        fn CFNumberGetValue(value: *const c_void, kind: isize, out: *mut c_void) -> u8;
         fn CFArrayGetTypeID() -> usize;
         fn CFArrayGetCount(value: *const c_void) -> isize;
         fn CFArrayGetValueAtIndex(value: *const c_void, index: isize) -> *const c_void;
@@ -945,7 +955,8 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
         let domain = CFStringCreateWithCString(std::ptr::null(), c"com.anthropic.claudecode".as_ptr(), 0x0800_0100);
         let mode = CFStringCreateWithCString(std::ptr::null(), c"managedSourcesBehavior".as_ptr(), 0x0800_0100);
         let wsl = CFStringCreateWithCString(std::ptr::null(), c"wslInheritsWindowsSettings".as_ptr(), 0x0800_0100);
-        let present = if domain.is_null() || mode.is_null() || wsl.is_null() {
+        let helper = CFStringCreateWithCString(std::ptr::null(), c"policyHelper".as_ptr(), 0x0800_0100);
+        let present = if domain.is_null() || mode.is_null() || wsl.is_null() || helper.is_null() {
             Err(())
         } else {
             Ok([kCFPreferencesCurrentUser, kCFPreferencesAnyUser].into_iter().any(|user| {
@@ -956,14 +967,14 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
                     }
                     let forced = (0..CFArrayGetCount(keys)).any(|i| {
                         let key = CFArrayGetValueAtIndex(keys, i);
-                        CFEqual(key, mode) == 0 && CFEqual(key, wsl) == 0 && CFPreferencesAppValueIsForced(key, domain) != 0
+                        CFEqual(key, mode) == 0 && CFEqual(key, wsl) == 0 && CFEqual(key, helper) == 0 && CFPreferencesAppValueIsForced(key, domain) != 0
                     });
                     CFRelease(keys);
                     forced
                 })
             }))
         };
-        for value in [domain, mode, wsl].into_iter().filter(|value| !value.is_null()) {
+        for value in [domain, mode, wsl, helper].into_iter().filter(|value| !value.is_null()) {
             CFRelease(value);
         }
         present?
@@ -984,6 +995,42 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
                 let value = CFPreferencesCopyAppValue(name, domain);
                 let settings_value = if value.is_null() {
                     Err(())
+                } else if key == POLICY_HELPER {
+                    (|| {
+                        if CFGetTypeID(value) != CFDictionaryGetTypeID() {
+                            return Ok(Value::Null);
+                        }
+                        let field = |name: &std::ffi::CStr| {
+                            let name = CFStringCreateWithCString(std::ptr::null(), name.as_ptr(), 0x0800_0100);
+                            if name.is_null() { return Err(()); }
+                            let field = CFDictionaryGetValue(value, name);
+                            CFRelease(name);
+                            Ok(field)
+                        };
+                        let path = field(c"path")?;
+                        if path.is_null() || CFGetTypeID(path) != CFStringGetTypeID() {
+                            return Ok(Value::Null);
+                        }
+                        let mut bytes = [0; 4096];
+                        if CFStringGetCString(path, bytes.as_mut_ptr(), bytes.len() as isize, 0x0800_0100) == 0 {
+                            return Err(());
+                        }
+                        let path = std::ffi::CStr::from_ptr(bytes.as_ptr()).to_str().map_err(|_| ())?;
+                        let mut helper = Map::from_iter([("path".into(), Value::String(path.into()))]);
+                        for (key, name) in [("timeoutMs", c"timeoutMs"), ("refreshIntervalMs", c"refreshIntervalMs")] {
+                            let field = field(name)?;
+                            if field.is_null() { continue; }
+                            let mut number = 0_i64;
+                            // kCFNumberSInt64Type.
+                            if CFGetTypeID(field) != CFNumberGetTypeID() || CFNumberIsFloatType(field) != 0
+                                || CFNumberGetValue(field, 4, (&mut number as *mut i64).cast()) == 0
+                            {
+                                return Ok(Value::Null);
+                            }
+                            helper.insert(key.into(), Value::from(number));
+                        }
+                        Ok(Value::Object(helper))
+                    })()
                 } else if key == MANAGED_SOURCES_BEHAVIOR {
                     let merge = CFStringCreateWithCString(std::ptr::null(), c"merge".as_ptr(), 0x0800_0100);
                     if merge.is_null() { Err(()) } else {

@@ -96,7 +96,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
   if (s.at === "manual") return <>{recovered}<Text variant="body-sm" muted>{C.manual[s.code] ?? C.manualOther}</Text></>;
   const p = s.plan;
   const settingsChanged = s.at === "done" && s.result.reason === "settings_changed";
-  const canReviewAgain = settingsChanged || (guardOnly && s.at === "done" && s.result.outcome === "rolled_back");
+  const canReviewAgain = settingsChanged || (guardOnly && s.at === "done" && (s.result.outcome === "rolled_back" || s.result.outcome === "not_active"));
   const reviewAgain = canReviewAgain && <Button size="sm" onClick={plan}>{C.review}</Button>;
   if (p.changes.length === 0) {
     // Nothing left to write. After an apply that did not land (`verify`), the rules can be in the file while this

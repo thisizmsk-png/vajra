@@ -1399,6 +1399,29 @@ fn a_profile_with_only_an_unrelated_forced_key_still_selects_the_profile() {
 }
 
 #[test]
+fn managed_guard_only_considers_helpers_with_a_valid_shape() {
+    let empty = Map::new();
+    for (helper, active) in [
+        (json!("/usr/local/bin/claude-policy"), false),
+        (json!({"timeoutMs": 1000}), false),
+        (json!({"path": 123}), false),
+        (json!({"path": "/usr/local/bin/claude-policy", "timeoutMs": 999}), false),
+        (json!({"path": "/usr/local/bin/claude-policy", "refreshIntervalMs": 1}), false),
+        (json!({"path": "/usr/local/bin/claude-policy"}), true),
+        (json!({"path": "/usr/local/bin/claude-policy", "timeoutMs": 1000, "refreshIntervalMs": 0}), true),
+    ] {
+        let policy = json!({"policyHelper": helper, "disableAllHooks": false}).as_object().unwrap().clone();
+        let expected = Ok(if active { ManagedGuard::Restricted } else { ManagedGuard::HooksEnabled });
+        let version = || panic!("helper shape does not require a version probe");
+        assert_eq!(managed_guard_from_sources(&empty, &ManagedProfile::default(), version, || Ok(policy.clone())), expected);
+        let profile = ManagedProfile { guard: policy, has_other_policy: false };
+        assert_eq!(managed_guard_from_sources(&empty, &profile, version, || Ok(Map::new())), expected);
+        let remote = json!({"model": "sonnet"}).as_object().unwrap().clone();
+        assert_eq!(managed_guard_from_sources(&remote, &profile, version, || Ok(Map::new())), Ok(ManagedGuard::Unspecified));
+    }
+}
+
+#[test]
 fn quoted_managed_hooks_only_false_requires_claude_2_1_282() {
     let empty = Map::new();
     for value in [json!("false"), json!("true"), json!("invalid"), json!(false)] {

@@ -229,6 +229,25 @@ describe("the sandbox sheet", () => {
     expect(ipc.calls.filter((c) => c.cmd === "sandbox_consent").map((c) => c.args?.hash)).toEqual([HASH, nextHash]);
   });
 
+  it("reviews an empty guard-only plan again after an interrupted Verify", async () => {
+    let attempts = 0;
+    const ipc = fakeIpc({
+      sandbox_plan: { ...PLAN, plan: { ...PLAN.plan, changes: [] } },
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => ++attempts === 1
+        ? { outcome: "not_active", reason: "nothing_to_change", guard_only: true, doctor: { active: false, hooks: false, exit: null, lines: [] } }
+        : { outcome: "applied", reason: "nothing_to_change", guard_only: true },
+    });
+    setTransport(ipc.transport);
+    render(<SandboxSheet start verify guardOnly guardProjectId="project-a" />);
+    fireEvent.click(await screen.findByRole("button", { name: C.verify }));
+    expect(await screen.findByText(C.outcome.not_active)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    fireEvent.click(await screen.findByRole("button", { name: C.verify }));
+    expect(await screen.findByText(C.guardApplied)).toBeTruthy();
+    expect(ipc.calls.filter((c) => c.cmd === "sandbox_plan").map((c) => c.args?.projectId)).toEqual(["project-a", "project-a"]);
+  });
+
   it("reviews a fresh guard-only plan in place when empty Verify detects a newer save", async () => {
     const nextHash = "cd".repeat(32);
     let changed = false;
