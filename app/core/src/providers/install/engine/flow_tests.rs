@@ -783,3 +783,55 @@ fn a_fifo_planted_as_the_lock_is_refused_without_hanging() {
     std::fs::remove_file(&lock).unwrap();
     assert!(!installing(&w.home), "no lock, no install");
 }
+
+#[test]
+fn a_lock_name_swapped_before_the_flock_is_not_held() {
+    // bhishma L2 on #311: another process renames a fresh file over the lock name between the open and the flock; a
+    // second instance would lock that new file and install at the same time.
+    let w = World::new("lock-swap", GOOD, "0.6.2");
+    let place = Place::open(&w.home, &w.data, place::uid()).unwrap();
+    let work = w.home.join(".claude").join(place::WORK);
+    let swap = work.clone();
+    BEFORE_FLOCK.with(|h| *h.borrow_mut() = Some(Box::new(move || {
+        std::fs::write(swap.join("other"), "").unwrap();
+        std::fs::rename(swap.join("other"), swap.join("lock")).unwrap();
+    })));
+    assert_eq!(lock(&place).map(drop), Err("setup_running"), "a lock on a file no longer at the name is not held");
+    assert!(lock(&place).map(drop).is_ok(), "with the name left alone the lock is taken");
+}
+
+#[test]
+fn a_link_in_place_of_the_install_folder_reads_as_installing() {
+    // bhishma L3 on #311: the probe opened the lock by full path, so a link in place of the work folder, pointing at a
+    // folder with an unheld lock, read "not installing" while the real install held its own lock.
+    let w = World::new("lock-link", GOOD, "0.6.2");
+    let place = Place::open(&w.home, &w.data, place::uid()).unwrap();
+    let held = lock(&place).unwrap();
+    let claude = w.home.join(".claude");
+    let decoy = w.home.join("decoy");
+    std::fs::create_dir_all(&decoy).unwrap();
+    std::fs::write(decoy.join("lock"), "").unwrap();
+    std::fs::rename(claude.join(place::WORK), w.home.join("moved")).unwrap();
+    std::os::unix::fs::symlink(&decoy, claude.join(place::WORK)).unwrap();
+    assert!(installing(&w.home), "a link as the install folder fails closed");
+    std::fs::remove_file(claude.join(place::WORK)).unwrap();
+    assert!(!installing(&w.home), "no install folder, no install");
+    std::fs::rename(w.home.join("moved"), claude.join(place::WORK)).unwrap();
+    assert!(installing(&w.home), "the held lock reads as installing");
+    drop(held);
+    assert!(!installing(&w.home));
+}
+
+#[test]
+fn a_linked_claude_folder_is_not_an_install_running() {
+    // Review P1 on #348: a dotfiles-style `.claude` link must not read as installing forever (it would block every Start).
+    // The install refuses to run under a linked `.claude`, so no install can hold a lock there.
+    let w = World::new("claude-link", GOOD, "0.6.2");
+    let real = w.home.join("dotfiles-claude");
+    std::fs::create_dir_all(real.join(place::WORK)).unwrap();
+    std::fs::write(real.join(place::WORK).join("lock"), "").unwrap();
+    let _ = std::fs::remove_dir_all(w.home.join(".claude"));
+    std::os::unix::fs::symlink(&real, w.home.join(".claude")).unwrap();
+    assert!(!installing(&w.home), "a linked .claude is not an install running");
+    assert!(Place::open(&w.home, &w.data, place::uid()).is_err(), "and no install runs under one");
+}
