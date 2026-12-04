@@ -164,7 +164,7 @@ fn parse(out: &[u8], common_config: bool) -> Option<(Vec<(String, String)>, Form
             fmt.extensions.push((name, v));
         } else if common_config && lower == "extensions.worktreeconfig" {
             fmt.worktree_config = true;
-        } else if common_config && lower == "core.worktree" {
+        } else if lower == "core.worktree" {
             fmt.worktree = Some(value.to_string());
         } else if entry.is_some() && lower.strip_prefix("remote.").is_some_and(|rest| rest.ends_with(".url")) {
             fmt.remote_urls.push(value.to_string());
@@ -300,12 +300,12 @@ fn discover(cwd: &Path) -> Result<Discovered, Output> {
     let top = real.ancestors().find(|a| std::fs::symlink_metadata(a.join(".git")).is_ok()).ok_or_else(none)?.to_path_buf();
     let named = |file: &Path, prefix: &str| -> Option<PathBuf> {
         let text = String::from_utf8(read_capped(file).ok()?).ok()?;
-        let line = text.lines().next()?;
-        let value = line.strip_prefix(prefix)?.trim();
+        // Git removes trailing CR and LF from both pointer files. Spaces are part of the path.
+        let value = text.strip_prefix(prefix)?.trim_end_matches(['\r', '\n']);
         (!value.is_empty()).then(|| PathBuf::from(value))
     };
     let dot = top.join(".git");
-    let gitdir = if dot.is_dir() { dot.clone() } else { top.join(named(&dot, "gitdir:").ok_or_else(none)?) };
+    let gitdir = if dot.is_dir() { dot.clone() } else { top.join(named(&dot, "gitdir: ").ok_or_else(none)?) };
     let gitdir = gitdir.canonicalize().ok().filter(|g| g.is_dir()).ok_or_else(none)?;
     let common = match std::fs::symlink_metadata(gitdir.join("commondir")) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => gitdir.clone(),
@@ -433,16 +433,17 @@ pub fn isolate(git: &Path, cwd: &Path, home: Option<&Path>, scratch: Option<&Pat
     let mut iso = Isolated { dir: dir.clone(), env: Vec::new() };
     let fail = |_| not_run("the private git dir could not be written", false);
     let (mut local, mut fmt) = read_local(git, &common.join("config"), home, &dir, deadline)?;
-    if fmt.worktree_config {
-        let (worktree, metadata) = read_local(git, &gitdir.join("config.worktree"), home, &dir, deadline)?;
-        local.extend(worktree);
+    let configured_root = if fmt.worktree_config {
+        let (settings, metadata) = read_local(git, &gitdir.join("config.worktree"), home, &dir, deadline)?;
+        local.extend(settings);
         fmt.remote_urls.extend(metadata.remote_urls);
-    }
-    // A work tree moved elsewhere (`core.worktree` in the repo config) would point the call at files the caller never
-    // named. It must name the top level found above (#299): an ancestor such as the home folder is refused too.
-    // Relative, it is relative to the git dir, as git reads it. Git applies the common config's `core.worktree` to the
-    // main checkout only (no `extensions.worktreeConfig` here), so a linked checkout is not held to it (Codex P2 on #347).
-    if let Some(wt) = fmt.worktree.as_ref().filter(|_| gitdir == common) {
+        metadata.worktree.or_else(|| fmt.worktree.take())
+    } else {
+        // With the extension disabled, the common root applies only to the main checkout.
+        fmt.worktree.take().filter(|_| gitdir == common)
+    };
+    // The effective root must name the discovered checkout. Git resolves relative values from the active git dir.
+    if let Some(wt) = configured_root {
         if gitdir.join(wt).canonicalize().ok().as_deref() != Some(top.as_path()) {
             return Err(not_run("the repository's work tree is not the folder asked about", false));
         }
