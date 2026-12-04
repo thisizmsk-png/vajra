@@ -8,6 +8,7 @@ import { Button, Kbd, Text } from "../../components/ui/base";
 import { S } from "../../strings";
 import { api } from "../ipc";
 import { useSavedFolder } from "../projects/current";
+import { useProjects } from "../projects/store";
 import { useRoute } from "../router";
 import { AgentsBody, ClaudeBody, Details, EngineBody, FolderBody, SafetyBody } from "./Bodies";
 import { CheckList, CheckRow } from "./CheckRow";
@@ -26,8 +27,11 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   // The folder is the project you are in, as the core saved it (the same read every screen makes). `justAdded` only
   // bridges the moment between a pick and the project list answering with it; it is never the source after that.
   const saved = useSavedFolder();
+  const { projects } = useProjects();
   const [justAdded, setJustAdded] = useState<Picked>(null);
-  const picked: Picked = justAdded && justAdded.id !== saved?.id ? justAdded : saved;
+  const confirmedAddition = justAdded !== null && projects.some((p) => p.registered && p.id === justAdded.id);
+  useEffect(() => { if (confirmedAddition) setJustAdded(null); }, [confirmedAddition]);
+  const picked: Picked = (confirmedAddition ? null : justAdded) ?? saved;
   const [addBusy, setAddBusy] = useState(false);
   const [addErr, setAddErr] = useState("");
   const [notGit, setNotGit] = useState(false);

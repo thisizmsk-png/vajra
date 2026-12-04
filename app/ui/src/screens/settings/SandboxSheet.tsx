@@ -96,7 +96,8 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
   if (s.at === "manual") return <>{recovered}<Text variant="body-sm" muted>{C.manual[s.code] ?? C.manualOther}</Text></>;
   const p = s.plan;
   const settingsChanged = s.at === "done" && s.result.reason === "settings_changed";
-  const reviewChanged = settingsChanged && <Button size="sm" onClick={plan}>{C.review}</Button>;
+  const canReviewAgain = settingsChanged || (guardOnly && s.at === "done" && s.result.outcome === "rolled_back");
+  const reviewAgain = canReviewAgain && <Button size="sm" onClick={plan}>{C.review}</Button>;
   if (p.changes.length === 0) {
     // Nothing left to write. After an apply that did not land (`verify`), the rules can be in the file while this
     // session still holds that failure: the same consented apply on the empty plan only re-runs the check, and an
@@ -119,7 +120,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
         )}
         {s.at === "applying" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.applying}</Text></p>}
         {s.at === "done" && <Result r={s.result} guardOnly={guardOnly} />}
-        {reviewChanged}
+        {reviewAgain}
       </>
     );
   }
@@ -178,7 +179,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
       )}
       {s.at === "applying" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.applying}</Text></p>}
       {s.at === "done" && <Result r={s.result} guardOnly={guardOnly} />}
-      {reviewChanged}
+      {reviewAgain}
     </section>
   );
 }

@@ -995,6 +995,25 @@ describe("setup: leaving and coming back never starts again", () => {
     expect(f.calls.some((call) => call.cmd === "preflight" && call.args?.mode === "setup" && call.args?.projectId === P)).toBe(true);
   });
 
+  it("checks the selected tab after the project list confirms a Welcome addition", async () => {
+    const other = { ...project, id: "p_01JC5X8Z3A9K2M4N6P7Q8R9S1T", name: "billing-api", root: REPOS[1].root };
+    let added = false;
+    boot({ ...ALL_READY, extra: {
+      project_add: () => { added = true; return { outcome: "created", project }; },
+      project_list: () => ({ projects: added ? [project, other] : [], skipped: 0, truncated: false }),
+      preflight: (args?: Record<string, unknown>) => args?.projectId === P
+        ? { rows: [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: false }
+        : { rows: GIT_OK, start_enabled: true },
+    } }, "#/launch");
+    await pickFirstRepo();
+    expect(await within(rowHead(W.safety.title)).findByText(W.safety.guardSummary)).toBeTruthy();
+    const tab = await screen.findByRole("link", { name: /billing-api/ });
+    goto(tab.getAttribute("href")!);
+    await waitFor(() => expect(f.calls.some((c) => c.cmd === "preflight" && c.args?.projectId === other.id)).toBe(true));
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(within(rowHead(W.folder.title)).getByText(other.name)).toBeTruthy();
+  });
+
   it("Board and back: the same steps are shown at once, nothing drops to Checking, and the step you had open is still open", async () => {
     boot({ login: "signed_out" });
     await pickFirstRepo();

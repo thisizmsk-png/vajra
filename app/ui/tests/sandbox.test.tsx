@@ -206,6 +206,29 @@ describe("the sandbox sheet", () => {
     expect(ipc.calls.filter((c) => c.cmd === "sandbox_plan").length).toBe(2);
   });
 
+  it("offers a fresh guard-only review after an interrupted Apply rolls back", async () => {
+    const nextHash = "cd".repeat(32);
+    let requests = 0;
+    const ipc = fakeIpc({
+      sandbox_plan: () => ({ ...PLAN, plan: { ...PLAN.plan, hash: requests++ === 0 ? HASH : nextHash,
+        changes: [{ block: "hooks", path: "hooks.PostToolUse", op: "set", after: [] }] } }),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: { outcome: "rolled_back", reason: "doctor_failed", guard_only: true, doctor: { active: false, hooks: false, exit: null, lines: [] } },
+    });
+    setTransport(ipc.transport);
+    render(<SandboxSheet start guardOnly guardProjectId="project-a" />);
+    fireEvent.click(await screen.findByRole("button", { name: C.apply }));
+    expect(await screen.findByText(C.outcome.rolled_back)).toBeTruthy();
+    expect(requests).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    const apply = await screen.findByRole("button", { name: C.apply });
+    expect(screen.queryByText(C.outcome.rolled_back)).toBeNull();
+    fireEvent.click(apply);
+    await screen.findByText(C.outcome.rolled_back);
+    expect(ipc.calls.filter((c) => c.cmd === "sandbox_plan").map((c) => c.args?.projectId)).toEqual(["project-a", "project-a"]);
+    expect(ipc.calls.filter((c) => c.cmd === "sandbox_consent").map((c) => c.args?.hash)).toEqual([HASH, nextHash]);
+  });
+
   it("reviews a fresh guard-only plan in place when empty Verify detects a newer save", async () => {
     const nextHash = "cd".repeat(32);
     let changed = false;
