@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button, Text } from "../../../components/ui/base";
 import { S } from "../../../strings";
-import { api } from "../../ipc";
+import { api, isIpcError } from "../../ipc";
 import { parseSetupList, parseSetupPlan, parseSetupRun } from "../../setupContract";
 import type { PlacedItem, RunReport, SetupList, SetupPlan, SetupRow } from "../../setupContract";
 import { LoadingRows, Problem, problemDetail } from "../states";
@@ -172,7 +172,8 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
         setS({ at: "error", detail: C.unreadable });
       }
     } catch (e) {
-      setS({ at: "error", detail: problemDetail(e) });
+      const reason = isIpcError(e) ? runReason(e.error, e.detail) : null;
+      setS({ at: "error", detail: reason ?? problemDetail(e) });
     }
     await reload().finally(() => onInstallRunning?.(false));
   };
@@ -260,10 +261,22 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
       {report.kept_skills.map((name) => <Text key={`s-${name}`} variant="body-sm">{C.engineKeptSkill(name)}</Text>)}
     </>
   );
+  // S17: the result in the app's own words (the version it put in place, or why it stopped), before any raw output.
+  const summary = report && runSummary(row.name, report);
+  const status = (
+    <p className="v-setup__status" role="status" aria-live="polite" aria-atomic="true">
+      {s.at === "running" && <Text as="span" variant="body-sm" muted>{C.running}</Text>}
+      {report && <Text as="span" variant="body-sm">{C.outcome[report.outcome] ?? C.outcome.broken}</Text>}
+      {summary && <><br /><Text as="span" variant="body-sm" muted>{summary}</Text></>}
+    </p>
+  );
+  // The installer's own text, only behind a disclosure: it can name internal ids and paths.
+  const output = (s.at === "running" || report) && out.lines.length > 0 && (
+    <pre className="v-setup__output" aria-label={C.output(row.name)}>{out.lines.join("\n")}</pre>
+  );
   const progress = (
     <>
-      {s.at === "running" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.running}</Text></p>}
-      {report && <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[report.outcome] ?? C.outcome.broken}</Text></p>}
+      {status}
       {report?.backup && <Text variant="body-sm" muted>{C.engineBackup(report.backup)}</Text>}
       {keptSkills}
     </>
@@ -288,9 +301,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
           <div className="v-wel__detailsbody">
             {facts}
             {noteLines}
-            {(s.at === "running" || report) && out.lines.length > 0 && (
-              <pre className="v-setup__output" aria-label={C.output(row.name)}>{out.lines.join("\n")}</pre>
-            )}
+            {output}
           </div>
         </details>
       </div>
@@ -310,17 +321,32 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
           <Text as="span" variant="body-sm" muted>{C.consentHint}</Text>
         </div>
       )}
-      {s.at === "running" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.running}</Text></p>}
-      {(s.at === "running" || report) && out.lines.length > 0 && (
-        <pre className="v-setup__output" aria-label={C.output(row.name)}>{out.lines.join("\n")}</pre>
-      )}
-      {report && <p className="v-setup__status" role="status"><Text as="span" variant="body-sm">{C.outcome[report.outcome] ?? C.outcome.broken}</Text></p>}
+      {status}
       {eng && report?.outcome === "installed" && <Text variant="body-sm" muted>{C.engineRestart}</Text>}
       {report?.backup && <Text variant="body-sm" muted>{C.engineBackup(report.backup)}</Text>}
       {keptSkills}
+      {output && (
+        <details className="v-wel__details">
+          <summary>{C.outputDetails}</summary>
+          <div className="v-wel__detailsbody">{output}</div>
+        </details>
+      )}
       {planning}
     </section>
   );
+}
+
+function runReason(code: string | null, detail?: string): string | null {
+  if (code === "engine_in_use" && detail === "a terminal is opening") return C.engineStarting;
+  const message = code === null ? null : C.runReason[code];
+  return typeof message === "string" ? message : null;
+}
+
+/** The app's one-line summary of a finished install: the version now in place, or why it stopped (by its reason code,
+ * else its exit code). Null when there is nothing to add to the outcome line. */
+function runSummary(name: string, r: RunReport): string | null {
+  if (r.outcome === "installed") return r.version ? C.doneVersion(name, r.version) : null;
+  return runReason(r.reason) ?? (r.exit !== null ? C.exitCode(r.exit) : null);
 }
 
 function Row({ row, reload }: { row: SetupRow; reload: () => Promise<void> }) {

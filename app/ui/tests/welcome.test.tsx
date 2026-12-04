@@ -290,7 +290,7 @@ describe("setup: Claude Code, an obvious Sign in that turns Ready by itself", ()
 
 describe("setup: the engine, safety and agents steps", () => {
   it("engine: ONE click installs. The plan is read for you, the button is primary, and the command and hash are behind Details", async () => {
-    boot({ extra: { setup_consent: { schema: "vajra.setup_consent/1", token: "t".repeat(32) }, setup_run: { schema: "vajra.setup_run/1", report: { outcome: "installed", reason: null, exit: 0, backup: null } } } });
+    boot({ extra: { setup_consent: { schema: "vajra.setup_consent/1", token: "t".repeat(32) }, setup_run: { schema: "vajra.setup_run/1", report: { outcome: "installed", reason: null, exit: 0, backup: null, version: "0.6.2" } } } });
     await pickFirstRepo();
     await waitFor(() => expect(isOpen(W.engine.title)).toBe(true));
     const region = screen.getByRole("region", { name: new RegExp(W.engine.title) });
@@ -305,16 +305,42 @@ describe("setup: the engine, safety and agents steps", () => {
       expect(within(region).getByText(exact).closest("details")).not.toBeNull();
     }
     expect(f.calls.some((c) => c.cmd === "setup_consent" || c.cmd === "setup_run")).toBe(false);
-    world.engine = engineRow(true);
+    world.engine = engineRow(true, { one_click: false });
     world.sandbox = SBX_OFF;
     fireEvent.click(install);
     await waitFor(() => expect(count("setup_run")).toBe(1));
     // The consent is for exactly the plan that was shown.
     expect(f.calls.find((c) => c.cmd === "setup_consent")?.args).toEqual({ id: "engine", hash: "cd".repeat(32) });
-    // The engine turns Ready by itself. Safety still requires the sandbox.
+    // The step turns Ready by itself and retains the report until the user moves.
     await waitFor(() => expect(within(rowHead(W.engine.title)).getByText(W.word.pass)).toBeTruthy());
+    expect(isOpen(W.engine.title)).toBe(true);
+    expect(isOpen(W.safety.title)).toBe(false);
     await waitFor(() => expect(within(rowHead(W.safety.title)).getByText(W.safety.offSummary)).toBeTruthy());
     expect(screen.queryByText(W.readyLine)).toBeNull();
+    const version = S.setup.doneVersion(W.engine.title, "0.6.2");
+    expect(await within(region).findByText(version)).toBeTruthy();
+    fireEvent.click(rowHead(W.safety.title));
+    await waitFor(() => expect(isOpen(W.safety.title)).toBe(true));
+    expect(screen.queryByText(version)).toBeNull();
+  });
+
+  it("does not reopen the Engine sheet when an install finishes after the user opens Safety", async () => {
+    const result = { report: { outcome: "installed", reason: null, exit: 0, version: "0.6.2" } };
+    let finish!: (value: typeof result) => void;
+    const run = new Promise<typeof result>((resolve) => { finish = resolve; });
+    boot({ extra: { setup_consent: { token: "t".repeat(32) }, setup_run: () => run } });
+    await pickFirstRepo();
+    fireEvent.click(await screen.findByRole("button", { name: S.setup.engineVerb.fresh }));
+    await waitFor(() => expect(count("setup_run")).toBe(1));
+    fireEvent.click(rowHead(W.safety.title));
+    expect(isOpen(W.safety.title)).toBe(true);
+    expect(isOpen(W.engine.title)).toBe(false);
+    world.engine = engineRow(true, { one_click: false });
+    world.sandbox = SBX_OFF;
+    finish(result);
+    await waitFor(() => expect(within(rowHead(W.engine.title)).getByText(W.word.pass)).toBeTruthy());
+    expect(isOpen(W.engine.title)).toBe(false);
+    expect(isOpen(W.safety.title)).toBe(true);
   });
 
   it("engine, a build that cannot install it: says so, and the Terminal way is behind Details, never a step to follow", async () => {
@@ -1389,6 +1415,41 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(within(rowHead(W.agents.title)).getByText(W.agents.missingSummary(1))).toBeTruthy();
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
     expect(screen.queryByRole("button", { name: W.agents.add })).toBeNull();
+  });
+
+  it("keeps the Add missing agents result open after refresh until the user closes the step", async () => {
+    const result = { report: { outcome: "installed", reason: null, exit: 0, version: "0.6.2" } };
+    let finish!: (value: typeof result) => void;
+    const run = new Promise<typeof result>((resolve) => { finish = resolve; });
+    boot({
+      engine: engineRow(true, { agents_missing: 1 }), sandbox: SBX_ON,
+      extra: {
+        setup_consent: { token: "t".repeat(32) },
+        setup_run: () => run,
+        tail: { lines: [{ seq: 1, text: "Added the missing agent" }] },
+      },
+    });
+    await pickFirstRepo();
+    fireEvent.click(await screen.findByRole("button", { name: W.agents.add }));
+    await waitFor(() => expect(count("setup_run")).toBe(1));
+    world.engine = engineRow(false, { state: "installing", one_click: false });
+    await focusWindow();
+    expect(await within(rowHead(W.engine.title)).findByText(W.engine.installingSummary)).toBeTruthy();
+    expect(isOpen(W.agents.title)).toBe(true);
+    expect(isOpen(W.engine.title)).toBe(false);
+    world.engine = engineRow(true, { agents_missing: 0, one_click: false });
+    finish(result);
+    await waitFor(() => expect(within(rowHead(W.agents.title)).getByText(W.word.pass)).toBeTruthy());
+    expect(isOpen(W.agents.title)).toBe(true);
+    const region = within(screen.getByRole("region", { name: new RegExp(W.agents.title) }));
+    const version = S.setup.doneVersion(W.engine.title, "0.6.2");
+    expect(within(region.getByRole("status")).getByText(version)).toBeTruthy();
+    const output = region.getByLabelText(S.setup.output(W.engine.title));
+    expect(output.textContent).toContain("Added the missing agent");
+    expect(output.closest("details")?.open).toBe(false);
+    fireEvent.click(rowHead(W.agents.title));
+    expect(isOpen(W.agents.title)).toBe(false);
+    expect(screen.queryByText(version)).toBeNull();
   });
 
   it("all five ready: every step is closed, one line says so, and the way on is the Director-General", async () => {

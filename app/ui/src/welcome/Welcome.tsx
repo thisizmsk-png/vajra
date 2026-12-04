@@ -48,10 +48,9 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   useRefreshOnReturn(!done);
 
   // The step that needs you is open. Opening or closing one by hand holds until the blocker moves on.
-  // A step that has just shown a result (the safety change's check) stays open until you move, so the result is not
-  // swept away by the next step opening.
+  // Keep the active install and its result open until the user moves to another step.
   const [held, setHeld] = useState<StepId | null>(null);
-  const releaseAgents = m.steps.agents.ready || f.setup?.engine.state === "broken";
+  const releaseAgents = f.setup?.engine.state === "broken";
   const heldStep = held === "agents" && releaseAgents ? null : held;
   const open = heldStep ?? (manual && manual.at === m.first ? manual.id : m.first);
   useEffect(() => {
@@ -106,7 +105,7 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   const body: Record<StepId, JSX.Element> = {
     folder: <FolderBody repos={f.repos} picked={picked} onUse={(p) => void use(p)} busy={addBusy} error={addErr} onLookAgain={() => scanRepos(true)} />,
     claude: <ClaudeBody agents={agents} tools={toolsOf(f.pre)} error={f.setupError} reload={refreshFacts} onInstallTools={() => api.installDevTools().then(() => C.claude.toolsStarted)} />,
-    engine: <EngineBody engine={engine} reload={refreshFacts} />,
+    engine: <EngineBody engine={engine} reload={refreshFacts} onInstallRunning={(running) => { if (running) setHeld("engine"); }} />,
     safety: <SafetyBody sandbox={sandbox} hasSandboxChanges={f.sandbox?.kind === "plan" && f.sandbox.plan.blocks.includes("sandbox")} missingSafetyAssets={engine?.installed === true && f.sandbox?.kind === "manual" && f.sandbox.code === "engine_missing"} warnings={f.sandbox?.kind === "plan" ? f.sandbox.plan.warnings : undefined} guardOff={m.guardOff} guardCheck={m.guardCheck} sandboxCheck={m.sandboxCheck} manualRepair={manualRepair} guardCheckDetail={unreadSettings || manualRepair || doctorError} failedHooks={failedHooks} projectId={picked?.id} recovered={f.sandboxRecovered} recoveryPending={f.sandboxRecoveryPending} last={f.sandboxLastApply} reload={refreshFacts} onApplied={(r, guardOnly) => { noteSandboxApply(r, guardOnly); setHeld("safety"); }} />,
     agents: <AgentsBody engine={engine} reload={refreshFacts} onInstallRunning={(running) => { if (running) setHeld("agents"); }} />,
   };

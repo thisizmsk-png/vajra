@@ -296,11 +296,12 @@ export function SafetyBody({ sandbox, hasSandboxChanges, missingSafetyAssets, wa
 /* ---- 5. Agents ------------------------------------------------------------------------------------------------------ */
 
 export function AgentsBody({ engine, reload, onInstallRunning }: { engine: EngineRow | null; reload: () => Promise<void>; onInstallRunning: (running: boolean) => void }) {
+  const [started, setStarted] = useState(false);
   if (!engine) return <Text variant="body-sm" muted>{C.checking}</Text>;
   const manualRestore = engine.required_agents_manual_restore ?? engine.agents_manual_restore;
   if (manualRestore?.length) return <ManualRestore names={manualRestore} />;
   const missing = engine.installed && (engine.agents_missing ?? 0) > 0;
-  if (!missing) return <Text variant="body-sm" muted>{C.agents.why}</Text>;
+  if (!missing && !started) return <Text variant="body-sm" muted>{C.agents.why}</Text>;
   // The same consented install as the engine step: it adds what is absent and replaces nothing.
-  return <EngineBody engine={engine} reload={reload} why={C.agents.missingWhy} label={C.agents.add} agentsStep onInstallRunning={onInstallRunning} />;
+  return <EngineBody engine={engine} reload={reload} why={missing ? C.agents.missingWhy : C.agents.why} label={C.agents.add} agentsStep onInstallRunning={(running) => { if (running) setStarted(true); onInstallRunning(running); }} />;
 }

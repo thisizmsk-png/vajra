@@ -4,6 +4,14 @@ type PingGroupKey = "decisions" | "questions" | "blocked";
 const PING_GROUP: Record<PingGroupKey, [one: string, many: string]> = { decisions: ["decision", "decisions"], questions: ["question", "questions"], blocked: ["blocked task", "blocked tasks"] };
 /** "a", "a and b", "a, b and c". */
 const andList = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+const SHELL_START_FAILED = "The shell could not start.";
+const ENGINE_PRELAUNCH_REASONS = {
+  engine_state_unsafe: "Something in ~/.claude/vajra isn't as the engine left it, so Vajra won't install over it. Check that folder, then plan again.",
+  workflows_link: "A Vajra workflow in ~/.claude/workflows is a link or has extra links, so Vajra won't overwrite it.",
+  no_space: "Not enough free disk space for the engine and its rollback copy.",
+  setup_running: "Another engine install is running.",
+  engine_in_use: "Finish any open run, even if it has no active workers, or close any open session or terminal before trying the engine install again.",
+};
 export const S = {
   dismiss: "Dismiss",
   cancel: "Cancel",
@@ -901,7 +909,7 @@ export const S = {
       bad_cwd: "This folder no longer exists.",
       too_many_terminals: "Too many terminals are open. Close one and try again.",
       shutting_down: "Vajra is quitting.",
-      spawn_failed: "The shell could not start.",
+      spawn_failed: SHELL_START_FAILED,
       no_terminal_transport: "Terminals are not available in this view.",
     } as Record<string, string>,
   },
@@ -1532,6 +1540,31 @@ export const S = {
     consentHint: "Installs exactly this. If anything changes before it runs, you'll be asked again.",
     running: "Installing",
     output: (name: string) => `${name} install output`,
+    // S17: the installer's own text stays behind this, so the sheet says the result in the app's words first.
+    outputDetails: "Installer output",
+    doneVersion: (name: string, version: string) => `${name} ${version} is in place.`,
+    exitCode: (code: number) => `The installer exited with code ${code}.`,
+    engineStarting: "A terminal may be opening or a run may be starting. Wait a moment. If a terminal opens or a run starts, close the terminal or finish the run before trying again.",
+    runReason: {
+      ...ENGINE_PRELAUNCH_REASONS,
+      spawn_failed: SHELL_START_FAILED,
+      install_failed: "The installer stopped with an error.",
+      install_timeout: "The installer ran too long and was stopped.",
+      closure_mismatch: "What it installed didn't match what was approved.",
+      not_installed: "The installer finished, but the program isn't there.",
+      not_detected: "The program was installed but isn't on your PATH.",
+      not_working: "The program was installed but doesn't start.",
+      plan_changed: "The install changed after you approved it, so it didn't run.",
+      consent_required: "This install needs a fresh approval. Choose Retry to review the current plan, then approve it again.",
+      tree_changed: "The engine's files changed while it was installing.",
+      not_signed: "The engine's own check didn't pass.",
+      target_changed: "The engine folder changed after you approved the install.",
+      rollback_failed: "Undoing it couldn't be confirmed.",
+      key_unsafe: "The engine's signing key isn't a safe file.",
+      key_rewritten: "The engine's signing key was replaced during the install.",
+      not_writable: "You can't write to ~/.claude.",
+      io: "A file couldn't be read or written.",
+    } as Record<string, string>,
     outcome: {
       installed: "Installed",
       failed: "The install failed. Nothing changed.",
@@ -1626,13 +1659,13 @@ export const S = {
       leftovers_kept: "Leftover folders from an earlier install stay in ~/.claude/.vajra-install. Nothing removes them.",
     } as Record<string, string>,
     engineManual: {
+      ...ENGINE_PRELAUNCH_REASONS,
       source_not_verified: "The one-click engine install hasn't had its security review yet. Run the command above in a terminal.",
       engine_not_bundled: "This build has no engine bundled. Run the command above in a terminal.",
       engine_not_pinned: "This build's engine isn't pinned, so it won't install it. Run the command above in a terminal.",
       engine_bundle_missing: "The bundled engine is missing from the app. Reinstall Vajra Desktop.",
       engine_bundle_mismatch: "The bundled engine doesn't match this build. Reinstall Vajra Desktop.",
       engine_bundle_malformed: "The bundled engine can't be read. Reinstall Vajra Desktop.",
-      engine_in_use: "A run, session or terminal is using the engine. Finish or close it, then plan again.",
       engine_needs_bash: "macOS is missing /bin/bash. Run the command above in a terminal.",
       engine_needs_jq: "The engine needs /usr/bin/jq, which macOS 15 and later include. Run the command above after installing jq.",
       engine_needs_openssl: "macOS is missing /usr/bin/openssl. Run the command above in a terminal.",
@@ -1641,9 +1674,7 @@ export const S = {
       engine_staging_not_writable: "Repair needs to stage the engine. Make sure ~/.claude/.vajra-install or its existing parent is writable, then check again.",
       workflows_link: "A Vajra workflow in ~/.claude/workflows is a link or has extra links, so Vajra won't overwrite it.",
       workflows_not_writable: "Repair needs to update Vajra workflows. Make sure ~/.claude/workflows or its existing parent is writable, then check again.",
-      no_space: "Not enough free disk space for the engine and its rollback copy.",
       not_writable: "You can't write to ~/.claude. Run the command above in a terminal.",
-      setup_running: "Another engine install is running.",
     } as Record<string, string>,
   },
   /** AC-3.4.10: turn on Claude Code's OS sandbox with the engine's policy, after the user reads the exact change. */
