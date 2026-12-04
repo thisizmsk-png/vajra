@@ -55,6 +55,8 @@ pub struct Limits {
     pub lead_retries: u32,
     /// The longest `await_any` wait.
     pub max_wait: Duration,
+    /// After the run ends, how long its record waits for killed tickets to end before it records what it has.
+    pub end_wait: Duration,
 }
 
 impl Default for Limits {
@@ -67,14 +69,13 @@ impl Default for Limits {
             lead_turn_budget: 200,
             lead_retries: 3,
             max_wait: Duration::from_secs(110),
+            end_wait: Duration::from_secs(60),
         }
     }
 }
 
 /// The first backoff after a retryable lead error; it doubles each time.
 const LEAD_BACKOFF: Duration = Duration::from_secs(5);
-/// After the run ends, how long its record waits for killed tickets to end before it records what it has.
-const RECORD_END_WAIT: Duration = Duration::from_secs(60);
 const MAX_REPORT: usize = 8 * 1024;
 const MAX_TITLE: usize = 300;
 const MAX_BRIEF: usize = 20_000;
@@ -876,7 +877,8 @@ impl RunProtocol {
             // record catches up here, apart from the lead.
             let p = self.clone();
             // No thread: record what has ended now, without waiting, so this caller never blocks (bhishma, #190).
-            if std::thread::Builder::new().name("vajra-record-end".into()).spawn(move || p.finish_record(RECORD_END_WAIT)).is_err() {
+            let wait = self.0.cfg.limits.end_wait;
+            if std::thread::Builder::new().name("vajra-record-end".into()).spawn(move || p.finish_record(wait)).is_err() {
                 self.finish_record(Duration::ZERO);
             }
         }
@@ -937,8 +939,14 @@ impl RunProtocol {
         let run = &self.0.cfg.run;
         let mut seen = Vec::new();
         for t in self.0.workers.run_tickets(run).into_iter().filter(|t| !t.replayed) {
-            let Some(tokens) = t.tokens.filter(|x| !x.is_empty()) else { continue };
             let task = t.id.strip_prefix(&format!("{run}.")).and_then(|r| r.rsplit_once(".r")).map_or(t.id.clone(), |(task, _)| task.to_string());
+            // #301 R5: a worker still running when the end wait ran out has stored no usage yet. Say so, so the run's
+            // total is read as missing that worker, never as complete.
+            if t.state != State::Ended && t.tokens.is_none_or(|x| x.is_empty()) {
+                self.log(LogKind::WorkerUnreported { task, ticket: t.id, why: "still running at the run's end".into() });
+                continue;
+            }
+            let Some(tokens) = t.tokens.filter(|x| !x.is_empty()) else { continue };
             self.log(LogKind::WorkerReceipt { task, ticket: t.id, tokens });
             seen.push(tokens);
         }
@@ -1917,7 +1925,7 @@ impl RunProtocol {
         let mut st = self.lock();
         if st.status.is_some() {
             // Bounded too: the end's own wait plus slack for its writes.
-            let deadline = Instant::now() + RECORD_END_WAIT + Duration::from_secs(30);
+            let deadline = Instant::now() + self.0.cfg.limits.end_wait + Duration::from_secs(30);
             while !st.record_done {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {

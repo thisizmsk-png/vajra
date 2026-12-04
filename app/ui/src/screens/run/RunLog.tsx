@@ -15,10 +15,17 @@ const NONE: Tokens = { fresh: null, cache_write: null, cache_read: null, output:
 const T = S.tokens;
 
 /** The run's token use, from its log's `worker_receipt` entries: the total, and one row per worker. Shown once the
- *  run has logged any; the total is the sum of the rows, as the core's `run_receipt` entry is. */
+ *  run has logged a receipt or an unreported worker. */
 export function RunTokens({ entries }: { entries: readonly RunLogEntry[] }) {
   const uses = workerUses(entries);
-  if (!uses.length) return null;
+  const missing = entries.filter((e) => e.kind === "worker_unreported" && e.body && typeof e.body === "object").map((e) => str((e.body as Record<string, unknown>).task));
+  if (!uses.length) {
+    return missing.length > 0 ? (
+      <Section title={T.title}>
+        <Text variant="body-sm">{T.unreported(missing.join(", "))}</Text>
+      </Section>
+    ) : null;
+  }
   const rows = addTokens(uses.map((u) => u.tokens));
   // The total is the one the core logged (the run_receipt entry, inside the signed record); the rows are only checked
   // against it. With no run_receipt yet (the run is live), the rows' sum is shown.
@@ -28,6 +35,7 @@ export function RunTokens({ entries }: { entries: readonly RunLogEntry[] }) {
   return (
     <Section title={T.title}>
       <Text variant="body-sm">{T.runTotal(tokensText(totalOf(total)), uses.length)}</Text>
+      {missing.length > 0 && <Text variant="body-sm">{T.unreported(missing.join(", "))}</Text>}
       {differs && <div role="alert"><Text variant="body-sm">{T.mismatch}</Text></div>}
       <Table
         caption={T.table}
@@ -98,6 +106,7 @@ export function what(e: RunLogEntry): string {
       return W.receipt(scope === "run" ? L.wholeRun : scope.replace(/^task:/, ""), str(b.model), tokens, `$${(num(b.usd_micros) / 1e6).toFixed(2)}`);
     }
     case "worker_receipt": return W.worker_receipt(str(b.task), tokensText(totalOf(parseTokens(b.tokens) ?? NONE)));
+    case "worker_unreported": return W.worker_unreported(str(b.task));
     case "run_receipt": return W.run_receipt(num(b.workers), tokensText(totalOf(parseTokens(b.tokens) ?? NONE)));
     case "anchored": return W.anchored(num(b.seq));
     case "recovered": return W.recovered(num(b.dropped_bytes), num(b.at_seq));
