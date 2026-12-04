@@ -731,7 +731,7 @@ impl App {
         let Some(row) = report["rows"].as_array_mut().and_then(|rows| rows.iter_mut().find(|row| row["name"] == "hooks registered")) else {
             return Ok(report);
         };
-        let hooks_enabled_override = match sandbox::setup_hooks_override(&self.home, project_id, &|id| self.setup_project_hooks_enabled(id)) {
+        let hooks_enabled_override = match sandbox::setup_hooks_override(&self.home, project_id, &|id| self.check_setup_project_hooks(id)) {
             Ok(enabled) => enabled,
             Err(error) => {
                 row["ok"] = json!(false);
@@ -758,7 +758,7 @@ impl App {
         Ok(report)
     }
 
-    fn setup_project_hooks_enabled(&self, id: &str) -> Result<bool, crate::providers::install::sandbox::SetupHookError> {
+    fn check_setup_project_hooks(&self, id: &str) -> Result<(), crate::providers::install::sandbox::SetupHookError> {
         let project = self.projects.get(id).map_err(|_| crate::providers::install::sandbox::SetupHookError { code: "project_hook_settings_unread", detail: "Could not read the selected project.".into() })?;
         crate::providers::install::sandbox::check_setup_project_hooks(&self.home, Path::new(&project.root))
     }

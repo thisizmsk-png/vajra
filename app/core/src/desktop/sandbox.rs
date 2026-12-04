@@ -31,7 +31,7 @@ impl App {
             return None;
         }
         let doctor = || self.sandbox_doctor();
-        let r = sandbox::recover_for_project(&self.home, &self.data, &doctor, &|id| self.setup_project_hooks_enabled(id))?;
+        let r = sandbox::recover_for_project(&self.home, &self.data, &doctor, &|id| self.check_setup_project_hooks(id))?;
         self.lead.forget_doctor();
         self.sandbox_audit(&r, None);
         Some(r)
@@ -91,7 +91,7 @@ impl App {
 
     fn sandbox_offer(&self, include_sandbox: bool, project_id: Option<&str>) -> Offer {
         sandbox::plan_for_project(&self.home, &self.data, &Pinned::BUILT, include_sandbox, project_id,
-            &|id| self.setup_project_hooks_enabled(id))
+            &|id| self.check_setup_project_hooks(id))
     }
 
     pub fn sandbox_apply_mode(&self, token: &str, include_sandbox: bool, project_id: Option<&str>) -> Res {
@@ -123,7 +123,7 @@ impl App {
         let now = crate::control::time::unix_ms(std::time::SystemTime::now());
         let doctor = || self.sandbox_doctor();
         let r = sandbox::apply_for_project(&self.home, &self.data, &prep, now, &doctor,
-            &|id| self.setup_project_hooks_enabled(id));
+            &|id| self.check_setup_project_hooks(id));
         // The Director-General reads the doctor again on its next ask.
         self.lead.forget_doctor();
         self.sandbox_audit(&r, Some(&prep));

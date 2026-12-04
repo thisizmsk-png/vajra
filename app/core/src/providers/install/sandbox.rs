@@ -519,14 +519,14 @@ pub fn plan(home: &Path, data: &Path, pin: &Pinned) -> Offer {
 }
 
 pub(crate) fn plan_with_sandbox(home: &Path, data: &Path, pin: &Pinned, include_sandbox: bool) -> Offer {
-    plan_for_project(home, data, pin, include_sandbox, None, &|_| Ok(false))
+    plan_for_project(home, data, pin, include_sandbox, None, &|_| Ok(()))
 }
 
-pub(crate) fn plan_for_project(home: &Path, data: &Path, pin: &Pinned, include_sandbox: bool, guard_project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> Result<bool, SetupHookError>) -> Offer {
+pub(crate) fn plan_for_project(home: &Path, data: &Path, pin: &Pinned, include_sandbox: bool, guard_project: Option<&str>, check_project_hooks: &dyn Fn(&str) -> Result<(), SetupHookError>) -> Offer {
     let hooks_override = if include_sandbox {
         false
     } else {
-        match setup_hooks_override(home, guard_project, project_enables_hooks) {
+        match setup_hooks_override(home, guard_project, check_project_hooks) {
             Ok(enabled) => enabled,
             Err(error) => return Offer::Manual(error.code),
         }
@@ -659,7 +659,7 @@ pub(crate) fn check_effective_hooks(home: &Path, hooks_enabled_override: bool) -
     let unread = || SetupHookError { code: "user_hook_settings_unread", detail: "Could not read the Claude Code settings to verify Vajra’s hooks. Check that the file contains valid JSON and is no larger than 1 MiB.".into() };
     let mut settings: Map<String, Value> = read_settings(&home.join(SETTINGS), None, &mut { SETTINGS_CAP }).map_err(|_| unread())?.unwrap_or_default();
     if !hooks_enabled_override && settings.get(HOOKS_OFF).is_some_and(|v| v != &Value::Bool(false) && !v.is_null()) {
-        return Err(SetupHookError { code: "user_hook_settings", detail: "Claude Code has disabled all hooks, including Vajra's guard.".into() });
+        return Err(SetupHookError { code: "user_hook_settings", detail: "Claude Code user settings have disabled all hooks, including Vajra's guard. Review the guard-only repair to enable them.".into() });
     }
     let expected: Value = serde_json::from_slice(Pinned::BUILT.hooks).expect("bundled Vajra hooks are JSON");
     let want = expected["hooks"].as_object().expect("bundled Vajra hooks contain event groups");
@@ -674,7 +674,7 @@ pub(crate) fn check_effective_hooks(home: &Path, hooks_enabled_override: bool) -
 
 /// Project-local overrides live at the main Git checkout, including launches from a subdirectory or linked worktree.
 /// Shared settings and any older local file come from the starting directory.
-pub(crate) fn check_setup_project_hooks(home: &Path, cwd: &Path) -> Result<bool, SetupHookError> {
+pub(crate) fn check_setup_project_hooks(home: &Path, cwd: &Path) -> Result<(), SetupHookError> {
     check_setup_project_hooks_with(home, cwd, installed_claude_version, project_root_owned)
 }
 
@@ -689,7 +689,7 @@ fn project_root_owned_by(root: &Path, uid: u32, owner: impl Fn(&Path) -> Option<
     [root, &root.join(".git"), &root.join(".claude")].into_iter().all(|path| owner(path) == Some(uid))
 }
 
-fn check_setup_project_hooks_with(home: &Path, cwd: &Path, version: impl FnOnce() -> Option<(u32, u32, u32)>, owns_root: impl FnOnce(&Path) -> bool) -> Result<bool, SetupHookError> {
+fn check_setup_project_hooks_with(home: &Path, cwd: &Path, version: impl FnOnce() -> Option<(u32, u32, u32)>, owns_root: impl FnOnce(&Path) -> bool) -> Result<(), SetupHookError> {
     let root = cwd.ancestors().find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok()).unwrap_or(cwd);
     let common = crate::projects::identity::git_common_dir(root);
     let local_root = common.as_deref().filter(|dir| dir.file_name().is_some_and(|name| name == ".git"))
@@ -722,11 +722,12 @@ fn check_setup_project_hooks_with(home: &Path, cwd: &Path, version: impl FnOnce(
         let policy: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|_| unread())?;
         match policy.get(HOOKS_OFF).and_then(Value::as_bool) {
             Some(true) => return Err(SetupHookError { code: "project_hook_settings", detail: format!("{} sets disableAllHooks to true. Set it to false or remove the setting, then check again.", path.display()) }),
-            Some(false) => return Ok(true),
+            // An enabling key shadows the lower project source, but JSON alone cannot establish Claude accepted it.
+            Some(false) => return Ok(()),
             None => {}
         }
     }
-    Ok(false)
+    Ok(())
 }
 
 const MANAGED_GUARD_KEYS: [&str; 3] = [
@@ -845,18 +846,33 @@ fn managed_policy_restricts_guard(policy: &Map<String, Value>) -> bool {
 }
 
 fn file_guard_policy(system: &Path) -> Result<Map<String, Value>, ()> {
+    file_guard_policy_with(system, |path, remaining| read_settings(path, Some(Map::new()), remaining))
+}
+
+fn file_guard_policy_with(
+    system: &Path,
+    mut read: impl FnMut(&Path, &mut u64) -> std::io::Result<Option<Map<String, Value>>>,
+) -> Result<Map<String, Value>, ()> {
+    use std::io::ErrorKind::PermissionDenied;
     let mut drop_ins = Vec::new();
     match std::fs::read_dir(system.join("managed-settings.d")) {
         Ok(entries) => {
             for entry in entries {
-                let entry = entry.map_err(|_| ())?;
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) if error.kind() == PermissionDenied => {
+                        drop_ins.clear();
+                        break;
+                    }
+                    Err(_) => return Err(()),
+                };
                 let name = entry.file_name();
                 if !name.as_encoded_bytes().starts_with(b".") && entry.path().extension().is_some_and(|ext| ext == "json") {
                     drop_ins.push(entry.path());
                 }
             }
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | PermissionDenied) => {}
         Err(_) => return Err(()),
     }
     drop_ins.sort();
@@ -864,7 +880,12 @@ fn file_guard_policy(system: &Path) -> Result<Map<String, Value>, ()> {
     let mut effective = Map::new();
     let mut remaining = SETTINGS_CAP;
     for path in std::iter::once(system.join("managed-settings.json")).chain(drop_ins) {
-        let Some(file) = read_settings(&path, Some(Map::new()), &mut remaining)? else { continue };
+        let file = match read(&path, &mut remaining) {
+            Ok(Some(file)) => file,
+            Ok(None) => continue,
+            Err(error) if error.kind() == PermissionDenied => continue,
+            Err(_) => return Err(()),
+        };
         for (key, value) in file.into_iter().filter(|(key, _)| MANAGED_GUARD_KEYS.contains(&key.as_str()) || key == MANAGED_SOURCES_BEHAVIOR || key == POLICY_HELPER) {
             if let (Some(Value::Array(earlier)), Value::Array(later)) = (effective.get_mut(&key), &value) {
                 for item in later {
@@ -996,26 +1017,26 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
     Ok(ManagedProfile::default())
 }
 
-fn read_settings<T: serde::de::DeserializeOwned>(path: &Path, empty_file: Option<T>, remaining: &mut u64) -> Result<Option<T>, ()> {
+fn read_settings<T: serde::de::DeserializeOwned>(path: &Path, empty_file: Option<T>, remaining: &mut u64) -> std::io::Result<Option<T>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
 
     let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(()),
+        Err(error) => return Err(error),
     };
-    let meta = file.metadata().map_err(|_| ())?;
+    let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > *remaining {
-        return Err(());
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "settings file is not regular or exceeds the read budget"));
     }
     let mut bytes = Vec::new();
-    file.take(*remaining + 1).read_to_end(&mut bytes).map_err(|_| ())?;
-    *remaining = remaining.checked_sub(bytes.len() as u64).ok_or(())?;
+    file.take(*remaining + 1).read_to_end(&mut bytes)?;
+    *remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "settings file exceeds the read budget"))?;
     if let Some(empty) = empty_file && bytes.is_empty() {
         return Ok(Some(empty));
     }
-    serde_json::from_slice(&bytes).map(Some).map_err(|_| ())
+    serde_json::from_slice(&bytes).map(Some).map_err(std::io::Error::from)
 }
 
 /// The doctor's verdict, then the settings file's own: with every hook turned off, the hooks verdict is false and a
@@ -1025,18 +1046,19 @@ pub(crate) struct SetupHookError {
     pub detail: String,
 }
 
-pub(crate) fn setup_hooks_override(home: &Path, project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> Result<bool, SetupHookError>) -> Result<bool, SetupHookError> {
+pub(crate) fn setup_hooks_override(home: &Path, project: Option<&str>, check_project_hooks: &dyn Fn(&str) -> Result<(), SetupHookError>) -> Result<bool, SetupHookError> {
     let managed = check_managed_worker_guard(home)?;
     if managed == ManagedGuard::HooksEnabled {
         return Ok(true);
     }
-    project.map_or(Ok(false), project_enables_hooks)
+    project.map_or(Ok(()), check_project_hooks)?;
+    Ok(false)
 }
 
-fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor, guard_only: bool, project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> Result<bool, SetupHookError>) -> Doctor {
+fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor, guard_only: bool, project: Option<&str>, check_project_hooks: &dyn Fn(&str) -> Result<(), SetupHookError>) -> Doctor {
     let mut d = doctor();
     let hooks_override = if guard_only {
-        match setup_hooks_override(home, project, project_enables_hooks) {
+        match setup_hooks_override(home, project, check_project_hooks) {
             Ok(enabled) => enabled,
             Err(error) => {
                 d.hooks = false;
@@ -1257,13 +1279,13 @@ thread_local! {
 /// Apply `prep`, already re-planned by the caller with the consented hash. `doctor` re-runs vajra-doctor.sh after the
 /// write; anything but a verdict confirming every block the plan changed rolls the file back.
 pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor) -> Applied {
-    apply_for_project(home, data, prep, now_ms, doctor, &|_| Ok(false))
+    apply_for_project(home, data, prep, now_ms, doctor, &|_| Ok(()))
 }
 
-pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor, project_enables_hooks: &dyn Fn(&str) -> Result<bool, SetupHookError>) -> Applied {
+pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor, check_project_hooks: &dyn Fn(&str) -> Result<(), SetupHookError>) -> Applied {
     let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { guard_only: !prep.include_sandbox, outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
     if prep.plan.changes.is_empty() {
-        let d = verdict(home, doctor, !prep.include_sandbox, prep.guard_project.as_deref(), project_enables_hooks);
+        let d = verdict(home, doctor, !prep.include_sandbox, prep.guard_project.as_deref(), check_project_hooks);
         // A guard-only plan attests to the matchers in the consented file, which the doctor does not check.
         if !prep.include_sandbox && !current(home).is_ok_and(|now| now.map(|(bytes, _)| bytes).as_deref() == prep.before.as_deref()) {
             return done("broken", Some("settings_changed"), &None, Some(d));
@@ -1337,7 +1359,7 @@ pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_m
         clear_journal(data);
         return done("broken", Some("settings_changed"), &saved, None);
     }
-    let d = verdict(home, doctor, !prep.include_sandbox, prep.guard_project.as_deref(), project_enables_hooks);
+    let d = verdict(home, doctor, !prep.include_sandbox, prep.guard_project.as_deref(), check_project_hooks);
     // L1b: the PASS speaks for the engine files the doctor ran; they must still be the ones the plan was checked
     // against, or the PASS proves nothing about this build's guard.
     let engine_ok = engine_unchanged(home, &prep.engine);
@@ -1360,10 +1382,10 @@ pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_m
 /// Otherwise the doctor decides, as it would have: confirmed keeps the change, anything else puts the old state back
 /// from the backup (checked against the journal's hash). The caller holds the apply's in-flight slot.
 pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<Applied> {
-    recover_for_project(home, data, doctor, &|_| Ok(false))
+    recover_for_project(home, data, doctor, &|_| Ok(()))
 }
 
-pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor, project_enables_hooks: &dyn Fn(&str) -> Result<bool, SetupHookError>) -> Option<Applied> {
+pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor, check_project_hooks: &dyn Fn(&str) -> Result<(), SetupHookError>) -> Option<Applied> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = data.join(BACKUPS);
     let bytes = fsx::read_nofollow_capped(&dir.join(JOURNAL), ENGINE_CAP).ok()?;
@@ -1387,7 +1409,7 @@ pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() ->
         clear_journal(data);
         return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("not_ours"), backup: shown, doctor: None });
     };
-    let d = verdict(home, doctor, j.guard_only, j.guard_project.as_deref(), project_enables_hooks);
+    let d = verdict(home, doctor, j.guard_only, j.guard_project.as_deref(), check_project_hooks);
     let confirmed = d.confirms(&j.blocks) && engine_unchanged(home, &j.engine);
     if j.guard_only && !still_our_write(&path, &owner, &now) {
         clear_journal(data);

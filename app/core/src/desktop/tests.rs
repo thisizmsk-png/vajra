@@ -6735,8 +6735,8 @@ fn setup_checks_the_selected_projects_local_guard_override() {
         (None, None, None, true, Some("disabled all hooks")),
         (None, None, Some(true), false, Some("settings.json sets disableAllHooks")),
         (None, Some(true), Some(false), false, Some("settings.local.json sets disableAllHooks")),
-        (None, Some(false), Some(true), true, None),
-        (None, None, Some(false), true, None),
+        (None, Some(false), Some(true), true, Some("disabled all hooks")),
+        (None, None, Some(false), true, Some("disabled all hooks")),
         (Some(false), Some(true), Some(true), true, None),
         (Some(true), Some(false), Some(false), false, Some("administrator")),
     ];
@@ -6755,6 +6755,12 @@ fn setup_checks_the_selected_projects_local_guard_override() {
         }
     }
     fs::write(&remote, r#"{"disableAllHooks":"false"}"#).unwrap();
+    fs::write(&local, r#"{"disableAllHooks":false,"cleanupPeriodDays":"bad"}"#).unwrap();
+    user["disableAllHooks"] = json!(true);
+    fs::write(&user_file, user.to_string()).unwrap();
+    assert_eq!(check(&off)["fix_reason"], "user_hook_settings");
+    user["disableAllHooks"] = json!(false);
+    fs::write(&user_file, user.to_string()).unwrap();
     fs::write(&local, r#"{"disableAllHooks":true}"#).unwrap();
     assert_eq!(check(&off)["fix_reason"], "project_hook_settings");
     assert_eq!(check(&on)["ok"], true);

@@ -249,7 +249,7 @@ fn guard_only_preview_and_verdict_check_the_project_even_when_user_hooks_are_ena
         plan_for_project(&h.home(), &h.data(), &Pinned::BUILT, false, id, &denied),
         Offer::Manual("project_hook_settings")
     ));
-    let Offer::Plan(repair) = plan_for_project(&h.home(), &h.data(), &Pinned::BUILT, false, id, &|_| Ok(false)) else {
+    let Offer::Plan(repair) = plan_for_project(&h.home(), &h.data(), &Pinned::BUILT, false, id, &|_| Ok(())) else {
         panic!("guard plan");
     };
     let before = std::fs::read(h.settings()).unwrap();
@@ -260,22 +260,29 @@ fn guard_only_preview_and_verdict_check_the_project_even_when_user_hooks_are_ena
 }
 
 #[test]
-fn guard_only_plan_preserves_the_project_overridden_preference_and_binds_the_scope() {
+fn guard_only_plan_keeps_user_repair_required_and_binds_the_project_scope() {
     let h = Home::new();
-    h.write_settings(&json!({"disableAllHooks": true}));
-    let enabled = |id: &str| Ok(matches!(id, "project-a" | "project-b"));
-    let offer = |project| match plan_for_project(&h.home(), &h.data(), &Pinned::BUILT, false, Some(project), &enabled) {
+    let project = h.root.join("repo");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    let override_file = project.join(".claude/settings.local.json");
+    let unverified = r#"{"disableAllHooks":false,"cleanupPeriodDays":"bad"}"#;
+    std::fs::write(&override_file, unverified).unwrap();
+    let mut user: Value = serde_json::from_slice(Pinned::BUILT.hooks).unwrap();
+    user["disableAllHooks"] = json!(true);
+    h.write_settings(&user);
+    let check = |_: &str| check_setup_project_hooks(&h.home(), &project);
+    let offer = |project| match plan_for_project(&h.home(), &h.data(), &Pinned::BUILT, false, Some(project), &check) {
         Offer::Plan(plan) => plan,
         Offer::Manual(reason) => panic!("guard plan: {reason}"),
     };
     let repair = offer("project-a");
     assert_ne!(repair.plan.hash, offer("project-b").plan.hash);
-    assert!(repair.plan.changes.iter().all(|c| c.path != HOOKS_OFF));
-    let refused = apply_for_project(&h.home(), &h.data(), &repair, 7, &hooks_only, &|_| Ok(false));
-    assert_eq!(refused.outcome, "rolled_back");
-    let applied = apply_for_project(&h.home(), &h.data(), &repair, 8, &hooks_only, &enabled);
-    assert_eq!(applied.outcome, "applied");
+    assert!(repair.plan.changes.iter().any(|c| c.path == HOOKS_OFF));
     assert_eq!(h.read_settings()["disableAllHooks"], true);
+    let applied = apply_for_project(&h.home(), &h.data(), &repair, 8, &hooks_only, &check);
+    assert_eq!(applied.outcome, "applied");
+    assert_eq!(h.read_settings()["disableAllHooks"], false);
+    assert_eq!(std::fs::read_to_string(override_file).unwrap(), unverified);
 }
 
 #[test]
@@ -1393,15 +1400,15 @@ fn setup_project_local_settings_use_the_installed_claude_version() {
     let root_settings = root.join(".claude/settings.local.json");
     std::fs::write(&root_settings, r#"{"disableAllHooks":true}"#).unwrap();
     let check = |version| check_setup_project_hooks_with(&h.home(), &nested, || version, project_root_owned);
-    assert!(matches!(check(Some((2, 1, 210))), Ok(false)));
+    assert!(matches!(check(Some((2, 1, 210))), Ok(())));
     assert_eq!(check(Some((2, 1, 211))).unwrap_err().code, "project_hook_settings");
     assert_eq!(check(None).unwrap_err().code, "project_hook_settings_unread");
 
     std::fs::write(nested.join(".claude/settings.local.json"), r#"{"disableAllHooks":false}"#).unwrap();
-    assert!(matches!(check(Some((2, 1, 210))), Ok(true)));
+    assert!(matches!(check(Some((2, 1, 210))), Ok(())));
     assert_eq!(check(Some((2, 1, 211))).unwrap_err().code, "project_hook_settings");
     std::fs::write(&root_settings, "{}").unwrap();
-    assert!(matches!(check(Some((2, 1, 211))), Ok(true)));
+    assert!(matches!(check(Some((2, 1, 211))), Ok(())));
 }
 
 #[test]
@@ -1413,9 +1420,9 @@ fn setup_uses_the_starting_folder_when_the_repository_is_home() {
     std::fs::create_dir_all(nested.join(".claude")).unwrap();
     std::fs::write(home.join(".claude/settings.local.json"), r#"{"disableAllHooks":true}"#).unwrap();
     let check = || check_setup_project_hooks_with(&home, &nested, || panic!("the home exception does not need a version"), project_root_owned);
-    assert!(matches!(check(), Ok(false)));
+    assert!(matches!(check(), Ok(())));
     std::fs::write(nested.join(".claude/settings.local.json"), r#"{"disableAllHooks":false}"#).unwrap();
-    assert!(matches!(check(), Ok(true)));
+    assert!(matches!(check(), Ok(())));
 }
 
 #[test]
@@ -1431,7 +1438,7 @@ fn setup_uses_the_starting_folder_when_a_checkout_entry_is_not_owned() {
     for unowned in [&root, &root.join(".git"), &root.join(".claude")] {
         let owns = |root: &Path| project_root_owned_by(root, 501, |path| Some(if path == unowned { 0 } else { 501 }));
         let result = check_setup_project_hooks_with(&h.home(), &nested, || Some((2, 1, 211)), owns);
-        assert!(matches!(result, Ok(true)), "{}", unowned.display());
+        assert!(matches!(result, Ok(())), "{}", unowned.display());
     }
     let result = check_setup_project_hooks_with(&h.home(), &nested, || Some((2, 1, 211)), project_root_owned);
     assert_eq!(result.unwrap_err().code, "project_hook_settings");
@@ -1447,6 +1454,30 @@ fn setup_marks_oversized_user_and_remote_managed_settings_unread() {
     let managed = std::fs::File::create(h.home().join(".claude/remote-settings.json")).unwrap();
     managed.set_len(SETTINGS_CAP + 1).unwrap();
     assert_eq!(check_managed_worker_guard(&h.home()).unwrap_err().code, "managed_hook_policy_unread");
+}
+
+#[test]
+fn managed_file_policy_skips_denied_reads_and_rejects_other_errors() {
+    use std::io::{Error, ErrorKind};
+    let h = Home::new();
+    let base = h.root.join("managed-settings.json");
+    let drop_ins = h.root.join("managed-settings.d");
+    std::fs::create_dir(&drop_ins).unwrap();
+    let fragment = drop_ins.join("10-policy.json");
+    std::fs::write(&base, "invalid JSON").unwrap();
+    std::fs::write(&fragment, r#"{"disableAllHooks":true}"#).unwrap();
+    let read = |kind| file_guard_policy_with(&h.root, |path, remaining| {
+        if path == base { Err(Error::from(kind)) } else { read_settings(path, Some(Map::new()), remaining) }
+    });
+    assert!(managed_policy_restricts_guard(&read(ErrorKind::PermissionDenied).unwrap()));
+    assert_eq!(read(ErrorKind::Other), Err(()));
+    assert_eq!(file_guard_policy(&h.root), Err(()));
+
+    std::fs::write(&base, r#"{"disableAllHooks":false}"#).unwrap();
+    let policy = file_guard_policy_with(&h.root, |path, remaining| {
+        if path == fragment { Err(Error::from(ErrorKind::PermissionDenied)) } else { read_settings(path, Some(Map::new()), remaining) }
+    }).unwrap();
+    assert_eq!(policy.get(HOOKS_OFF), Some(&json!(false)));
 }
 
 #[test]
@@ -1477,7 +1508,7 @@ fn setup_refuses_oversized_or_linked_project_settings_as_unread() {
     assert_eq!(check(), "project_hook_settings_unread");
     std::fs::remove_file(&settings).unwrap();
     std::fs::write(&settings, r#"{"disableAllHooks":false}"#).unwrap();
-    assert!(check_setup_project_hooks(&project, &project).unwrap_or(false));
+    assert!(check_setup_project_hooks(&project, &project).is_ok());
 }
 
 #[test]
