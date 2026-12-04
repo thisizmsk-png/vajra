@@ -227,6 +227,27 @@ describe("one-click install", () => {
     expect(r.getByRole("button", { name: C.signIn("Other CLI") })).toBeTruthy();
   });
 
+  // S17 (AC-2.1.3): the plain sheet says the result in the app's words, and the installer's own text stays behind a
+  // closed disclosure, as on the guided sheet.
+  it.each([
+    [{ outcome: "installed", reason: null, exit: 0, version: "1.2.3" }, C.doneVersion("Other CLI", "1.2.3")],
+    [{ outcome: "failed", reason: "install_failed", exit: 3, version: null }, C.runReason.install_failed],
+    [{ outcome: "failed", reason: "something_new", exit: 7, version: null }, C.exitCode(7)],
+  ])("keeps the installer output behind a closed Details and shows the app's summary (%o)", async (report, line) => {
+    sheet(PLAN, { stream: "setup-other", report });
+    fireEvent.click((await rowOf("Other CLI")).getByRole("button", { name: C.planOneClick("Other CLI") }));
+    const s = within(await screen.findByRole("region", { name: C.sheetTitle("Other CLI") }));
+    fireEvent.click(s.getByRole("button", { name: C.install("Other CLI") }));
+    expect(await within(s.getByRole("status")).findByText(line)).toBeTruthy();
+    const out = await s.findByLabelText(C.output("Other CLI"));
+    const details = out.closest("details")!;
+    expect(details).toBeTruthy();
+    expect(details.open).toBe(false);
+    expect(within(details).getByText(C.outputDetails).tagName).toBe("SUMMARY");
+    // Nothing of the raw text sits outside the disclosure.
+    for (const p of document.querySelectorAll("pre")) expect(p.closest("details")).not.toBeNull();
+  });
+
   it("names a folder that needs admin and offers no Install", async () => {
     sheet({ ...PLAN, plan: { ...PLAN.plan, needs_admin: { path: "/usr/local/lib/node_modules", reason: "root_owned" } } });
     fireEvent.click((await rowOf("Other CLI")).getByRole("button", { name: C.planOneClick("Other CLI") }));
@@ -275,6 +296,97 @@ const ENGINE_PLAN = {
   },
 };
 const engineOn = { ...LIST, engine: { installed: true, command: LIST.engine.command, state: "installed", one_click: true } };
+
+describe("engine install failures before launch", () => {
+  it.each([false, true])("asks for fresh consent and retries with the current plan (guided: %s)", async (guided) => {
+    const refreshedHash = "b".repeat(64);
+    let changed = false;
+    const ipc = fakeIpc({
+      setup_plan: () => changed ? { ...ENGINE_PLAN, plan: { ...ENGINE_PLAN.plan, hash: refreshedHash } } : ENGINE_PLAN,
+      setup_consent: { token: TOKEN },
+      setup_run: () => {
+        if (changed) return { report: { outcome: "installed", reason: null, exit: 0, version: "0.6.3" } };
+        changed = true;
+        throw { error: "consent_required", detail: "setup refused" };
+      },
+      tail: { lines: [] },
+    });
+    setTransport(ipc.transport);
+    const view = render(<OneClick row={{ id: "engine", name: C.engine, state: "broken", engine: true }} reload={async () => {}} opened={() => {}} guided={guided} />);
+    if (!guided) fireEvent.click(await view.findByRole("button", { name: C.enginePlan }));
+    fireEvent.click(await view.findByRole("button", { name: C.engineVerb.update }));
+    expect(await view.findByText(/review the current plan, then approve it again/)).toBeTruthy();
+    expect(view.queryByLabelText(C.output(C.engine))).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: S.states.retry }));
+    fireEvent.click(await view.findByRole("button", { name: C.engineVerb.update }));
+    expect(await view.findByText(C.outcome.installed)).toBeTruthy();
+    expect(ipc.calls.filter((call) => call.cmd === "setup_consent").map((call) => call.args?.hash)).toEqual([ENGINE_HASH, refreshedHash]);
+  });
+
+  it.each([false, true])("explains install IPC refusals after showing the plan (guided: %s)", async (guided) => {
+    for (const [code, message, detail = "setup refused"] of [
+      ["no_space", C.engineManual.no_space],
+      ["setup_running", C.engineManual.setup_running],
+      ["engine_staging_not_writable", C.engineManual.engine_staging_not_writable],
+      ["engine_in_use", /terminal may be opening or a run may be starting.*close the terminal or finish the run before trying again/, "a terminal is opening"],
+      ["engine_in_use", /finish or close any open campaign/],
+      ["future_code", "future_code: setup refused"],
+    ]) {
+      const ipc = fakeIpc({
+        setup_plan: ENGINE_PLAN,
+        setup_consent: { token: TOKEN },
+        setup_run: () => { throw { error: code, detail }; },
+        tail: { lines: [] },
+      });
+      setTransport(ipc.transport);
+      const view = render(<OneClick row={{ id: "engine", name: C.engine, state: "broken", engine: true }} reload={async () => {}} opened={() => {}} guided={guided} />);
+      if (!guided) fireEvent.click(await view.findByRole("button", { name: C.enginePlan }));
+      fireEvent.click(await view.findByRole("button", { name: C.engineVerb.update }));
+      expect(await view.findByText(message)).toBeTruthy();
+      expect(view.queryByLabelText(C.output(C.engine))).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it.each([
+    ["no_space", C.engineManual.no_space],
+    ["setup_running", C.engineManual.setup_running],
+    ["engine_in_use", "Finish any open run, finish or close any open campaign, and close any open session or terminal before trying the engine install again."],
+    ["engine_state_unsafe", C.engineManual.engine_state_unsafe],
+    ["workflows_link", C.engineManual.workflows_link],
+    ["spawn_failed", "The shell could not start."],
+  ])("explains %s without an exit code or installer output", async (reason, message) => {
+    for (const guided of [false, true]) {
+      const ipc = fakeIpc({ setup_plan: ENGINE_PLAN, setup_consent: { token: TOKEN },
+        setup_run: { report: { outcome: "failed", reason, exit: null, version: null } }, tail: { lines: [] } });
+      setTransport(ipc.transport);
+      const view = render(<OneClick row={{ id: "engine", name: C.engine, state: "broken", engine: true }} reload={async () => {}} opened={() => {}} guided={guided} />);
+      if (!guided) fireEvent.click(await view.findByRole("button", { name: C.enginePlan }));
+      fireEvent.click(await view.findByRole("button", { name: C.engineVerb.update }));
+      expect(await view.findByText(message)).toBeTruthy();
+      expect(view.queryByLabelText(C.output(C.engine))).toBeNull();
+      view.unmount();
+    }
+  });
+});
+
+it.each([false, true])("announces the outcome and reason in the existing status region (guided: %s)", async (guided) => {
+  const result = { report: { outcome: "rolled_back", reason: "not_signed", exit: null, version: null } };
+  let finish!: (value: typeof result) => void;
+  const run = new Promise<typeof result>((resolve) => { finish = resolve; });
+  const ipc = fakeIpc({ setup_plan: ENGINE_PLAN, setup_consent: { token: TOKEN }, setup_run: () => run, tail: { lines: [] } });
+  setTransport(ipc.transport);
+  const view = render(<OneClick row={{ id: "engine", name: C.engine, state: "broken", engine: true }} reload={async () => {}} opened={() => {}} guided={guided} />);
+  if (!guided) fireEvent.click(await view.findByRole("button", { name: C.enginePlan }));
+  const update = await view.findByRole("button", { name: C.engineVerb.update });
+  const status = view.getByRole("status");
+  fireEvent.click(update);
+  expect(within(status).getByText(C.running)).toBeTruthy();
+  finish(result);
+  expect(await within(status).findByText(C.outcome.rolled_back)).toBeTruthy();
+  expect(within(status).getByText(C.runReason.not_signed)).toBeTruthy();
+  expect(view.getByRole("status")).toBe(status);
+});
 
 describe("preserved skills after engine recovery", () => {
   const report = { outcome: "installed", reason: null, exit: 0, version: "0.6.3" };

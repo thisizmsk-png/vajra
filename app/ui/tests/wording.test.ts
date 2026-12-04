@@ -15,10 +15,12 @@ function visible(node: unknown, path: string, out: Array<[string, string]>) {
 }
 
 describe("wording", () => {
-  it("says run and workers, never campaign or crew, in anything a person reads", () => {
+  it("uses run and workers in general UI copy", () => {
+    // Engine install checks open campaigns separately from runs, so this refusal must name both.
+    const campaignBlocker = new Set(["setup.runReason.engine_in_use", "setup.engineManual.engine_in_use"]);
     const all: Array<[string, string]> = [];
     visible(S, "", all);
     expect(all.length).toBeGreaterThan(300);
-    expect(all.filter(([, text]) => /\b(campaigns?|crews?)\b/i.test(text)).map(([path, text]) => `${path}: ${text}`)).toEqual([]);
+    expect(all.filter(([path, text]) => /\bcrews?\b/i.test(text) || (!campaignBlocker.has(path) && /\bcampaigns?\b/i.test(text))).map(([path, text]) => `${path}: ${text}`)).toEqual([]);
   });
 });

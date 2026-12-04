@@ -10,9 +10,11 @@ import { api } from "../ipc";
 import { useSavedFolder } from "../projects/current";
 import { useProjects } from "../projects/store";
 import { useRoute } from "../router";
+import { InstallRecoveryResult } from "../screens/settings/SetupPanel";
+import type { InstallResult } from "../screens/settings/SetupPanel";
 import { AgentsBody, ClaudeBody, Details, EngineBody, FolderBody, SafetyBody } from "./Bodies";
 import { CheckList, CheckRow } from "./CheckRow";
-import { noteSandboxApply, refreshFacts, rememberSetupDone, scanRepos, useFacts, useRefreshOnReturn } from "./facts";
+import { currentEngineState, noteSandboxApply, refreshAfterAgentInstall, refreshFacts, rememberSetupDone, scanRepos, useFacts, useRefreshOnReturn } from "./facts";
 import { reason, STEPS } from "./model";
 import type { Picked, StepId } from "./model";
 import { agentsOf, sandboxOf, setupDone, setupModel, toolsOf } from "./setup";
@@ -48,10 +50,19 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   useRefreshOnReturn(!done);
 
   // The step that needs you is open. Opening or closing one by hand holds until the blocker moves on.
-  // A step that has just shown a result (the safety change's check) stays open until you move, so the result is not
-  // swept away by the next step opening.
+  // Keep the active install and its result open until the user moves to another step.
   const [held, setHeld] = useState<StepId | null>(null);
-  const releaseAgents = m.steps.agents.ready || f.setup?.engine.state === "broken";
+  const [agentsResult, setAgentsResult] = useState<{ projectId: string | undefined; result: InstallResult } | null>(null);
+  const installAttempt = useRef(0);
+  const projectId = picked?.id;
+  useEffect(() => {
+    installAttempt.current++;
+    setAgentsResult(null);
+  }, [projectId]);
+  const releaseAgents = f.setup?.engine.state === "broken";
+  useEffect(() => {
+    if (f.setup?.engine.installed) setAgentsResult(null);
+  }, [f.setup?.engine.installed]);
   const heldStep = held === "agents" && releaseAgents ? null : held;
   const open = heldStep ?? (manual && manual.at === m.first ? manual.id : m.first);
   useEffect(() => {
@@ -106,9 +117,23 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   const body: Record<StepId, JSX.Element> = {
     folder: <FolderBody repos={f.repos} picked={picked} onUse={(p) => void use(p)} busy={addBusy} error={addErr} onLookAgain={() => scanRepos(true)} />,
     claude: <ClaudeBody agents={agents} tools={toolsOf(f.pre)} error={f.setupError} reload={refreshFacts} onInstallTools={() => api.installDevTools().then(() => C.claude.toolsStarted)} />,
-    engine: <EngineBody engine={engine} reload={refreshFacts} />,
+    engine: <>
+      {releaseAgents && agentsResult && agentsResult.projectId === projectId && <InstallRecoveryResult name={C.engine.title} result={agentsResult.result} />}
+      <EngineBody engine={engine} reload={refreshFacts} onInstallRunning={(running) => {
+        if (running) { installAttempt.current++; setAgentsResult(null); setHeld("engine"); }
+      }} />
+    </>,
     safety: <SafetyBody sandbox={sandbox} hasSandboxChanges={f.sandbox?.kind === "plan" && f.sandbox.plan.blocks.includes("sandbox")} missingSafetyAssets={engine?.installed === true && f.sandbox?.kind === "manual" && f.sandbox.code === "engine_missing"} warnings={f.sandbox?.kind === "plan" ? f.sandbox.plan.warnings : undefined} guardOff={m.guardOff} guardCheck={m.guardCheck} sandboxCheck={m.sandboxCheck} manualRepair={manualRepair} guardCheckDetail={unreadSettings || manualRepair || doctorError} failedHooks={failedHooks} projectId={picked?.id} recovered={f.sandboxRecovered} recoveryPending={f.sandboxRecoveryPending} last={f.sandboxLastApply} reload={refreshFacts} onApplied={(r, guardOnly) => { noteSandboxApply(r, guardOnly); setHeld("safety"); }} />,
-    agents: <AgentsBody engine={engine} reload={refreshFacts} onInstallRunning={(running) => { if (running) setHeld("agents"); }} />,
+    agents: <AgentsBody engine={engine} reload={refreshAfterAgentInstall} captureResult={() => {
+      const attempt = ++installAttempt.current;
+      return (result) => {
+        if (installAttempt.current === attempt && currentEngineState() === "broken") {
+          setAgentsResult({ projectId, result });
+        }
+      };
+    }} onInstallRunning={(running) => {
+      if (running) { setAgentsResult(null); setHeld("agents"); }
+    }} />,
   };
   return (
     <div className="v-screen v-wel" ref={root}>

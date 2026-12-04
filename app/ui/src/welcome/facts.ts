@@ -203,6 +203,14 @@ export function noteSandboxApply(result: SandboxResult, guardOnly: boolean) {
 const subscribe = (fn: () => void) => { subs.add(fn); return () => void subs.delete(fn); };
 const snapshot = () => facts;
 
+export const currentEngineState = () => facts.setup?.engine.state;
+
+/** A focus refresh already in flight may have sampled the engine before the install finished. */
+export async function refreshAfterAgentInstall(): Promise<void> {
+  if (flight) await flight;
+  await refreshFacts();
+}
+
 /** The facts, read once per session when first asked for with `on`. `on` false subscribes without asking. */
 export function useFacts(on = true): Facts {
   const f = useSyncExternalStore(subscribe, snapshot, snapshot);
