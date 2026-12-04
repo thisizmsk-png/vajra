@@ -242,16 +242,14 @@ export function SafetyBody({ sandbox, hasSandboxChanges, missingSafetyAssets, wa
   if (recoveryPending) {
     return <><Text variant="body-sm">{C.safety.recoveryPendingWhy}</Text><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
   }
-  if (guardCheck === "unread") {
-    return (
-      <>
-        <Text variant="body-sm">{C.safety.guardUnread}</Text>
-        {guardCheckDetail && <Text variant="body-sm">{guardCheckDetail}</Text>}
-        <Button size="sm" onClick={() => void reload()}>{C.retry}</Button>
-      </>
-    );
-  }
-  if (guardCheck === "pending") return <Text variant="body-sm" muted>{C.checking}</Text>;
+  const guardStatus = guardCheck === "unread" ? (
+    <>
+      <Text variant="body-sm">{C.safety.guardUnread}</Text>
+      {guardCheckDetail && <Text variant="body-sm">{guardCheckDetail}</Text>}
+      <Button size="sm" onClick={() => void reload()}>{C.retry}</Button>
+    </>
+  ) : guardCheck === "pending" ? <Text variant="body-sm" muted>{C.checking}</Text> : null;
+  if (guardStatus && !appliedGuardOnly) return guardStatus;
   if (sandbox === "loading" && !applied) return <Text variant="body-sm" muted>{C.checking}</Text>;
   if (missingSafetyAssets && !guardOnly) {
     return <><Text variant="body-sm">{C.safety.missingAssets}</Text><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
@@ -277,11 +275,11 @@ export function SafetyBody({ sandbox, hasSandboxChanges, missingSafetyAssets, wa
   return (
     <>
       {/* The sentence first here: the change under it is long, and its Apply button sits at its end. */}
-      <Text variant="body-sm">{why}</Text>
+      {guardStatus ?? <Text variant="body-sm">{why}</Text>}
       {guardOff && failedHooks?.detail && <Text variant="body-sm">{failedHooks.detail}</Text>}
       {recovered && <Recovered r={recovered} />}
-      {(sandbox !== "needsEngine" || guardOnly) && <SandboxSheet key={guardOnly ? `guard:${projectId ?? ""}` : "sandbox"} start reload={reload} autoFocus guardOnly={guardOnly} guardProjectId={guardOnly ? projectId : undefined} recheckGuard={guardOff ? reload : undefined} verify={!guardOff && (last !== null || recoveryNeedsVerify)} done={(r) => { setApplied(true); setAppliedGuardOnly(guardOnly); onApplied?.(r, guardOnly); }} />}
-      {!last && appliedGuardOnly && !guardOff && sandbox !== "on" && (
+      {(sandbox !== "needsEngine" || guardOnly) && <SandboxSheet key={guardOnly ? `guard:${projectId ?? ""}` : "sandbox"} start reload={reload} autoFocus readOnly={!!guardStatus} guardOnly={guardOnly} guardProjectId={guardOnly ? projectId : undefined} recheckGuard={guardOff ? reload : undefined} verify={!guardOff && (last !== null || recoveryNeedsVerify)} done={(r) => { setApplied(true); setAppliedGuardOnly(guardOnly); onApplied?.(r, guardOnly); }} />}
+      {!guardStatus && !last && appliedGuardOnly && !guardOff && sandbox !== "on" && (
         <Button size="sm" onClick={() => setAppliedGuardOnly(false)}>{C.safety.reviewSandbox}</Button>
       )}
     </>

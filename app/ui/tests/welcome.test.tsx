@@ -993,6 +993,43 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(f.calls.filter(({ cmd }) => cmd === "sandbox_plan").at(-1)?.args?.guardOnly).toBe(true);
   });
 
+  it("keeps the completed guard report through an unread preflight and retry", async () => {
+    const backup = "/data/sandbox-backups/guard.json";
+    const doctorLine = "PASS worker guard smoke test";
+    const repair = { ...SBX_ON, plan: { ...SBX_ON.plan, changes: [
+      { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] },
+    ] } };
+    let phase: "needs-hooks" | "unread" | "ready" = "needs-hooks";
+    boot({ ...ALL_READY, extra: {
+      preflight: () => phase === "unread" ? Promise.reject(new Error("preflight unavailable"))
+        : { rows: phase === "ready" ? GIT_OK : [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: phase === "ready" },
+      sandbox_plan: () => phase === "needs-hooks" ? repair : SBX_ON,
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => {
+        phase = "unread";
+        return { outcome: "applied", guard_only: true, backup, doctor: { hooks: true, lines: [doctorLine] } };
+      },
+    } });
+    await pickFirstRepo();
+    await openSafety();
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
+    await screen.findByText(W.safety.guardUnread);
+    const expectReport = () => {
+      expect(screen.getByText(S.sandbox.guardApplied)).toBeTruthy();
+      expect(screen.getByLabelText(S.sandbox.diffLabel).textContent).toContain("hooks.PreToolUse");
+      expect(screen.getByLabelText(S.sandbox.doctorLines).textContent).toContain(doctorLine);
+      expect(screen.getByText(S.sandbox.backup(backup))).toBeTruthy();
+    };
+    expectReport();
+    expect(screen.queryByRole("button", { name: S.sandbox.apply })).toBeNull();
+    expect(screen.queryByRole("button", { name: S.sandbox.verify })).toBeNull();
+    phase = "ready";
+    fireEvent.click(screen.getByRole("button", { name: W.retry }));
+    await waitFor(() => expect(screen.queryByText(W.safety.guardUnread)).toBeNull());
+    expectReport();
+    expect(count("sandbox_consent")).toBe(1);
+  });
+
   it("reopens Safety with guard-only Verify after a concurrent repair", async () => {
     const hooks = { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] };
     const initial = { ...SBX_OFF, plan: { ...SBX_OFF.plan, changes: [...SBX_OFF.plan.changes, hooks] } };

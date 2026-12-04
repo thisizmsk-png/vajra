@@ -61,7 +61,7 @@ export function sandboxState(a: SandboxAnswer | null, last?: SandboxResult["outc
 
 /** The sheet. `start` opens it on its plan at once (the Director-General's action); `done` fires after an apply with
  *  its result; `reload` (the setup step's refresh, same shape as the engine's one-click sheet) runs after any apply. */
-export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false, guardOnly = false, guardProjectId, recheckGuard, recoveryPending = false }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean; guardOnly?: boolean; guardProjectId?: string; recheckGuard?: () => Promise<void>; recoveryPending?: boolean }) {
+export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false, guardOnly = false, guardProjectId, recheckGuard, readOnly = false }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean; guardOnly?: boolean; guardProjectId?: string; recheckGuard?: () => Promise<void>; readOnly?: boolean }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const titleId = useId();
   const recovery = useRef<{ pending: boolean; recovered: SandboxResult | null }>({ pending: false, recovered: null });
@@ -112,7 +112,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
       setS({ at: "error", detail: words ?? problemDetail(e) });
     }
   };
-  if (recoveryPending && s.at !== "done") return null;
+  if (readOnly && s.at !== "done") return null;
   if (s.at === "idle") {
     return <div className="v-setup__actions"><Button size="sm" onClick={plan} data-autofocus={autoFocus || undefined}>{C.review}</Button></div>;
   }
@@ -131,7 +131,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
   const p = s.plan;
   const settingsChanged = s.at === "done" && s.result.reason === "settings_changed";
   const canReviewAgain = settingsChanged || (guardOnly && s.at === "done" && (s.result.outcome === "rolled_back" || s.result.outcome === "not_active"));
-  const reviewAgain = !recoveryPending && canReviewAgain && <Button size="sm" onClick={plan}>{C.review}</Button>;
+  const reviewAgain = !readOnly && canReviewAgain && <Button size="sm" onClick={plan}>{C.review}</Button>;
   if (p.changes.length === 0) {
     // Nothing left to write. After an apply that did not land (`verify`), the rules can be in the file while this
     // session still holds that failure: the same consented apply on the empty plan only re-runs the check, and an
@@ -313,7 +313,7 @@ export function SandboxPanel() {
         {recoveryPending && !recoveryInterrupted && <Text variant="body-sm">{S.welcome.safety.recoveryPendingWhy}</Text>}
         {state === "on" && !applied && sb.answer?.kind === "plan" && <SandboxWarnings warnings={sb.answer.plan.warnings} />}
         {recoveryPending && <Button size="sm" onClick={() => void sb.reload()}>{C.checkAgain}</Button>}
-        {(applied || (!recoveryPending && state !== "on")) && <SandboxSheet recoveryPending={recoveryPending} verify={last !== null} done={(r) => { setApplied(true); noteSandboxApply(r, false); void sb.afterApply(r); }} />}
+        {(applied || (!recoveryPending && state !== "on")) && <SandboxSheet readOnly={recoveryPending} verify={last !== null} done={(r) => { setApplied(true); noteSandboxApply(r, false); void sb.afterApply(r); }} />}
       </div>
     </section>
   );
