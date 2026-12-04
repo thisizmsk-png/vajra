@@ -51,11 +51,12 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   // A step that has just shown a result (the safety change's check) stays open until you move, so the result is not
   // swept away by the next step opening.
   const [held, setHeld] = useState<StepId | null>(null);
-  const heldStep = held === "agents" && m.steps.agents.ready ? null : held;
+  const releaseAgents = m.steps.agents.ready || f.setup?.engine.state === "broken";
+  const heldStep = held === "agents" && releaseAgents ? null : held;
   const open = heldStep ?? (manual && manual.at === m.first ? manual.id : m.first);
   useEffect(() => {
-    if (held === "agents" && m.steps.agents.ready) setHeld(null);
-  }, [held, m.steps.agents.ready]);
+    if (held === "agents" && releaseAgents) setHeld(null);
+  }, [held, releaseAgents]);
   const toggle = (id: StepId) => { setHeld(null); setManual({ at: m.first, id: open === id ? null : id }); };
 
   // Focus follows the work, and never takes it from a control the person is using.

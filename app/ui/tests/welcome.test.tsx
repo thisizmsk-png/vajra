@@ -1325,6 +1325,27 @@ describe("setup: the engine, safety and agents steps", () => {
     await waitFor(() => expect(f.calls.filter((call) => call.cmd === "setup_consent").at(-1)?.args).toEqual({ id: "engine", hash: refreshHash }));
   });
 
+  it("opens Engine recovery when adding agents leaves the engine broken", async () => {
+    boot({
+      engine: engineRow(true, { agents_missing: 1 }),
+      sandbox: SBX_ON,
+      extra: {
+        setup_plan: ENGINE_PLAN,
+        setup_consent: { token: "token" },
+        setup_run: () => {
+          world.engine = engineRow(false, { state: "broken", reason: "rollback_failed" });
+          return { report: { outcome: "broken", reason: "rollback_failed", exit: null } };
+        },
+      },
+    });
+
+    await pickFirstRepo();
+    fireEvent.click(await screen.findByRole("button", { name: W.agents.add }));
+    await waitFor(() => expect(isOpen(W.engine.title)).toBe(true));
+    expect(isOpen(W.agents.title)).toBe(false);
+    expect(count("setup_run")).toBe(1);
+  });
+
   it("refreshes a refused plan when signing state is fixed after scheduling a required agent", async () => {
     const refreshHash = "ef".repeat(32);
     let blocked = true;
