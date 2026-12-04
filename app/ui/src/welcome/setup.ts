@@ -78,7 +78,7 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   const guardOff = m.steps.engine.ready && !settingsUnread && (f.hookRepairPending || (!!hooks && !hooks.ok && hooks.checked !== false));
   const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory &&
     (!COVERED.has(r.name) || (r.name === "vajra doctor" && m.steps.engine.ready && r.checked !== false)));
-  if (f.sandboxRecoveryPending && m.steps.safety.kind !== "fail") {
+  if (f.sandboxRecoveryPending !== false && m.steps.safety.kind !== "fail") {
     const summary = f.sandboxRecovered?.reason === "doctor_interrupted" ? C.safety.recoveredBroken : C.safety.recoveryPending;
     return { ...reStep(m, { ...m.steps.safety, kind: "warn", word: C.word.warn, summary, ready: false }), guardOff, other };
   }

@@ -62,6 +62,8 @@ impl App {
             let recovered = self.sandbox_recover();
             Some((recovered, sandbox::recovery_pending(&self.data)))
         }).unwrap_or_default();
+        // Without the slot, presence is useful evidence but absence is not a completed recovery verdict.
+        let pending_before_preview = recovery_pending.or_else(|| sandbox::recovery_pending(&self.data).filter(|pending| *pending));
         let mut out = match self.sandbox_offer(include_sandbox, project_id) {
             Offer::Plan(p) => json!({ "schema": sandbox::SCHEMA, "plan": p.plan, "busy": self.sandbox_busy() }),
             Offer::Manual(code) => json!({ "schema": sandbox::SCHEMA, "manual": code }),
@@ -69,9 +71,14 @@ impl App {
         if let Some(r) = recovered {
             out["recovered"] = serde_json::to_value(r).map_err(|e| fail("internal", e))?;
         }
-        if let Some(pending) = recovery_pending {
-            out["recovery_pending"] = json!(pending);
-        }
+        // A write may publish while the preview reads settings. Its journal precedes the write.
+        let pending_after_preview = sandbox::recovery_pending(&self.data);
+        let pending = match (pending_before_preview, pending_after_preview) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        };
+        out["recovery_pending"] = json!(pending);
         Ok(out)
     }
 

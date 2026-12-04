@@ -15,7 +15,7 @@ export interface SandboxChange { block: Block; path: string; op: ChangeOp; befor
 export interface SandboxWarning { path: string; code: string; value: unknown }
 export const isHookNote = (warning: SandboxWarning): boolean => warning.code === "hook_runs_vajra";
 export interface SandboxPlan { settings: string; policy: string; hooks: string | null; exists: boolean; changes: SandboxChange[]; blocks: Block[]; warnings: SandboxWarning[]; hash: string }
-export type SandboxAnswer = ({ kind: "plan"; plan: SandboxPlan; busy: boolean } | { kind: "manual"; code: string }) & { recovered?: SandboxResult; recoveryPending?: boolean };
+export type SandboxAnswer = ({ kind: "plan"; plan: SandboxPlan; busy: boolean } | { kind: "manual"; code: string }) & { recovered?: SandboxResult; recoveryPending?: boolean | null };
 
 export type SandboxOutcome = "applied" | "not_active" | "rolled_back" | "broken";
 const OUTCOMES: readonly SandboxOutcome[] = ["applied", "not_active", "rolled_back", "broken"];
@@ -33,7 +33,7 @@ export function parseSandboxPlan(v: unknown): ParseResult<SandboxAnswer> {
   const recovered = obj(v.recovered) ? parseSandboxResult(v.recovered) ?? undefined : undefined;
   const extra = {
     ...(recovered ? { recovered } : {}),
-    ...(typeof v.recovery_pending === "boolean" ? { recoveryPending: v.recovery_pending } : {}),
+    ...(typeof v.recovery_pending === "boolean" || v.recovery_pending === null ? { recoveryPending: v.recovery_pending } : {}),
   };
   if (text(v.manual, 64)) return { ok: true, value: { kind: "manual", code: v.manual, ...extra } };
   const p = v.plan;

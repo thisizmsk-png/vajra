@@ -730,6 +730,48 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(count("sandbox_apply")).toBe(0);
   });
 
+  it("keeps Setup incomplete when a project switches during guard Apply and the write rolls back", async () => {
+    const other = { ...project, id: "p_01JC5X8Z3A9K2M4N6P7Q8R9S1T", name: "billing-api", root: REPOS[1].root };
+    const repair = { ...SBX_ON, plan: { ...SBX_ON.plan, changes: [
+      { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] },
+    ] } };
+    let written = false;
+    let pending: boolean | null = false;
+    let finish!: (result: unknown) => void;
+    boot({ ...ALL_READY, listed: true, extra: {
+      project_list: { projects: [project, other], skipped: 0, truncated: false },
+      preflight: () => ({ rows: written ? GIT_OK : [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: written }),
+      sandbox_plan: () => ({ ...(written ? SBX_ON : repair), recovery_pending: pending }),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => {
+        written = true;
+        pending = true;
+        return new Promise((resolve) => { finish = resolve; });
+      },
+    } }, `#/p/${P}/launch?setup=1`);
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    pending = null;
+    goto(`#/p/${other.id}/launch?setup=1`);
+    expect(await screen.findByText(W.safety.recoveryPendingWhy)).toBeTruthy();
+    expect(f.calls.some((call) => call.cmd === "preflight" && call.args?.projectId === other.id)).toBe(true);
+    expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
+
+    pending = true;
+    const previews = count("sandbox_plan");
+    fireEvent.click(screen.getByRole("button", { name: W.retry }));
+    await waitFor(() => expect(count("sandbox_plan")).toBeGreaterThan(previews));
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
+
+    written = false;
+    pending = false;
+    await act(async () => { finish({ outcome: "rolled_back", reason: "doctor_failed", guard_only: true }); });
+    expect(await screen.findByRole("button", { name: S.sandbox.apply })).toBeTruthy();
+    expect(screen.queryByText(W.safety.recoveryPendingWhy)).toBeNull();
+    expect(window.localStorage.getItem("vajra.setup.done")).toBeNull();
+  });
+
   it("keeps cold-start Setup pending until a busy guard recovery finishes", async () => {
     let pending: boolean | undefined = true;
     boot({ ...ALL_READY, extra: {

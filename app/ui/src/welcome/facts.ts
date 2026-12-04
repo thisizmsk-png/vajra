@@ -39,8 +39,8 @@ export interface Facts {
   hookRepairPending: boolean;
   /** The last full preview found machine-wide sandbox edits. Unread previews do not clear it during project checks. */
   sandboxRepairPending: boolean;
-  /** The core found a recovery journal that it has not finished. */
-  sandboxRecoveryPending: boolean;
+  /** True for an unfinished journal, null while the core cannot establish whether recovery is pending. */
+  sandboxRecoveryPending: boolean | null;
   /** The first plan can finish a crashed apply; retain that outcome until a successful apply supersedes it. */
   sandboxRecovered: SandboxResult | null;
   /** The last apply from this app, kept while it was not applied (L9): a later plan alone can read On after it. */
@@ -105,7 +105,7 @@ export function refreshFacts(): Promise<void> {
           sandbox: r.ok ? r.value : null,
           hookRepairPending: r.ok && r.value.kind === "plan" ? r.value.plan.blocks.includes("hooks") : facts.hookRepairPending,
           sandboxRepairPending: r.ok && r.value.kind === "plan" ? r.value.plan.blocks.includes("sandbox") : facts.sandboxRepairPending,
-          sandboxRecoveryPending: (r.ok ? r.value.recoveryPending : undefined) ?? facts.sandboxRecoveryPending,
+          sandboxRecoveryPending: r.ok && r.value.recoveryPending !== undefined ? r.value.recoveryPending : facts.sandboxRecoveryPending,
           sandboxRecovered: r.ok ? sandboxRecovery(facts.sandboxRecovered, r.value) : facts.sandboxRecovered,
         });
         return r.ok ? r.value : undefined;
@@ -123,7 +123,7 @@ export function refreshFacts(): Promise<void> {
         if (answer?.ok) {
           guardPlan = answer.value;
           set({
-            sandboxRecoveryPending: answer.value.recoveryPending ?? facts.sandboxRecoveryPending,
+            sandboxRecoveryPending: answer.value.recoveryPending === undefined ? facts.sandboxRecoveryPending : answer.value.recoveryPending,
             sandboxRecovered: sandboxRecovery(facts.sandboxRecovered, answer.value),
           });
         }

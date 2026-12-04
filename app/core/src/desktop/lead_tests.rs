@@ -2266,20 +2266,37 @@ fn an_apply_cut_short_by_a_crash_is_finished_on_the_next_plan() {
     // bhishma-327 L4: while something is live, or an install holds the engine exclusion, a plan never runs the
     // recovery that may write the settings file; the journal waits.
     app.set_terminals_live(Arc::new(|| true));
-    assert!(app.sandbox_plan().unwrap().get("recovered").is_none());
+    let busy = app.sandbox_plan().unwrap();
+    assert!(busy.get("recovered").is_none());
+    assert_eq!(busy["recovery_pending"], true);
     assert!(backups.join("pending.json").exists());
     assert_eq!(std::fs::read(&settings).unwrap(), prep.after);
     app.set_terminals_live(Arc::new(|| false));
     {
         let _held = app.engine_excl.write().unwrap();
-        assert!(app.sandbox_plan().unwrap().get("recovered").is_none());
+        let busy = app.sandbox_plan().unwrap();
+        assert!(busy.get("recovered").is_none());
+        assert_eq!(busy["recovery_pending"], true);
         assert!(backups.join("pending.json").exists());
+    }
+    {
+        let _held = app.consents.begin(sbx::ID).unwrap();
+        let busy = app.sandbox_plan_mode(false, None).unwrap();
+        assert_eq!(busy["plan"]["changes"], json!([]));
+        assert_eq!(busy["recovery_pending"], true);
+        assert!(busy.get("recovered").is_none());
+        assert_eq!(std::fs::read(&settings).unwrap(), prep.after);
     }
     // The doctor doesn't confirm it, so the next plan puts the old file back and says so.
     let p = app.sandbox_plan().unwrap();
     assert_eq!((p["recovered"]["outcome"].as_str(), p["recovered"]["reason"].as_str()), (Some("rolled_back"), Some("recovered")), "{p}");
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{\"model\": \"a\"}");
     assert!(!backups.join("pending.json").exists());
+    assert_eq!(p["recovery_pending"], false);
+    {
+        let _held = app.consents.begin(sbx::ID).unwrap();
+        assert_eq!(app.sandbox_plan().unwrap().get("recovery_pending"), Some(&Value::Null), "absence without the slot is unresolved");
+    }
     assert!(app.sandbox_plan().unwrap().get("recovered").is_none(), "once only");
     let audit = std::fs::read_to_string(t.home().join(".claude/vajra/audit.log")).unwrap_or_default();
     assert!(audit.contains("DENY desktop-control reason=\"sandbox-settings outcome=rolled_back reason=recovered"), "{audit}");

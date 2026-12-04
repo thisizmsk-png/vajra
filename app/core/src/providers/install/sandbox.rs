@@ -1324,7 +1324,7 @@ fn clear_journal(data: &Path) {
     let _ = std::fs::remove_file(data.join(BACKUPS).join(JOURNAL));
 }
 
-/// The caller holds the recovery slot. An unreadable journal path leaves its state unknown.
+/// Observe journal presence without reading or modifying it. Treat absence as authoritative only under the recovery slot.
 pub(crate) fn recovery_pending(data: &Path) -> Option<bool> {
     match std::fs::symlink_metadata(data.join(BACKUPS).join(JOURNAL)) {
         Ok(_) => Some(true),
