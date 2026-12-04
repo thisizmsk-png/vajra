@@ -1371,7 +1371,7 @@ fn setup_project_local_settings_use_the_installed_claude_version() {
     }
     let root_settings = root.join(".claude/settings.local.json");
     std::fs::write(&root_settings, r#"{"disableAllHooks":true}"#).unwrap();
-    let check = |version| check_setup_project_hooks_with_version(&h.home(), &nested, || version);
+    let check = |version| check_setup_project_hooks_with(&h.home(), &nested, || version, project_root_owned);
     assert!(matches!(check(Some((2, 1, 210))), Ok(false)));
     assert_eq!(check(Some((2, 1, 211))).unwrap_err().code, "project_hook_settings");
     assert_eq!(check(None).unwrap_err().code, "project_hook_settings_unread");
@@ -1391,10 +1391,29 @@ fn setup_uses_the_starting_folder_when_the_repository_is_home() {
     std::fs::create_dir_all(home.join(".git")).unwrap();
     std::fs::create_dir_all(nested.join(".claude")).unwrap();
     std::fs::write(home.join(".claude/settings.local.json"), r#"{"disableAllHooks":true}"#).unwrap();
-    let check = || check_setup_project_hooks_with_version(&home, &nested, || panic!("the home exception does not need a version"));
+    let check = || check_setup_project_hooks_with(&home, &nested, || panic!("the home exception does not need a version"), project_root_owned);
     assert!(matches!(check(), Ok(false)));
     std::fs::write(nested.join(".claude/settings.local.json"), r#"{"disableAllHooks":false}"#).unwrap();
     assert!(matches!(check(), Ok(true)));
+}
+
+#[test]
+fn setup_uses_the_starting_folder_when_a_checkout_entry_is_not_owned() {
+    let h = Home::new();
+    let root = h.root.join("repo");
+    let nested = root.join("nested");
+    for dir in [root.join(".git"), root.join(".claude"), nested.join(".claude")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(root.join(".claude/settings.local.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    std::fs::write(nested.join(".claude/settings.local.json"), r#"{"disableAllHooks":false}"#).unwrap();
+    for unowned in [&root, &root.join(".git"), &root.join(".claude")] {
+        let owns = |root: &Path| project_root_owned_by(root, 501, |path| Some(if path == unowned { 0 } else { 501 }));
+        let result = check_setup_project_hooks_with(&h.home(), &nested, || Some((2, 1, 211)), owns);
+        assert!(matches!(result, Ok(true)), "{}", unowned.display());
+    }
+    let result = check_setup_project_hooks_with(&h.home(), &nested, || Some((2, 1, 211)), project_root_owned);
+    assert_eq!(result.unwrap_err().code, "project_hook_settings");
 }
 
 #[test]

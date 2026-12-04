@@ -672,10 +672,21 @@ pub(crate) fn check_effective_hooks(home: &Path, hooks_enabled_override: bool) -
 /// Project-local overrides live at the main Git checkout, including launches from a subdirectory or linked worktree.
 /// Shared settings and any older local file come from the starting directory.
 pub(crate) fn check_setup_project_hooks(home: &Path, cwd: &Path) -> Result<bool, SetupHookError> {
-    check_setup_project_hooks_with_version(home, cwd, installed_claude_version)
+    check_setup_project_hooks_with(home, cwd, installed_claude_version, project_root_owned)
 }
 
-fn check_setup_project_hooks_with_version(home: &Path, cwd: &Path, version: impl FnOnce() -> Option<(u32, u32, u32)>) -> Result<bool, SetupHookError> {
+fn project_root_owned(root: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid reads the process identity and has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    project_root_owned_by(root, uid, |path| std::fs::symlink_metadata(path).ok().map(|meta| meta.uid()))
+}
+
+fn project_root_owned_by(root: &Path, uid: u32, owner: impl Fn(&Path) -> Option<u32>) -> bool {
+    [root, &root.join(".git"), &root.join(".claude")].into_iter().all(|path| owner(path) == Some(uid))
+}
+
+fn check_setup_project_hooks_with(home: &Path, cwd: &Path, version: impl FnOnce() -> Option<(u32, u32, u32)>, owns_root: impl FnOnce(&Path) -> bool) -> Result<bool, SetupHookError> {
     let root = cwd.ancestors().find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok()).unwrap_or(cwd);
     let common = crate::projects::identity::git_common_dir(root);
     let local_root = common.as_deref().filter(|dir| dir.file_name().is_some_and(|name| name == ".git"))
@@ -685,7 +696,9 @@ fn check_setup_project_hooks_with_version(home: &Path, cwd: &Path, version: impl
     let home_checkout = [root, local_root].contains(&home) || home.canonicalize().is_ok_and(|home| {
         [root, local_root].into_iter().any(|dir| dir.canonicalize().is_ok_and(|root| root == home))
     });
-    if local_root != cwd && !home_checkout && !std::fs::symlink_metadata(&root_settings).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+    if local_root != cwd && !home_checkout && !std::fs::symlink_metadata(&root_settings).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        && owns_root(local_root)
+    {
         let version = version().ok_or_else(|| SetupHookError {
             code: "project_hook_settings_unread",
             detail: "Could not read the Claude Code version to locate project-local settings. Check again in Safety.".into(),
