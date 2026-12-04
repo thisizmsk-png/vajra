@@ -125,7 +125,7 @@ function EngineFacts({ p }: { p: SetupPlan }) {
 /** `guided` (the setup flow): the plan is read as soon as the sheet shows (reading it changes nothing), so installing is
  * one click; the sheet says in a sentence what will be added, and the exact command, hash and file lists are under
  * Details, there before the click. `label` names the button. Settings leaves both out and shows everything. */
-export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], skillsToRestore = [], chooseAgentFirst = false, planRevision = 0, placementPending = false, onPlacementPending, onInstallRunning, onBroken }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; skillsToRestore?: string[]; chooseAgentFirst?: boolean; planRevision?: number | string; placementPending?: boolean; onPlacementPending?: (pending: boolean) => void; onInstallRunning?: (running: boolean) => void; onBroken?: (result: BrokenInstallResult) => void }) {
+export function OneClick({ row, reload, opened, guided = false, label, why, agentsToRestore = [], skillsToRestore = [], chooseAgentFirst = false, planRevision = 0, placementPending = false, onPlacementPending, onInstallRunning, onCompleted }: { row: Target; reload: () => Promise<void>; opened: () => void; guided?: boolean; label?: string; /** The step's one sentence, shown between the action and Details. */ why?: string; agentsToRestore?: string[]; skillsToRestore?: string[]; chooseAgentFirst?: boolean; planRevision?: number | string; placementPending?: boolean; onPlacementPending?: (pending: boolean) => void; onInstallRunning?: (running: boolean) => void; onCompleted?: (result: InstallResult) => void }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const [completed, setCompleted] = useState<{ plan: SetupPlan; report: RunReport } | null>(null);
   const [restoring, setRestoring] = useState(false);
@@ -173,7 +173,7 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
       const report = parseSetupRun(await api.setupRun(row.id, token));
       const lines = await out.pull();
       if (report) {
-        if (report.outcome === "broken") onBroken?.({ report, lines });
+        onCompleted?.({ report, lines });
         setCompleted({ plan: p, report });
         setS({ at: "done" });
       } else {
@@ -335,14 +335,14 @@ export function OneClick({ row, reload, opened, guided = false, label, why, agen
   );
 }
 
-export type BrokenInstallResult = { report: RunReport; lines: string[] };
+export type InstallResult = { report: RunReport; lines: string[] };
 
-function InstallStatus({ name, report, running = false }: { name: string; report: RunReport | undefined | null; running?: boolean }) {
+function InstallStatus({ name, report, running = false, recovery = false }: { name: string; report: RunReport | undefined | null; running?: boolean; recovery?: boolean }) {
   const summary = report && runSummary(name, report);
   return (
     <p className="v-setup__status" role="status" aria-live="polite" aria-atomic="true">
       {running && <Text as="span" variant="body-sm" muted>{C.running}</Text>}
-      {report && <Text as="span" variant="body-sm">{C.outcome[report.outcome] ?? C.outcome.broken}</Text>}
+      {report && <Text as="span" variant="body-sm">{C.outcome[recovery ? "broken" : report.outcome] ?? C.outcome.broken}</Text>}
       {summary && <><br /><Text as="span" variant="body-sm" muted>{summary}</Text></>}
     </p>
   );
@@ -352,10 +352,10 @@ function InstallerOutput({ name, lines }: { name: string; lines: string[] }) {
   return <pre className="v-setup__output" aria-label={C.output(name)}>{lines.join("\n")}</pre>;
 }
 
-export function BrokenInstall({ name, result }: { name: string; result: BrokenInstallResult }) {
+export function InstallRecoveryResult({ name, result }: { name: string; result: InstallResult }) {
   return (
     <>
-      <InstallStatus name={name} report={result.report} />
+      <InstallStatus name={name} report={result.report} recovery />
       {result.lines.length > 0 && (
         <details className="v-wel__details">
           <summary>{C.outputDetails}</summary>

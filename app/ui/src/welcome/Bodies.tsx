@@ -8,7 +8,7 @@ import { S } from "../../strings";
 import { api } from "../ipc";
 import type { PreflightRow } from "../ipc";
 import { ManualRestore, OccupiedAgents, OneClick, Steps } from "../screens/settings/SetupPanel";
-import type { BrokenInstallResult } from "../screens/settings/SetupPanel";
+import type { InstallResult } from "../screens/settings/SetupPanel";
 import { Recovered, SandboxSheet, SandboxWarnings } from "../screens/settings/SandboxSheet";
 import type { SandboxResult, SandboxWarning } from "../sandboxContract";
 import { Problem } from "../screens/states";
@@ -208,7 +208,7 @@ function TerminalLine({ engine }: { engine: EngineRow }) {
 }
 
 /** `label`: the install button's words (the agents step reuses this body to add what is missing). */
-export function EngineBody({ engine, reload, why = C.engine.why, label, agentsStep = false, onInstallRunning, onBroken }: { engine: EngineRow | null; reload: () => Promise<void>; why?: string; label?: string; agentsStep?: boolean; onInstallRunning?: (running: boolean) => void; onBroken?: (result: BrokenInstallResult) => void }) {
+export function EngineBody({ engine, reload, why = C.engine.why, label, agentsStep = false, onInstallRunning, onCompleted }: { engine: EngineRow | null; reload: () => Promise<void>; why?: string; label?: string; agentsStep?: boolean; onInstallRunning?: (running: boolean) => void; onCompleted?: (result: InstallResult) => void }) {
   // Once the sheet has shown it stays, whatever a refresh reports, so its outcome is still there after the install.
   const [opened, setOpened] = useState(false);
   if (!engine) return <Text variant="body-sm" muted>{C.checking}</Text>;
@@ -220,7 +220,7 @@ export function EngineBody({ engine, reload, why = C.engine.why, label, agentsSt
   return (
     <>
       <OccupiedAgents names={occupied} repairBlock={engine.placement_repair_block} />
-      {offer && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} guided label={label} why={needsRestore ? C.agents.restoreWhy : why} agentsToRestore={agentsToRestore} chooseAgentFirst={chooseAgentFirst} onInstallRunning={onInstallRunning} onBroken={onBroken} planRevision={JSON.stringify([occupied, engine.placement_repair_block])} />}
+      {offer && <OneClick row={{ id: "engine", name: C.engine.title, state: engine.state, engine: true }} reload={reload} opened={() => setOpened(true)} guided label={label} why={needsRestore ? C.agents.restoreWhy : why} agentsToRestore={agentsToRestore} chooseAgentFirst={chooseAgentFirst} onInstallRunning={onInstallRunning} onCompleted={onCompleted} planRevision={JSON.stringify([occupied, engine.placement_repair_block])} />}
       {!offer && !engine.installed && !engine.line && <Text variant="body-sm">{engine.reason === "leftover_folder" ? C.engine.leftover : C.engine.noBundle}</Text>}
       {!offer && !engine.installed && engine.line && <Text variant="body-sm">{C.engine.cannotInstall}</Text>}
       {!offer && <Text variant="body-sm" muted>{why}</Text>}
@@ -296,7 +296,7 @@ export function SafetyBody({ sandbox, hasSandboxChanges, missingSafetyAssets, wa
 
 /* ---- 5. Agents ------------------------------------------------------------------------------------------------------ */
 
-export function AgentsBody({ engine, reload, onInstallRunning, onBroken }: { engine: EngineRow | null; reload: () => Promise<void>; onInstallRunning: (running: boolean) => void; onBroken: (result: BrokenInstallResult) => void }) {
+export function AgentsBody({ engine, reload, onInstallRunning, onCompleted }: { engine: EngineRow | null; reload: () => Promise<void>; onInstallRunning: (running: boolean) => void; onCompleted: (result: InstallResult) => void }) {
   const [started, setStarted] = useState(false);
   if (!engine) return <Text variant="body-sm" muted>{C.checking}</Text>;
   const manualRestore = engine.required_agents_manual_restore ?? engine.agents_manual_restore;
@@ -304,5 +304,5 @@ export function AgentsBody({ engine, reload, onInstallRunning, onBroken }: { eng
   const missing = engine.installed && (engine.agents_missing ?? 0) > 0;
   if (!missing && !started) return <Text variant="body-sm" muted>{C.agents.why}</Text>;
   // The same consented install as the engine step: it adds what is absent and replaces nothing.
-  return <EngineBody engine={engine} reload={reload} why={missing ? C.agents.missingWhy : C.agents.why} label={C.agents.add} agentsStep onBroken={onBroken} onInstallRunning={(running) => { if (running) setStarted(true); onInstallRunning(running); }} />;
+  return <EngineBody engine={engine} reload={reload} why={missing ? C.agents.missingWhy : C.agents.why} label={C.agents.add} agentsStep onCompleted={onCompleted} onInstallRunning={(running) => { if (running) setStarted(true); onInstallRunning(running); }} />;
 }
