@@ -51,7 +51,11 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   // A step that has just shown a result (the safety change's check) stays open until you move, so the result is not
   // swept away by the next step opening.
   const [held, setHeld] = useState<StepId | null>(null);
-  const open = held ?? (manual && manual.at === m.first ? manual.id : m.first);
+  const heldStep = held === "agents" && m.steps.agents.ready ? null : held;
+  const open = heldStep ?? (manual && manual.at === m.first ? manual.id : m.first);
+  useEffect(() => {
+    if (held === "agents" && m.steps.agents.ready) setHeld(null);
+  }, [held, m.steps.agents.ready]);
   const toggle = (id: StepId) => { setHeld(null); setManual({ at: m.first, id: open === id ? null : id }); };
 
   // Focus follows the work, and never takes it from a control the person is using.
@@ -103,7 +107,7 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
     claude: <ClaudeBody agents={agents} tools={toolsOf(f.pre)} error={f.setupError} reload={refreshFacts} onInstallTools={() => api.installDevTools().then(() => C.claude.toolsStarted)} />,
     engine: <EngineBody engine={engine} reload={refreshFacts} />,
     safety: <SafetyBody sandbox={sandbox} hasSandboxChanges={f.sandbox?.kind === "plan" && f.sandbox.plan.blocks.includes("sandbox")} missingSafetyAssets={engine?.installed === true && f.sandbox?.kind === "manual" && f.sandbox.code === "engine_missing"} warnings={f.sandbox?.kind === "plan" ? f.sandbox.plan.warnings : undefined} guardOff={m.guardOff} guardCheck={m.guardCheck} sandboxCheck={m.sandboxCheck} manualRepair={manualRepair} guardCheckDetail={unreadSettings || manualRepair || doctorError} failedHooks={failedHooks} projectId={picked?.id} recovered={f.sandboxRecovered} recoveryPending={f.sandboxRecoveryPending} last={f.sandboxLastApply} reload={refreshFacts} onApplied={(r, guardOnly) => { noteSandboxApply(r, guardOnly); setHeld("safety"); }} />,
-    agents: <AgentsBody engine={engine} reload={refreshFacts} />,
+    agents: <AgentsBody engine={engine} reload={refreshFacts} onInstallRunning={(running) => { if (running) setHeld("agents"); }} />,
   };
   return (
     <div className="v-screen v-wel" ref={root}>
