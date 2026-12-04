@@ -553,6 +553,8 @@ describe("run proposals (D4: only a human starts a run)", () => {
     const { f } = mount({ start_proposal: { action_id: "a9", state: "started", run: {} } }, cur({ proposals: [proposal()] }));
     await screen.findByRole("log", { name: S.dg.transcript });
     expect(within(card()).getByText("Add per-key rate limits to the public API")).toBeTruthy();
+    // bhishma-332 L2: the title is named as the Director-General's own wording, in the heading's name too.
+    expect(within(card()).getByRole("heading", { name: `${S.dg.draftTitle}Start a run?` })).toBeTruthy();
     expect(within(card()).getByText("main")).toBeTruthy();
     expect(within(card()).getByText("2")).toBeTruthy();
     fireEvent.click(within(card()).getByRole("button", { name: S.dg.start }));
@@ -720,7 +722,7 @@ describe("a run drafted by the Director-General", () => {
     const card = await screen.findByRole("article", { name: S.dg.proposal });
     // The three-word ask the person typed is in the transcript; the card carries the drafted run.
     expect(screen.getByText("dark mode")).toBeTruthy();
-    expect(within(card).getByRole("heading", { name: "Add a dark mode" })).toBeTruthy();
+    expect(within(card).getByRole("heading", { name: `${S.dg.draftTitle}Add a dark mode` })).toBeTruthy();
     const ask = card.querySelector(".v-prop__ask")!;
     expect(ask.textContent).toBe(drafted);
     expect(ask.textContent).toMatch(/Plan:[\s\S]*Acceptance criteria:/);
@@ -759,6 +761,20 @@ describe("a run drafted by the Director-General", () => {
     expect(screen.getByText(S.dg.setup.next.engine)).toBeTruthy();
     fireEvent.click(within(card).getByRole("button", { name: S.dg.dismiss }));
     await waitFor(() => expect(f.calls.some((c) => c.cmd === "dismiss_proposal")).toBe(true));
+  });
+
+  it.each(["other", "safety"] as const)("leaves seated Start to its launch gate for a classic-only %s blocker", async (setupNext) => {
+    const classic = proposal({ id: "proposal:classic" });
+    const seated = proposal({ id: "proposal:seated", seats_card: { max_in_flight: 1, seats: [], evidence: { seat: null, trust: "guarded" } } });
+    const { f } = mount({ start_proposal: { action_id: "x", state: "started", run: {} } },
+      cur({ proposals: [classic, seated], setup: true, setupNext, setupClassicOnly: true }));
+    const [classicCard, seatedCard] = await screen.findAllByRole("article", { name: S.dg.proposal });
+    expect(screen.getByText(S.dg.setup.next[setupNext])).toBeTruthy();
+    expect(within(classicCard).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).toBe("true");
+    const start = within(seatedCard).getByRole("button", { name: S.dg.start });
+    expect(start.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(start);
+    await waitFor(() => expect(f.calls.find((c) => c.cmd === "start_proposal")?.args).toMatchObject({ id: seated.id }));
   });
 
   it("with setup done, there is no setup line and Start run is on", async () => {

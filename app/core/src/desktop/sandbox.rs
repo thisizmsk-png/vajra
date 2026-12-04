@@ -31,7 +31,7 @@ impl App {
             return None;
         }
         let doctor = || self.sandbox_doctor();
-        let r = sandbox::recover(&self.home, &self.data, &doctor)?;
+        let r = sandbox::recover_for_project(&self.home, &self.data, &doctor, &|id| self.check_setup_project_hooks(id))?;
         self.lead.forget_doctor();
         self.sandbox_audit(&r, None);
         Some(r)
@@ -47,9 +47,14 @@ impl App {
     /// can't be offered (`manual`). `busy` says whether apply would refuse right now; `recovered` is how a crashed apply
     /// was just finished. Read only, but for that recovery.
     pub fn sandbox_plan(&self) -> Res {
-        // Recovery only with the in-flight slot AND the engine exclusion, so no run launches and no terminal opens
-        // while it may write the settings file (bhishma-327 L4). Either held elsewhere: try again next plan.
-        let recovered = self.consents.begin(sandbox::ID).ok().and_then(|_slot| {
+        self.sandbox_plan_mode(true, None)
+    }
+
+    pub fn sandbox_plan_mode(&self, include_sandbox: bool, project_id: Option<&str>) -> Res {
+        // Keep the slot for the preview and journal read, so an Apply cannot publish and roll back between them.
+        // Recovery also needs the engine exclusion, in the same order as Apply, and never waits for it.
+        let slot = self.consents.begin(sandbox::ID).ok();
+        let recovered = slot.as_ref().and_then(|_| {
             let _excl = match self.engine_excl.try_write() {
                 Ok(g) => g,
                 Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
@@ -57,12 +62,20 @@ impl App {
             };
             self.sandbox_recover()
         });
-        let mut out = match sandbox::plan(&self.home, &self.data, &Pinned::BUILT) {
-            Offer::Plan(p) => json!({ "schema": sandbox::SCHEMA, "plan": p.plan, "busy": self.sandbox_busy() }),
+        let mut out = match self.sandbox_offer(include_sandbox, project_id) {
+            Offer::Plan(p) => json!({ "schema": sandbox::SCHEMA, "plan": p.plan, "busy": slot.is_none() || self.sandbox_busy() }),
             Offer::Manual(code) => json!({ "schema": sandbox::SCHEMA, "manual": code }),
         };
         if let Some(r) = recovered {
             out["recovered"] = serde_json::to_value(r).map_err(|e| fail("internal", e))?;
+        }
+        // Without the slot, presence is useful evidence but absence cannot confirm the preview is settled.
+        let pending = sandbox::recovery_pending(&self.data).filter(|pending| *pending || slot.is_some());
+        out["recovery_pending"] = json!(pending);
+        if slot.is_some() && pending == Some(true)
+            && let Some(guard_only) = sandbox::pending_recovery_guard_only(&self.data)
+        {
+            out["recovery_guard_only"] = json!(guard_only);
         }
         Ok(out)
     }
@@ -78,6 +91,15 @@ impl App {
     /// `sandbox_apply`: re-plan, spend `token` on that plan's hash, then back up, journal, write atomically, run the
     /// doctor and roll back unless it confirms every block the plan changed. Audited with the outcome only.
     pub fn sandbox_apply(&self, token: &str) -> Res {
+        self.sandbox_apply_mode(token, true, None)
+    }
+
+    fn sandbox_offer(&self, include_sandbox: bool, project_id: Option<&str>) -> Offer {
+        sandbox::plan_for_project(&self.home, &self.data, &Pinned::BUILT, include_sandbox, project_id,
+            &|id| self.check_setup_project_hooks(id))
+    }
+
+    pub fn sandbox_apply_mode(&self, token: &str, include_sandbox: bool, project_id: Option<&str>) -> Res {
         let _running = self.consents.begin(sandbox::ID).map_err(|e| fail(e.code(), "the sandbox change is already being applied"))?;
         let _excl = match self.engine_excl.try_write() {
             Ok(g) => g,
@@ -85,8 +107,16 @@ impl App {
             Err(std::sync::TryLockError::WouldBlock) => return Err(fail("sandbox_in_use", "a run, a terminal or an install is starting")),
         };
         // A crashed apply is finished first; if that changed the file, the consent below no longer matches.
-        self.sandbox_recover();
-        let prep = match sandbox::plan(&self.home, &self.data, &Pinned::BUILT) {
+        let blocked_recovery = match self.sandbox_recover().and_then(|r| r.reason) {
+            Some("doctor_interrupted") => Some(("doctor_interrupted", "the interrupted change still needs a completed engine self-check")),
+            Some("journal_unreadable") => Some(("journal_unreadable", "the recovery journal is unreadable")),
+            _ => None,
+        };
+        if let Some((code, detail)) = blocked_recovery {
+            let _ = self.consents.take(token, sandbox::ID, "", std::time::Instant::now());
+            return Err(fail(code, detail));
+        }
+        let prep = match self.sandbox_offer(include_sandbox, project_id) {
             Offer::Plan(p) => p,
             Offer::Manual(code) => {
                 // The token is spent either way.
@@ -102,7 +132,8 @@ impl App {
         }
         let now = crate::control::time::unix_ms(std::time::SystemTime::now());
         let doctor = || self.sandbox_doctor();
-        let r = sandbox::apply(&self.home, &self.data, &prep, now, &doctor);
+        let r = sandbox::apply_for_project(&self.home, &self.data, &prep, now, &doctor,
+            &|id| self.check_setup_project_hooks(id));
         // The Director-General reads the doctor again on its next ask.
         self.lead.forget_doctor();
         self.sandbox_audit(&r, Some(&prep));
@@ -112,8 +143,8 @@ impl App {
     /// Run `vajra-doctor.sh` and read its verdicts on the sandbox rule and the hooks.
     fn sandbox_doctor(&self) -> Doctor {
         match self.bridge.run(&Request::Doctor) {
-            Ok(o) => Doctor::read(&o.stdout, o.exit()),
-            Err(_) => Doctor::default(),
+            Ok(o) => Doctor::from_output(&o),
+            Err(_) => Doctor::read("", None),
         }
     }
 }

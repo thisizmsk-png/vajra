@@ -6,9 +6,10 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { Button, Input, Text } from "../../components/ui/base";
 import { S } from "../../strings";
 import { api } from "../ipc";
+import type { PreflightRow } from "../ipc";
 import { OneClick, Steps } from "../screens/settings/SetupPanel";
-import { Recovered, SandboxSheet } from "../screens/settings/SandboxSheet";
-import type { SandboxResult } from "../sandboxContract";
+import { Recovered, SandboxSheet, SandboxWarnings } from "../screens/settings/SandboxSheet";
+import type { SandboxResult, SandboxWarning } from "../sandboxContract";
 import { Problem } from "../screens/states";
 import { openSignIn } from "../terminal/TerminalDock";
 import type { EngineRow } from "../setupContract";
@@ -224,29 +225,65 @@ export function EngineBody({ engine, reload, why = C.engine.why, label }: { engi
 
 /* ---- 4. Safety ------------------------------------------------------------------------------------------------------ */
 
-/** `guardOff`: the sandbox is on and the Start checks say Vajra's own guard is not registered. `line` is the Terminal
- *  way to turn it on, the only way there is today, kept under Details. */
-export function SafetyBody({ sandbox, guardOff, line, recovered, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; guardOff: boolean; line: string; recovered: SandboxResult | null; last?: SandboxResult | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult) => void }) {
-  // After an apply the sheet stays, so what the check said (and the restart note) is still readable once the step reads On.
+export function SafetyBody({ sandbox, hasSandboxChanges, missingSafetyAssets, warnings = [], guardOff, guardCheck, sandboxCheck, manualRepair, guardCheckDetail, failedHooks, projectId, recovered, recoveryPending, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; hasSandboxChanges?: boolean; missingSafetyAssets?: boolean; warnings?: SandboxWarning[]; guardOff: boolean; guardCheck?: "pending" | "unread"; sandboxCheck?: "off" | "unread"; manualRepair?: string; guardCheckDetail?: string; failedHooks?: PreflightRow; projectId?: string; recovered: SandboxResult | null; recoveryPending?: boolean; last?: { guardOnly: boolean } | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult, guardOnly: boolean) => void }) {
+  // After an apply the sheet stays, so what the check said (and the restart note) is still readable once the step reads
+  // On. An applied change folds itself under "What changed" (G1, vajra-87), so it no longer reads like one to approve.
   const [applied, setApplied] = useState(false);
-  if (sandbox === "loading" && !applied) return <Text variant="body-sm" muted>{C.checking}</Text>;
+  const [applying, setApplying] = useState<{ guardOnly: boolean; projectId?: string } | null>(null);
+  const [appliedProjectId, setAppliedProjectId] = useState<string | undefined>();
+  const [appliedGuardOnly, setAppliedGuardOnly] = useState(false);
+  const recoveryNeedsVerify = recovered?.outcome === "broken" ||
+    (recovered?.outcome === "rolled_back" && recovered.reason === "recovered" && recovered.guardOnly === true);
+  const recoveryStatus = recovered?.reason === "doctor_interrupted" || recovered?.reason === "journal_unreadable"
+    ? <Recovered r={recovered} />
+    : recoveryPending ? <Text variant="body-sm">{C.safety.recoveryPendingWhy}</Text> : null;
+  const policyStatus = failedHooks?.fix_reason === "managed_hook_policy" || failedHooks?.fix_reason === "project_hook_settings"
+    ? <Text variant="body-sm">{failedHooks.detail}</Text> : null;
+  const guardStatus = guardCheck === "unread" ? (
+    <>
+      <Text variant="body-sm">{C.safety.guardUnread}</Text>
+      {guardCheckDetail && <Text variant="body-sm">{guardCheckDetail}</Text>}
+      <Button size="sm" onClick={() => void reload()}>{C.retry}</Button>
+    </>
+  ) : guardCheck === "pending" ? <Text variant="body-sm" muted>{C.checking}</Text> : null;
+  const activeScope = applying?.projectId === projectId ? applying?.guardOnly : undefined;
+  const hasCurrentReport = applied && appliedProjectId === projectId;
+  const keepSheet = hasCurrentReport || activeScope !== undefined;
+  const nextGuardOnly = guardOff || (last?.guardOnly ?? (recoveryNeedsVerify ? recovered.guardOnly === true : appliedGuardOnly));
+  const previewStatus = missingSafetyAssets && !nextGuardOnly ? C.safety.missingAssets
+    : sandboxCheck && !hasSandboxChanges && !guardOff && !last && !recoveryNeedsVerify && !appliedGuardOnly
+      ? manualRepair ?? (sandboxCheck === "off" ? C.safety.offWhy : C.safety.previewUnread) : null;
+  const retryStatus = recoveryStatus ?? policyStatus ?? (!guardStatus && previewStatus ? <Text variant="body-sm">{previewStatus}</Text> : null);
+  const blockedStatus = retryStatus
+    ? <>{retryStatus}<Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>
+    : guardStatus ?? (sandbox === "loading" ? <Text variant="body-sm" muted>{C.checking}</Text> : null);
+  const guardOnly = activeScope ?? (blockedStatus && hasCurrentReport ? appliedGuardOnly : nextGuardOnly);
+  if (blockedStatus && !keepSheet) return blockedStatus;
+  const on = sandbox === "on" && !guardOff;
   // A retained apply that did not land keeps the sheet, even after a remount, so its check can be run again (codex-335).
-  if (sandbox === "on" && !guardOff && !applied && !last && (!recovered || recovered.outcome === "applied")) {
+  if (on && !keepSheet && !last && (!recovered || recovered.outcome === "applied")) {
     return (
       <>
         <Text variant="body-sm" muted>{C.safety.onWhy}</Text>
+        <SandboxWarnings warnings={warnings} />
         {recovered && <Recovered r={recovered} />}
       </>
     );
   }
+  const why = guardOff ? (sandbox === "on" ? C.safety.guardWhy : C.safety.guardOffWhy)
+    : sandbox === "on" ? C.safety.onWhy : sandbox === "weakened" ? C.safety.weakenedWhy
+    : sandbox === "off" ? C.safety.offWhy : C.safety.why;
   // The sheet reads the exact change at once (reading changes nothing) and shows it with its Apply button.
   return (
     <>
       {/* The sentence first here: the change under it is long, and its Apply button sits at its end. */}
-      <Text variant="body-sm">{guardOff ? C.safety.guardWhy : sandbox === "on" ? C.safety.onWhy : sandbox === "weakened" ? C.safety.weakenedWhy : C.safety.why}</Text>
-      {recovered && <Recovered r={recovered} />}
-      {guardOff && line && <Details label={C.safety.guardDetails}><pre className="v-wel__code" tabIndex={0} aria-label={C.engine.lines}>{line}</pre></Details>}
-      {sandbox !== "needsEngine" && <SandboxSheet start reload={reload} autoFocus verify={last !== null} done={(r) => { setApplied(true); onApplied?.(r); }} />}
+      {blockedStatus ?? <Text variant="body-sm">{why}</Text>}
+      {!policyStatus && guardOff && failedHooks?.detail && <Text variant="body-sm">{failedHooks.detail}</Text>}
+      {!recoveryStatus && recovered && <Recovered r={recovered} />}
+      {(keepSheet || sandbox !== "needsEngine" || guardOnly) && <SandboxSheet key={guardOnly ? `guard:${projectId ?? ""}` : "sandbox"} start reload={reload} autoFocus readOnly={!!blockedStatus} onApplying={(active) => setApplying(active ? { guardOnly, projectId } : null)} guardOnly={guardOnly} guardProjectId={guardOnly ? projectId : undefined} recheckGuard={guardOff ? reload : undefined} verify={!guardOff && (last !== null || recoveryNeedsVerify)} done={(r) => { setApplied(true); setAppliedProjectId(projectId); setAppliedGuardOnly(guardOnly); onApplied?.(r, guardOnly); }} />}
+      {!blockedStatus && !last && appliedGuardOnly && !guardOff && sandbox !== "on" && (
+        <Button size="sm" onClick={() => setAppliedGuardOnly(false)}>{C.safety.reviewSandbox}</Button>
+      )}
     </>
   );
 }

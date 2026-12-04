@@ -94,7 +94,7 @@ function termStream(cmd: string, args: Record<string, unknown>, onMsg: (m: TermM
 /** `action`: a one-click fix the core offers (today only `install_dev_tools`), with its label and what to do after. */
 /** `checked: false` is a check that could not be made (shown as "Not run", never as a pass); `advisory` rows do not stop Start. */
 /** `fix_reason`: why an engine row has no command to paste (walkthrough F2); the screen says what to do instead. */
-export type PreflightRow = { name: string; ok: boolean; detail: string; fix: string; fix_reason?: string; advisory?: boolean; checked?: boolean; action?: "install_dev_tools"; action_label?: string; action_note?: string };
+export type PreflightRow = { name: string; ok: boolean; detail: string; fix: string; fix_reason?: string; advisory?: boolean; checked?: boolean; hooks_enabled_override?: boolean; action?: "install_dev_tools"; action_label?: string; action_note?: string };
 export type Preflight = { rows: PreflightRow[]; start_enabled: boolean };
 export type Campaign = {
   slug: string; goal?: string; status?: string; created?: string; updated?: string; passing?: number; total?: number; error?: string;
@@ -380,7 +380,7 @@ export function newActionId(): string {
 export const api = {
   preferencesRead: (projectId: string | null) => call<PreferenceView>("preferences_read", { projectId }),
   preferencesAct: (envelope: PreferenceEnvelope, patch: PreferencePatch, reset = false) => call<PreferenceActResult>("act_preferences_update", { envelope, patch, reset }),
-  preflight: () => call<Preflight>("preflight"),
+  preflight: (mode?: "setup", projectId?: string | null) => call<Preflight>("preflight", mode ? { mode, projectId } : undefined),
   listCampaigns: (refresh = false) => call<{ campaigns: Campaign[] }>("list_campaigns", { refresh }),
   /** The signed delivery report, verified on the bytes the core read; `text` only when integrity is "ok". */
   readReport: (slug: string) => call<Report>("read_report", { slug }),
@@ -470,11 +470,11 @@ export const api = {
   /** Run the consented install; output streams on `setup-<id>`. Parse with `parseSetupRun`. */
   setupRun: (id: string, token: string) => call<unknown>("setup_run", { id, token }),
   /** `vajra.sandbox_plan/1` (AC-3.4.10): the exact change to Claude Code's settings that turns the OS sandbox on. Read only. */
-  sandboxPlan: () => call<unknown>("sandbox_plan"),
+  sandboxPlan: (guardOnly = false, projectId?: string) => call<unknown>("sandbox_plan", guardOnly ? { guardOnly, ...(projectId ? { projectId } : {}) } : undefined),
   /** The user's Apply click on the sandbox plan with `hash`: a single-use consent token. Keep it in a local only. */
   sandboxConsent: (hash: string) => call<{ token: string }>("sandbox_consent", { hash }),
   /** Apply the consented change; the core backs up, writes, runs the doctor and rolls back on failure. */
-  sandboxApply: (token: string) => call<unknown>("sandbox_apply", { token }),
+  sandboxApply: (token: string, guardOnly = false, projectId?: string) => call<unknown>("sandbox_apply", { token, ...(guardOnly ? { guardOnly, ...(projectId ? { projectId } : {}) } : {}) }),
   recoverOrphans: (pids: number[]) => call<{ results: { pid: number; result: string | { survived: { remaining: number } } }[] }>("recover_orphans", { pids }),
   diagnosticsPreview: () => call<{ text: string }>("diagnostics_preview"),
   lifecycle: () => call<Lifecycle>("lifecycle"),

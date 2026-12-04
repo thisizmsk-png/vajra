@@ -75,6 +75,17 @@ describe("diffLines", () => {
 });
 
 describe("state of the sandbox", () => {
+  it("identifies the retained hook in Settings with the sandbox On", async () => {
+    const command = "echo 'checking pre-tool-use.sh'";
+    const f = fakeIpc({ sandbox_plan: { ...PLAN, plan: { ...PLAN.plan, changes: [], warnings: [{ path: "hooks.PreToolUse", code: "hook_runs_vajra", value: command }] } } });
+    setTransport(f.transport);
+    render(<SandboxPanel />);
+    expect(await screen.findByText(command)).toBeTruthy();
+    expect(screen.getByText("This retained command mentions a Vajra hook script.")).toBeTruthy();
+    expect(screen.getByText(C.state.on)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.apply })).toBeNull();
+  });
+
   it("is on only when nothing is left to change, and a missing engine is its own state", () => {
     const r = parseSandboxPlan({ ...PLAN, plan: { ...PLAN.plan, changes: [] } });
     expect(sandboxState(r.ok ? r.value : null)).toBe("on");
@@ -82,15 +93,14 @@ describe("state of the sandbox", () => {
     expect(sandboxState(off.ok ? off.value : null)).toBe("off");
     expect(sandboxState({ kind: "manual", code: "engine_missing" })).toBe("needsEngine");
     expect(sandboxState(null)).toBe("unknown");
-    // Setup's safety step: off needs you (the Director-General cannot be asked without it), on is ready, and before
-    // the engine is in it waits for the engine rather than being a blocker of its own.
+    // Setup needs the sandbox configuration and waits for the engine that supplies it.
     const engine = { installed: true, command: "", state: "installed" as const, one_click: true, reason: null, line: null, agents_missing: 0 };
     const claude = { row: { id: "claude", name: "Claude Code", state: "installed" as const, version: "2.1", path: null, reason_code: null, commands: [], docs_url: "https://x.y", can_sign_in: true, one_click: false }, login: "signed_in" as const, startable: true };
     const at = (sandbox: "on" | "off" | "needsEngine", recovered?: "broken" | "rolled_back" | "applied") => derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [claude], engine, sandbox, recovered }).steps.safety;
-    expect([at("off").kind, at("off").ready]).toEqual(["warn", false]);
+    expect([at("off").kind, at("off").ready, at("off").word, at("off").summary]).toEqual(["warn", false, S.welcome.word.warn, S.welcome.safety.offSummary]);
     expect([at("on").kind, at("on").ready]).toEqual(["pass", true]);
     expect([at("needsEngine").kind, at("needsEngine").ready]).toEqual(["todo", false]);
-    // An interrupted change the core couldn't keep never reads as On.
+    // An interrupted change the core could not keep never reads as ready.
     expect(at("on", "broken")).toMatchObject({ kind: "fail", ready: false });
     expect(at("on", "rolled_back")).toMatchObject({ kind: "warn", ready: false });
     expect(at("on", "applied")).toMatchObject({ kind: "pass", ready: true });
@@ -99,6 +109,11 @@ describe("state of the sandbox", () => {
   it("reads the owner's weakening settings as 'your settings weaken this', never On (L4)", () => {
     const weak = parseSandboxPlan({ ...PLAN, plan: { ...PLAN.plan, changes: [], warnings: [{ path: "sandbox.excludedCommands", code: "weakens", value: ["docker"] }] } });
     expect(sandboxState(weak.ok ? weak.value : null)).toBe("weakened");
+    // bhishma-335 N3: a kept hook that also runs a Vajra hook is a note on the plan, not a hole: still On.
+    const note = parseSandboxPlan({ ...PLAN, plan: { ...PLAN.plan, changes: [], warnings: [{ path: "hooks.PreToolUse", code: "hook_runs_vajra", value: "my-timer bash x" }] } });
+    expect(sandboxState(note.ok ? note.value : null)).toBe("on");
+    expect(S.sandbox.warning.hook_runs_vajra).toBeTruthy();
+    expect(S.sandbox.warning.own_proxy).toBeTruthy();
     const engine = { installed: true, command: "", state: "installed" as const, one_click: true, reason: null, line: null, agents_missing: 0 };
     const claude = { row: { id: "claude", name: "Claude Code", state: "installed" as const, version: "2.1", path: null, reason_code: null, commands: [], docs_url: "https://x.y", can_sign_in: true, one_click: false }, login: "signed_in" as const, startable: true };
     const s = derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [claude], engine, sandbox: "weakened" }).steps.safety;
@@ -114,7 +129,7 @@ describe("state of the sandbox", () => {
     const at = (lastApply: "broken" | "rolled_back" | "not_active" | null) => derive({ picked: { id: "p", name: "n", root: "/r" }, tools: "ok", agents: [claude], engine, sandbox: "on", lastApply }).steps.safety;
     expect(at("broken")).toMatchObject({ kind: "fail", ready: false, summary: S.welcome.safety.applyBroken });
     expect(at("rolled_back")).toMatchObject({ kind: "warn", ready: false, summary: S.welcome.safety.applyUndone });
-    expect(at("not_active")).toMatchObject({ ready: false });
+    expect(at("not_active")).toMatchObject({ kind: "warn", ready: false });
     expect(at(null)).toMatchObject({ kind: "pass", ready: true });
   });
 });
@@ -139,8 +154,9 @@ describe("the sandbox sheet", () => {
 
   it("mints a token for the shown plan's hash on Apply and applies with that token only", async () => {
     let reloaded = 0;
+    const retained = "sandbox.filesystem.allowWrite";
     const ipc = sheet({
-      sandbox_plan: PLAN,
+      sandbox_plan: { ...PLAN, plan: { ...PLAN.plan, warnings: [{ path: retained, code: "weakens", value: ["/tmp/work"] }] } },
       sandbox_consent: { token: "t".repeat(32) },
       sandbox_apply: { outcome: "applied", reason: null, backup: "/data/sandbox-backups/settings-1.json", doctor: { active: true, exit: 0, lines: ["PASS  Vajra Desktop app dir write-protected by the OS sandbox (denyWrite active)"] } },
     }, async () => { reloaded++; });
@@ -151,6 +167,10 @@ describe("the sandbox sheet", () => {
     expect(ipc.calls[1].args).toEqual({ hash: HASH });
     expect(ipc.calls[2].args).toEqual({ token: "t".repeat(32) });
     expect(screen.getByLabelText(C.doctorLines).textContent).toContain("denyWrite active");
+    const changes = screen.getByText(S.welcome.safety.appliedDetails).closest("details")!;
+    expect(changes.open).toBe(false);
+    expect(within(changes).getByText(retained)).toBeTruthy();
+    expect(within(changes).getByText("/tmp/work")).toBeTruthy();
     expect(screen.getByText(C.backup("/data/sandbox-backups/settings-1.json"))).toBeTruthy();
     await waitFor(() => expect(reloaded).toBe(1));
   });
@@ -186,6 +206,97 @@ describe("the sandbox sheet", () => {
     expect(ipc.calls.filter((c) => c.cmd === "sandbox_plan").length).toBe(2);
   });
 
+  it("offers a fresh guard-only review after an interrupted Apply rolls back", async () => {
+    const nextHash = "cd".repeat(32);
+    let requests = 0;
+    const ipc = fakeIpc({
+      sandbox_plan: () => ({ ...PLAN, plan: { ...PLAN.plan, hash: requests++ === 0 ? HASH : nextHash,
+        changes: [{ block: "hooks", path: "hooks.PostToolUse", op: "set", after: [] }] } }),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: { outcome: "rolled_back", reason: "doctor_failed", guard_only: true, doctor: { active: false, hooks: false, exit: null, lines: [] } },
+    });
+    setTransport(ipc.transport);
+    render(<SandboxSheet start guardOnly guardProjectId="project-a" />);
+    fireEvent.click(await screen.findByRole("button", { name: C.apply }));
+    expect(await screen.findByText(C.outcome.rolled_back)).toBeTruthy();
+    expect(requests).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    const apply = await screen.findByRole("button", { name: C.apply });
+    expect(screen.queryByText(C.outcome.rolled_back)).toBeNull();
+    fireEvent.click(apply);
+    await screen.findByText(C.outcome.rolled_back);
+    expect(ipc.calls.filter((c) => c.cmd === "sandbox_plan").map((c) => c.args?.projectId)).toEqual(["project-a", "project-a"]);
+    expect(ipc.calls.filter((c) => c.cmd === "sandbox_consent").map((c) => c.args?.hash)).toEqual([HASH, nextHash]);
+  });
+
+  it("keeps a directly opened full sheet read-only until pending journal recovery clears", async () => {
+    let phase: "unreadable" | "busy" | "done" = "unreadable";
+    const ipc = fakeIpc({ sandbox_plan: () => ({
+      ...PLAN, recovery_pending: phase !== "done",
+      ...(phase === "unreadable" ? { recovered: { outcome: "broken", reason: "journal_unreadable" } } : {}),
+    }) });
+    setTransport(ipc.transport);
+    render(<SandboxSheet start />);
+    expect(await screen.findByText(C.moveUnreadableJournal)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.apply })).toBeNull();
+
+    phase = "busy";
+    fireEvent.click(screen.getByRole("button", { name: C.checkAgain }));
+    expect(await screen.findByText(C.moveUnreadableJournal)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.apply })).toBeNull();
+    expect(ipc.calls.map(({ cmd }) => cmd)).toEqual(["sandbox_plan", "sandbox_plan"]);
+    await waitFor(() => expect(screen.getByRole("button", { name: C.checkAgain }).getAttribute("aria-disabled")).not.toBe("true"));
+
+    phase = "done";
+    fireEvent.click(screen.getByRole("button", { name: C.checkAgain }));
+    expect(await screen.findByRole("button", { name: C.apply })).toBeTruthy();
+    expect(screen.queryByText(C.moveUnreadableJournal)).toBeNull();
+    expect(ipc.calls.map(({ cmd }) => cmd)).toEqual(["sandbox_plan", "sandbox_plan", "sandbox_plan"]);
+  });
+
+  it("reviews an empty guard-only plan again after an interrupted Verify", async () => {
+    let attempts = 0;
+    const ipc = fakeIpc({
+      sandbox_plan: { ...PLAN, plan: { ...PLAN.plan, changes: [] } },
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => ++attempts === 1
+        ? { outcome: "not_active", reason: "nothing_to_change", guard_only: true, doctor: { active: false, hooks: false, exit: null, lines: [] } }
+        : { outcome: "applied", reason: "nothing_to_change", guard_only: true },
+    });
+    setTransport(ipc.transport);
+    render(<SandboxSheet start verify guardOnly guardProjectId="project-a" />);
+    fireEvent.click(await screen.findByRole("button", { name: C.verify }));
+    expect(await screen.findByText(C.outcome.not_active)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    fireEvent.click(await screen.findByRole("button", { name: C.verify }));
+    expect(await screen.findByText(C.guardApplied)).toBeTruthy();
+    expect(ipc.calls.filter((c) => c.cmd === "sandbox_plan").map((c) => c.args?.projectId)).toEqual(["project-a", "project-a"]);
+  });
+
+  it("reviews a fresh guard-only plan in place when empty Verify detects a newer save", async () => {
+    const nextHash = "cd".repeat(32);
+    let changed = false;
+    const ipc = fakeIpc({
+      sandbox_plan: () => ({ ...PLAN, plan: { ...PLAN.plan, hash: changed ? nextHash : HASH,
+        changes: changed ? [{ block: "hooks", path: "hooks.PostToolUse", op: "set", after: [] }] : [] } }),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => {
+        changed = true;
+        return { outcome: "broken", reason: "settings_changed", guard_only: true };
+      },
+    });
+    setTransport(ipc.transport);
+    render(<SandboxSheet start verify guardOnly />);
+    fireEvent.click(await screen.findByRole("button", { name: C.verify }));
+    expect(await screen.findByText(C.settingsChanged)).toBeTruthy();
+    expect(screen.queryByText(C.guardAlready)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    expect((await screen.findByLabelText(C.diffLabel)).textContent).toContain("hooks.PostToolUse");
+    expect(screen.getByRole("button", { name: C.apply })).toBeTruthy();
+    expect(ipc.calls.filter((c) => c.cmd === "sandbox_plan").map((c) => c.args?.guardOnly)).toEqual([true, true]);
+    expect(ipc.calls.filter((c) => c.cmd === "sandbox_consent").map((c) => c.args?.hash)).toEqual([HASH]);
+  });
+
   it("asks again when the consent is refused, and offers no Apply while something is live", async () => {
     sheet({ sandbox_plan: PLAN, sandbox_consent: { token: "t".repeat(32) }, sandbox_apply: () => { throw { error: "consent_required", detail: "x" }; } });
     fireEvent.click(screen.getByRole("button", { name: C.review }));
@@ -213,6 +324,38 @@ describe("the sandbox sheet", () => {
     expect(screen.getByRole("button", { name: C.apply }).getAttribute("aria-disabled")).not.toBe("true");
     expect(screen.queryByRole("button", { name: C.checkAgain })).toBeNull();
     expect(ipc.calls.map((c) => c.cmd)).toEqual(["sandbox_plan", "sandbox_plan"]);
+  });
+
+  it("refreshes a busy empty guard Verify without reopening the sheet", async () => {
+    let live = true;
+    const ipc = fakeIpc({
+      sandbox_plan: () => ({ ...PLAN, busy: live, plan: { ...PLAN.plan, changes: [], blocks: [] } }),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: { outcome: "applied", reason: "nothing_to_change", guard_only: true },
+    });
+    setTransport(ipc.transport);
+    render(<SandboxSheet start guardOnly verify guardProjectId="project-a" />);
+    expect((await screen.findByRole("button", { name: C.verify })).getAttribute("aria-disabled")).toBe("true");
+    live = false;
+    fireEvent.click(screen.getByRole("button", { name: C.checkAgain }));
+    const verify = await screen.findByRole("button", { name: C.verify });
+    expect(verify.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(verify);
+    await waitFor(() => expect(ipc.calls.map(({ cmd }) => cmd)).toEqual(["sandbox_plan", "sandbox_plan", "sandbox_consent", "sandbox_apply"]));
+  });
+
+  it("reviews a fresh guard plan after linked settings are replaced", async () => {
+    let linked = true;
+    const guardPlan = { ...PLAN, plan: { ...PLAN.plan,
+      changes: [{ block: "hooks", path: "hooks.PostToolUse", op: "set", after: [] }] } };
+    const ipc = fakeIpc({ sandbox_plan: () => linked ? { schema: "vajra.sandbox_plan/1", manual: "settings_link" } : guardPlan });
+    setTransport(ipc.transport);
+    render(<SandboxSheet start guardOnly guardProjectId="project-a" />);
+    expect(await screen.findByText(C.manual.settings_link)).toBeTruthy();
+    linked = false;
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    expect(await screen.findByRole("button", { name: C.apply })).toBeTruthy();
+    expect(ipc.calls.map(({ args }) => args?.projectId)).toEqual(["project-a", "project-a"]);
   });
 
   it("explains a manual answer in words", async () => {
@@ -279,6 +422,18 @@ describe("one approval for the sandbox and the guard hooks", () => {
     expect(screen.getByText(C.already)).toBeTruthy();
   });
 
+  it.each([true, undefined])("uses recorded guard scope %s for a recovered apply with both doctor flags set", async (guardOnly) => {
+    sheet({ sandbox_plan: {
+      ...BOTH,
+      plan: { ...BOTH.plan, changes: [], blocks: [], warnings: [] },
+      recovered: { outcome: "applied", reason: "recovered", guard_only: guardOnly, doctor: { active: true, hooks: true, lines: [] } },
+    } });
+    fireEvent.click(screen.getByRole("button", { name: C.review }));
+    expect(await screen.findByText(guardOnly ? C.guardApplied : C.outcome.applied)).toBeTruthy();
+    if (guardOnly) expect(screen.getByText(/settings acceptance is unverified/i)).toBeTruthy();
+    expect(screen.queryByText(guardOnly ? C.outcome.applied : C.guardApplied)).toBeNull();
+  });
+
   it("reads the hooks verdict, and a plan with no block names reads as the sandbox's", () => {
     expect(parseSandboxResult({ outcome: "applied", doctor: { active: true, hooks: true, lines: [] } })?.doctor?.hooks).toBe(true);
     expect(parseSandboxResult({ outcome: "applied", doctor: { active: true, lines: [] } })?.doctor?.hooks).toBe(false);
@@ -292,6 +447,127 @@ describe("one approval for the sandbox and the guard hooks", () => {
 });
 
 describe("Settings > Providers > OS sandbox", () => {
+  it("restores review controls after a newer save supersedes an interrupted recovery", async () => {
+    let superseded = false;
+    setTransport(fakeIpc({ sandbox_plan: () => ({
+      ...PLAN,
+      recovered: superseded ? { outcome: "rolled_back", reason: "settings_changed" }
+        : { outcome: "broken", reason: "doctor_interrupted" },
+    }) }).transport);
+    render(<SandboxPanel />);
+    const panel = within(screen.getByRole("region", { name: C.title }));
+    expect(await panel.findByText(C.doctorInterrupted)).toBeTruthy();
+    superseded = true;
+    fireEvent.click(panel.getByRole("button", { name: C.checkAgain }));
+    expect(await panel.findByText(C.settingsChanged)).toBeTruthy();
+    expect(panel.getByRole("button", { name: C.review })).toBeTruthy();
+    expect(panel.queryByText(C.doctorInterrupted)).toBeNull();
+  });
+
+  it.each([true, undefined])("only gives move-aside guidance when the journal confirms a first settings write (%s)", async (createdSettings) => {
+    let interrupted = true;
+    const ipc = fakeIpc({ sandbox_plan: () => ({
+      ...PLAN, recovery_pending: interrupted,
+      ...(interrupted ? { recovered: { outcome: "broken", reason: "doctor_interrupted", backup: null, created_settings: createdSettings } } : {}),
+    }) });
+    setTransport(ipc.transport);
+    render(<SandboxPanel />);
+    expect(await screen.findByText(C.doctorInterrupted)).toBeTruthy();
+    expect(!!screen.queryByText(C.moveCreatedSettings)).toBe(createdSettings === true);
+    interrupted = false;
+    fireEvent.click(screen.getByRole("button", { name: C.checkAgain }));
+    expect(await screen.findByRole("button", { name: C.review })).toBeTruthy();
+    expect(screen.queryByText(C.moveCreatedSettings)).toBeNull();
+    expect(ipc.calls.map(({ cmd }) => cmd)).toEqual(["sandbox_plan", "sandbox_plan"]);
+  });
+
+  it("shows how to preserve an unreadable journal and retries after it is moved", async () => {
+    let unreadable = true;
+    setTransport(fakeIpc({ sandbox_plan: () => ({
+      ...PLAN, plan: { ...PLAN.plan, changes: [] }, recovery_pending: unreadable,
+      ...(unreadable ? { recovered: { outcome: "broken", reason: "journal_unreadable" } } : {}),
+    }) }).transport);
+    render(<SandboxPanel />);
+    expect(await screen.findByText(C.journalUnreadable)).toBeTruthy();
+    expect(screen.getByText(C.moveUnreadableJournal)).toBeTruthy();
+    expect(screen.queryByText(C.state.on)).toBeNull();
+    unreadable = false;
+    fireEvent.click(screen.getByRole("button", { name: C.checkAgain }));
+    expect(await screen.findByText(C.state.on)).toBeTruthy();
+    expect(screen.queryByText(C.journalUnreadable)).toBeNull();
+  });
+
+  it("shows pending recovery after Settings remounts while recovery is busy", async () => {
+    let phase: "interrupted" | "busy" | "unresolved" | "done" = "interrupted";
+    const ipc = fakeIpc({ sandbox_plan: () => ({
+      ...PLAN, busy: phase === "busy", plan: { ...PLAN.plan, changes: [] },
+      recovery_pending: phase === "unresolved" ? null : phase !== "done",
+      ...(phase === "interrupted" ? { recovered: { outcome: "broken", reason: "doctor_interrupted", guard_only: true } }
+        : phase === "done" ? { recovered: { outcome: "applied", reason: "recovered", guard_only: true } } : {}),
+    }) });
+    setTransport(ipc.transport);
+    const first = render(<SandboxPanel />);
+    expect(await screen.findByText(C.doctorInterrupted)).toBeTruthy();
+    first.unmount();
+
+    phase = "busy";
+    render(<SandboxPanel />);
+    const panel = within(screen.getByRole("region", { name: C.title }));
+    expect(await panel.findByText(S.welcome.safety.recoveryPendingWhy)).toBeTruthy();
+    expect(panel.queryByText(C.state.on)).toBeNull();
+    expect(panel.queryByRole("button", { name: C.review })).toBeNull();
+    phase = "unresolved";
+    fireEvent.click(panel.getByRole("button", { name: C.checkAgain }));
+    await waitFor(() => expect(ipc.calls.filter(({ cmd }) => cmd === "sandbox_plan")).toHaveLength(3));
+    expect(panel.queryByText(C.state.on)).toBeNull();
+
+    phase = "done";
+    fireEvent.click(panel.getByRole("button", { name: C.checkAgain }));
+    expect(await panel.findByText(C.state.on)).toBeTruthy();
+    expect(panel.getByText(C.guardApplied)).toBeTruthy();
+    expect(panel.queryByRole("button", { name: C.checkAgain })).toBeNull();
+  });
+
+  it("offers a read-only retry when crash recovery is waiting for a complete doctor result", async () => {
+    let complete = false;
+    const backup = "/data/sandbox-backups/settings-7.json";
+    const f = fakeIpc({ sandbox_plan: () => ({
+      ...BOTH,
+      plan: { ...BOTH.plan, changes: [], blocks: [], warnings: [] },
+      recovered: complete ? { outcome: "applied", reason: "recovered" }
+        : { outcome: "broken", reason: "doctor_interrupted", backup },
+    }) });
+    setTransport(f.transport);
+    render(<SandboxPanel />);
+    const panel = within(screen.getByRole("region", { name: C.title }));
+    expect(await panel.findByText(C.doctorInterrupted)).toBeTruthy();
+    expect(panel.getByText(C.backup(backup))).toBeTruthy();
+    expect(panel.getByText(C.restoreInterrupted)).toBeTruthy();
+    expect(panel.queryByText(C.state.on)).toBeNull();
+    fireEvent.click(panel.getByRole("button", { name: C.checkAgain }));
+    await waitFor(() => expect(f.calls.filter((c) => c.cmd === "sandbox_plan")).toHaveLength(2));
+    expect(panel.getByText(C.backup(backup))).toBeTruthy();
+    complete = true;
+    fireEvent.click(panel.getByRole("button", { name: C.checkAgain }));
+    expect(await panel.findByText(C.state.on)).toBeTruthy();
+    expect(f.calls.some((call) => call.cmd === "sandbox_apply")).toBe(false);
+  });
+
+  it.each([true, false])("uses a retained Verify failure for the sandbox panel only if its scope is full (guardOnly=%s)", async (guardOnly) => {
+    setTransport(fakeIpc({ sandbox_plan: { ...PLAN, plan: { ...PLAN.plan, changes: [] } } }).transport);
+    noteSandboxApply({ outcome: "not_active", reason: "nothing_to_change", backup: null, doctor: null }, guardOnly);
+    render(<SandboxPanel />);
+    const panel = within(screen.getByRole("region", { name: C.title }));
+    expect(await panel.findByText(guardOnly ? C.state.on : C.state.off)).toBeTruthy();
+    if (guardOnly) {
+      expect(panel.queryByRole("button", { name: C.review })).toBeNull();
+      expect(panel.queryByRole("button", { name: C.verify })).toBeNull();
+    } else {
+      fireEvent.click(panel.getByRole("button", { name: C.review }));
+      expect(await panel.findByRole("button", { name: C.verify })).toBeTruthy();
+    }
+  });
+
   it("shows the state, and no sheet once the policy is in", async () => {
     setTransport(fakeIpc({ sandbox_plan: { ...PLAN, plan: { ...PLAN.plan, changes: [] } } }).transport);
     render(<SandboxPanel />);
@@ -328,10 +604,16 @@ describe("Settings > Providers > OS sandbox", () => {
     expect(screen.queryByText(C.outcome.broken)).toBeNull();
   });
 
-  it("keeps the apply's result readable after the refreshed state reads On", async () => {
+  it("keeps the applied report during an unresolved refresh and after recovery clears", async () => {
     let applied = false;
+    let settlePreview: ((result: unknown) => void) | undefined;
+    const matching = { ...PLAN, plan: { ...PLAN.plan, changes: [] } };
     setTransport(fakeIpc({
-      sandbox_plan: () => (applied ? { ...PLAN, plan: { ...PLAN.plan, changes: [] } } : PLAN),
+      sandbox_plan: () => {
+        if (!applied) return PLAN;
+        if (settlePreview) return { ...matching, recovery_pending: false };
+        return new Promise((resolve) => { settlePreview = resolve; });
+      },
       sandbox_consent: { token: "t".repeat(32) },
       sandbox_apply: () => { applied = true; return { outcome: "applied", reason: null, backup: "/data/sandbox-backups/settings-1.json", doctor: { active: true, lines: ["PASS  x (denyWrite active)"] } }; },
     }).transport);
@@ -339,11 +621,26 @@ describe("Settings > Providers > OS sandbox", () => {
     const panel = screen.getByRole("region", { name: C.title });
     fireEvent.click(await within(panel).findByRole("button", { name: C.review }));
     fireEvent.click(await within(panel).findByRole("button", { name: C.apply }));
-    await waitFor(() => expect(within(panel).getByText(C.state.on)).toBeTruthy());
-    expect(within(panel).getByText(C.outcome.applied)).toBeTruthy();
-    expect(within(panel).getByLabelText(C.doctorLines).textContent).toContain("denyWrite active");
-    expect(within(panel).getByText(C.backup("/data/sandbox-backups/settings-1.json"))).toBeTruthy();
-    expect(within(panel).getByText(C.restart)).toBeTruthy();
+    await waitFor(() => expect(settlePreview).toBeTypeOf("function"));
+    const report = within(panel);
+    const expectAppliedDetails = () => {
+      expect(report.getByText(C.outcome.applied)).toBeTruthy();
+      expect(report.getByLabelText(C.diffLabel)).toBeTruthy();
+      expect(report.getByLabelText(C.doctorLines).textContent).toContain("denyWrite active");
+      expect(report.getByText(C.backup("/data/sandbox-backups/settings-1.json"))).toBeTruthy();
+      expect(report.getByText(C.restart)).toBeTruthy();
+    };
+    expectAppliedDetails();
+    settlePreview?.({ ...matching, busy: true, recovery_pending: null });
+    const retry = await report.findByRole("button", { name: C.checkAgain });
+    expectAppliedDetails();
+    expect(report.queryByRole("button", { name: C.review })).toBeNull();
+    expect(report.queryByRole("button", { name: C.apply })).toBeNull();
+    expect(report.queryByRole("button", { name: C.verify })).toBeNull();
+    fireEvent.click(retry);
+    expect(await report.findByText(C.state.on)).toBeTruthy();
+    expect(report.queryByRole("button", { name: C.checkAgain })).toBeNull();
+    expectAppliedDetails();
   });
 
   // bhishma-335 N5: a broken apply can leave every rule in the file (the doctor didn't confirm, the rollback couldn't
@@ -368,7 +665,7 @@ describe("Settings > Providers > OS sandbox", () => {
       expect(sandboxState({ kind: "plan", plan: { ...PLAN.plan, changes: [], warnings: [] } } as never, "rolled_back")).toBe("off");
       expect(sandboxState({ kind: "plan", plan: { ...PLAN.plan, changes: [], warnings: [] } } as never, "applied")).toBe("on");
     } finally {
-      noteSandboxApply({ outcome: "applied", reason: null, backup: null, doctor: null });
+      noteSandboxApply({ outcome: "applied", reason: null, backup: null, doctor: null }, false);
     }
   });
 });

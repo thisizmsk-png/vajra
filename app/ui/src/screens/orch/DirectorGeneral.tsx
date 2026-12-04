@@ -23,6 +23,7 @@ import { Empty, LoadingRows, Problem } from "../states";
 import type { ProposalOverride } from "../../accountsContract";
 import { Home } from "../home/Home";
 import { SandboxSheet } from "../settings/SandboxSheet";
+import { noteExternalSandboxRecovery } from "../../welcome/facts";
 import { actionId, dg, envelope, useDgReload } from "./dgApi";
 import type { Outcome, Target } from "./dgApi";
 import { toolCalls, turnRows } from "./transcript";
@@ -425,7 +426,7 @@ export function DirectorGeneral({ embedded }: { embedded?: Embedded } = {}) {
             </div>
           )}
           {!embedded && <Relays target={callTarget} tick={tail.length + (busy ? 1 : 0)} />}
-          <Proposals items={proposals} target={target} setupHref={ctx.setup ? setupHref : undefined} />
+          <Proposals items={proposals} target={target} setupHref={ctx.setup ? setupHref : undefined} setupClassicOnly={ctx.setupClassicOnly} />
           <div aria-hidden="true" />
         </div>
       </div>
@@ -451,7 +452,7 @@ function SandboxOffer({ onOn }: { onOn: () => void }) {
   return (
     <Card className="v-dgv__sandbox">
       {!open && <Button size="sm" onClick={() => setOpen(true)}>{S.sandbox.turnOn}</Button>}
-      {open && <SandboxSheet start done={(r) => { if (r.outcome === "applied") setOn(true); }} />}
+      {open && <SandboxSheet start onPreview={noteExternalSandboxRecovery} done={(r) => { if (r.outcome === "applied") setOn(true); }} />}
       {on && <Button size="sm" variant="ghost" onClick={onOn}>{S.dg.sandboxAskAgain}</Button>}
     </Card>
   );
@@ -606,12 +607,12 @@ function RelayCard({ item, onSettled }: { item: Relay; onSettled: () => void }) 
 }
 
 /** `setupHref`: setup is unfinished, so Start is held and the card links to the step that needs you. */
-function Proposals({ items, target, setupHref }: { items: InboxItem[]; target: Target; setupHref?: string }) {
+function Proposals({ items, target, setupHref, setupClassicOnly }: { items: InboxItem[]; target: Target; setupHref?: string; setupClassicOnly?: boolean }) {
   if (items.length === 0) return null;
   return (
     <section className="v-props" aria-label={S.dg.proposals}>
       <p className="v-props__lede">{S.dg.proposalLede}</p>
-      {items.map((p) => <ProposalCard key={p.id} item={p} target={target} setupHref={setupHref} />)}
+      {items.map((p) => <ProposalCard key={p.id} item={p} target={target} setupHref={setupClassicOnly && p.seats_card ? undefined : setupHref} />)}
     </section>
   );
 }
@@ -658,7 +659,9 @@ function ProposalCard({ item, target, setupHref }: { item: InboxItem; target: Ta
   return (
     <article className="v-prop" aria-label={S.dg.proposal}>
       <header className="v-prop__head">
-        <h2 className="v-prop__t">{item.title}</h2>
+        {/* bhishma-332 L2: the title is the Director-General's own first line, never a checked summary of the ask
+            below; say whose words it is, so a reassuring title over a different ask reads as a claim. */}
+        <h2 className="v-prop__t"><span className="v-prop__by">{S.dg.draftTitle}</span>{item.title}</h2>
         {!settled && <Badge status="warning">{S.board.needsYou}</Badge>}
       </header>
       <p className="v-prop__label">{S.dg.exactAsk}</p>

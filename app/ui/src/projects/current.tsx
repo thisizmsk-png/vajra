@@ -22,6 +22,8 @@ export type Current = {
   setup?: boolean;
   /** That step (`folder`, `claude`, `engine`, `safety`, `agents`), or `other` for a failing check outside the five. */
   setupNext?: string | null;
+  /** Only classic doctor or guard checks block Setup. Seated launches use their own checks. */
+  setupClassicOnly?: boolean;
 };
 
 export const CurrentProject = createContext<Current>({ project: null, campaigns: [], focus: null, runId: null });

@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::providers::install::sandbox::Doctor;
+
 use super::allowlist::Allowlist;
 use super::bridge::{Bridge, BridgeError, Request, run_process_on_path};
 
@@ -68,6 +70,10 @@ pub fn run(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf]) -> Vec<Row> {
 /// `run`, with `install` as the engine's install line: the app passes the one that installs from its bundled engine
 /// (`providers::install::engine::manual`), so a clean Mac is never told to run a copy it doesn't have.
 pub fn run_with(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf], install: &str) -> Vec<Row> {
+    run_for(allow, bridge, dirs, install, None)
+}
+
+pub(crate) fn run_for(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf], install: &str, setup_home: Option<&Path>) -> Vec<Row> {
     let mut rows = Vec::new();
 
     rows.push(match find_on_path("claude", dirs) {
@@ -83,6 +89,9 @@ pub fn run_with(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf], install: &
         Ok(o) => (o.exit() == Some(0), o.stdout_whole().unwrap_or_default().to_string()),
         Err(_) => (false, String::new()),
     };
+    let custom_references_only = setup_home.is_some_and(|home| doctor.as_ref().is_ok_and(|output| {
+        Doctor::from_output(output).setup_has_only_custom_reference_failures(home)
+    }));
     let fails: Vec<&str> = text.lines().filter(|l| l.starts_with("FAIL")).collect();
     rows.push(match &doctor {
         Ok(_) if doctor_ok => row("vajra doctor", true, "PASS", ""),
@@ -97,8 +106,12 @@ pub fn run_with(allow: &Allowlist, bridge: &Bridge, dirs: &[PathBuf], install: &
 
     let hooks: Vec<&str> = text.lines().filter(|l| l.contains("hook registered:")).collect();
     let missing = hooks.iter().filter(|l| !l.starts_with("PASS")).count();
-    rows.push(if !hooks.is_empty() && missing == 0 {
+    rows.push(if custom_references_only {
+        row("hooks registered", true, "Stock Vajra hook registrations match.", "")
+    } else if !hooks.is_empty() && missing == 0 {
         row("hooks registered", true, format!("yes ({} events)", hooks.len()), "")
+    } else if setup_home.is_some() && hooks.is_empty() {
+        Row { checked: false, ..row("hooks registered", false, "The engine self-check did not report hook registration.", "") }
     } else {
         row("hooks registered", false, "The Vajra safety hooks are not registered with Claude Code.", install)
     });
@@ -131,6 +144,64 @@ mod tests {
     fn exe(p: &Path, body: &str) {
         std::fs::write(p, body).unwrap();
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn setup_marks_a_doctor_timeout_unread_but_keeps_a_reported_hook_failure_checked() {
+        let dir = std::env::temp_dir().join(format!("vajra-preflight-hooks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let doctor = dir.join("vajra-doctor.sh");
+        exe(&doctor, "#!/bin/sh\nexec /bin/sleep 5\n");
+        let allow = Allowlist::new(&dir, &dir).unwrap();
+        let mut bridge = Bridge::new(dir.clone());
+        bridge.timeout = std::time::Duration::from_millis(100);
+        let hooks = |setup: bool| run_for(&allow, &bridge, &[], INSTALL_CMD, setup.then_some(dir.as_path())).into_iter().find(|r| r.name == "hooks registered").unwrap();
+        let unread = hooks(true);
+        assert!(!unread.ok && !unread.checked, "{unread:?}");
+        let classic = hooks(false);
+        assert!(!classic.ok && classic.checked, "{classic:?}");
+        exe(&doctor, "#!/bin/sh\necho 'FAIL  hook registered: PreToolUse'\nexit 1\n");
+        let failed = hooks(true);
+        assert!(!failed.ok && failed.checked, "{failed:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn setup_confirms_stock_hooks_but_keeps_the_doctor_failure() {
+        use crate::providers::install::sandbox::{HOOKS, Pinned, SETTINGS};
+        use serde_json::{Value, json};
+
+        let dir = std::env::temp_dir().join(format!("vajra-setup-custom-hook-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let engine_hooks = dir.join(HOOKS);
+        std::fs::create_dir_all(engine_hooks.parent().unwrap()).unwrap();
+        let pin = Pinned::BUILT;
+        std::fs::write(&engine_hooks, pin.hooks).unwrap();
+        for (name, bytes) in pin.scripts {
+            std::fs::write(engine_hooks.parent().unwrap().parent().unwrap().join(name), bytes).unwrap();
+        }
+        let mut settings: Value = serde_json::from_slice(pin.hooks).unwrap();
+        settings["hooks"]["PreToolUse"].as_array_mut().unwrap().push(json!({
+            "hooks": [{"type": "command", "command": "echo \"$HOME/.claude/skills/vajra/hooks/retired.sh\""}]
+        }));
+        std::fs::write(dir.join(SETTINGS), settings.to_string()).unwrap();
+        let allow = Allowlist::new(&dir, &dir).unwrap();
+        let bridge = Bridge::new(dir.clone());
+        let doctor = dir.join("vajra-doctor.sh");
+        for (extra, expected_setup_pass) in [("", true), ("FAIL  workflow installed: missing", false)] {
+            exe(&doctor, &format!("#!/bin/sh\n/bin/cat <<'EOF'\nPASS  OS sandbox enabled\nFAIL  hook registered: PreToolUse points at missing file: hooks/retired.sh\nPASS  PreToolUse guard fails closed (onFailure: block)\nPASS  guard blocks a dangerous command (exit 2)\nPASS  guard allows a safe command (exit 0)\n{extra}\nEOF\nexit 1\n"));
+            for (setup, expected) in [(Some(dir.as_path()), expected_setup_pass), (None, false)] {
+                let rows = run_for(&allow, &bridge, &[], INSTALL_CMD, setup);
+                let doctor = rows.iter().find(|row| row.name == "vajra doctor").unwrap();
+                assert!(!doctor.ok && doctor.detail.contains("hooks/retired.sh"), "{rows:?}");
+                assert!(!start_enabled(&rows));
+                assert_eq!(rows.iter().find(|row| row.name == "hooks registered").unwrap().ok, expected, "{rows:?}");
+                assert!(rows.iter().find(|row| row.name == "sandbox").unwrap().ok);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A claude and a doctor that each print a passing answer, exit 0, and then flood stderr past the output cap.

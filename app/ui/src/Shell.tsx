@@ -22,7 +22,7 @@ const ImportWorktrees = lazy(() => import("./shell/ImportWorktrees").then((m) =>
 
 // Only unfinished setup needs the setup view, so it is its own chunk: the idle shell never loads it.
 const Welcome = lazy(() => import("./welcome/Welcome").then((m) => ({ default: m.Welcome })));
-import { rememberSetupDone, setupWasDone, useFacts, useRefreshOnReturn } from "./welcome/facts";
+import { rememberSetupDone, selectSetupProject, setupWasDone, useFacts, useRefreshOnReturn } from "./welcome/facts";
 import { setupDone, setupModel, setupNeedsYou } from "./welcome/setup";
 import { savedFolder } from "./projects/current";
 import { ViewTabs, inboxBadge } from "./shell/ViewTabs";
@@ -185,10 +185,12 @@ function Frame() {
   // Once setup has finished on this Mac it is not read again at launch; the Start screen names anything that breaks.
   const everDone = useMemo(() => setupWasDone(), []);
   const facts = useFacts(P.state === "ok" && (noProjects || !everDone));
+  const setupProjectId = savedFolder(project)?.id ?? null;
   const setup = useMemo(() => setupModel(facts, savedFolder(project)), [facts, project]);
-  // A step clearly needs you. Only a settled, clear answer says so: a check that could not be read never sends anyone
-  // to setup and never claims setup is unfinished.
-  const needsYou = !!project?.registered && !everDone && facts.settled && setupNeedsYou(setup);
+  // Only a checked pass or a readable full preview can clear its corresponding Mac-wide blocker.
+  const sandboxHold = facts.sandboxDoctorOff || facts.sandboxRepairPending;
+  const setupNeedsAction = facts.settled && setupNeedsYou(setup);
+  const needsYou = !!project?.registered && !everDone && (sandboxHold || setupNeedsAction);
   // The setup view: the whole screen while there is no project, the launch view while a step needs you, and whenever
   // it is asked for by name (`setup=1`: the Start screen's and the chat's "Continue setup"). Once it is showing it
   // stays until you leave it, so finishing the last step shows "Ready" there instead of swapping the screen under you.
@@ -202,12 +204,17 @@ function Frame() {
   // steps "Checking", not an empty screen. It does not hold the view: a settled answer decides.
   const reading = onLaunch && !!project?.registered && !everDone && !facts.settled;
   const welcoming = asked || (onLaunch && inSetup.current) || reading;
+  useEffect(() => {
+    if (!everDone || welcoming) selectSetupProject(setupProjectId);
+  }, [everDone, welcoming, setupProjectId]);
   // Finished here once: remembered, so the next launch does not read the setup checks to learn the same thing.
   const doneNow = !!project?.registered && facts.settled && setupDone(setup);
   useEffect(() => { if (doneNow) rememberSetupDone(); }, [doneNow]);
   // In a project, the Director-General's chat stays the top view; while a step needs you it carries one line naming it.
-  const setupNext = needsYou ? setup.first ?? "other" : null;
-  const view = useMemo(() => ({ ...current, setup: setupNext !== null, setupNext }), [current, setupNext]);
+  const setupNext = needsYou ? (setupNeedsAction ? setup.first ?? "other" : "safety") : null;
+  const setupClassicOnly = !sandboxHold && setup.other.every((row) => row.name === "vajra doctor") &&
+    (setupNext === "other" || (setupNext === "safety" && setup.guardOnlyBlocker && setup.ready === 4));
+  const view = useMemo(() => ({ ...current, setup: setupNext !== null, setupNext, setupClassicOnly }), [current, setupNext, setupClassicOnly]);
   // The steps change while you are elsewhere (a sign-in finishing in its tab): keep reading on the same events.
   useRefreshOnReturn(needsYou && !welcoming);
   // A first launch has no remembered project: until the list answers, show neither screen rather than flash the launcher.

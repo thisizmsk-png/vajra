@@ -2266,23 +2266,125 @@ fn an_apply_cut_short_by_a_crash_is_finished_on_the_next_plan() {
     // bhishma-327 L4: while something is live, or an install holds the engine exclusion, a plan never runs the
     // recovery that may write the settings file; the journal waits.
     app.set_terminals_live(Arc::new(|| true));
-    assert!(app.sandbox_plan().unwrap().get("recovered").is_none());
+    let busy = app.sandbox_plan().unwrap();
+    assert!(busy.get("recovered").is_none());
+    assert_eq!(busy["recovery_pending"], true);
     assert!(backups.join("pending.json").exists());
     assert_eq!(std::fs::read(&settings).unwrap(), prep.after);
     app.set_terminals_live(Arc::new(|| false));
     {
         let _held = app.engine_excl.write().unwrap();
-        assert!(app.sandbox_plan().unwrap().get("recovered").is_none());
+        let busy = app.sandbox_plan().unwrap();
+        assert!(busy.get("recovered").is_none());
+        assert_eq!(busy["recovery_pending"], true);
         assert!(backups.join("pending.json").exists());
+    }
+    {
+        let _held = app.consents.begin(sbx::ID).unwrap();
+        let busy = app.sandbox_plan_mode(false, None).unwrap();
+        assert_eq!(busy["plan"]["changes"], json!([]));
+        assert_eq!(busy["recovery_pending"], true);
+        assert!(busy.get("recovered").is_none());
+        assert_eq!(std::fs::read(&settings).unwrap(), prep.after);
     }
     // The doctor doesn't confirm it, so the next plan puts the old file back and says so.
     let p = app.sandbox_plan().unwrap();
     assert_eq!((p["recovered"]["outcome"].as_str(), p["recovered"]["reason"].as_str()), (Some("rolled_back"), Some("recovered")), "{p}");
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{\"model\": \"a\"}");
     assert!(!backups.join("pending.json").exists());
+    assert_eq!(p["recovery_pending"], false);
+    {
+        let _held = app.consents.begin(sbx::ID).unwrap();
+        assert_eq!(app.sandbox_plan().unwrap().get("recovery_pending"), Some(&Value::Null), "absence without the slot is unresolved");
+    }
     assert!(app.sandbox_plan().unwrap().get("recovered").is_none(), "once only");
     let audit = std::fs::read_to_string(t.home().join(".claude/vajra/audit.log")).unwrap_or_default();
     assert!(audit.contains("DENY desktop-control reason=\"sandbox-settings outcome=rolled_back reason=recovered"), "{audit}");
+}
+
+#[test]
+fn a_busy_preview_reports_the_scope_of_a_readable_recovery_journal() {
+    use crate::providers::install::sandbox as sbx;
+    use sha2::Digest;
+
+    let t = Tmp::new();
+    let app = t.app();
+    let settings = sandbox_home(&t, None);
+    let sbx::Offer::Plan(prep) = sbx::plan(&t.home(), &t.data(), &sbx::Pinned::BUILT) else { panic!("plan") };
+    std::fs::write(&settings, &prep.after).unwrap();
+    let backups = t.data().join(sbx::BACKUPS);
+    std::fs::create_dir_all(&backups).unwrap();
+    let journal_path = backups.join(sbx::JOURNAL);
+    let journal = json!({
+        "after": crate::providers::install::plan::hex(&sha2::Sha256::digest(&prep.after)),
+        "before": null, "blocks": ["hooks"], "guard_only": true,
+    }).to_string();
+    std::fs::write(&journal_path, &journal).unwrap();
+
+    app.set_terminals_live(Arc::new(|| true));
+    let busy = app.sandbox_plan().unwrap();
+    assert_eq!(busy["busy"], true);
+    assert_eq!(busy["recovery_pending"], true);
+    assert_eq!(busy["recovery_guard_only"], true);
+    assert!(busy.get("recovered").is_none());
+    assert_eq!(std::fs::read_to_string(&journal_path).unwrap(), journal);
+    assert_eq!(std::fs::read(&settings).unwrap(), prep.after);
+
+    let _held = app.consents.begin(sbx::ID).unwrap();
+    assert!(app.sandbox_plan().unwrap().get("recovery_guard_only").is_none());
+    drop(_held);
+    std::fs::write(journal_path, "unreadable").unwrap();
+    let unknown = app.sandbox_plan().unwrap();
+    assert_eq!(unknown["recovery_pending"], true);
+    assert!(unknown.get("recovery_guard_only").is_none());
+}
+
+#[test]
+fn sandbox_preview_serializes_its_settings_and_journal_reads_with_guard_apply() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let t = Tmp::new();
+    let app = t.app();
+    let old_settings = br#"{"model":"a"}"#;
+    let settings = sandbox_home(&t, Some("#!/bin/sh\necho 'FAIL  hook registered: PreToolUse'\nexit 1\n"));
+    std::fs::write(&settings, old_settings).unwrap();
+    app.set_terminals_live(Arc::new(|| false));
+    let plan = app.sandbox_plan_mode(false, None).unwrap();
+    let token = app.sandbox_consent(plan["plan"]["hash"].as_str().unwrap()).unwrap()["token"].as_str().unwrap().to_owned();
+
+    let (preview_ready, wait_for_preview) = mpsc::channel();
+    let (release_preview, wait_for_release) = mpsc::channel();
+    let wait_for_release = std::sync::Mutex::new(wait_for_release);
+    let liveness_reads = AtomicUsize::new(0);
+    app.set_terminals_live(Arc::new(move || {
+        // The first check is for recovery. The second is after constructing the preview but before reading its journal.
+        if liveness_reads.fetch_add(1, Ordering::SeqCst) == 1 {
+            preview_ready.send(()).unwrap();
+            wait_for_release.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        false
+    }));
+
+    let (preview, concurrent) = std::thread::scope(|scope| {
+        let preview = scope.spawn(|| app.sandbox_plan_mode(false, None).unwrap());
+        wait_for_preview.recv_timeout(Duration::from_secs(5)).unwrap();
+        let concurrent = app.sandbox_apply_mode(&token, false, None);
+        release_preview.send(()).unwrap();
+        (preview.join().unwrap(), concurrent)
+    });
+    assert_eq!(code(&concurrent.unwrap_err()), "setup_running");
+    assert_eq!(preview["recovery_pending"], false);
+    assert_eq!(preview["plan"]["hash"], plan["plan"]["hash"]);
+    assert_eq!(std::fs::read(&settings).unwrap(), old_settings);
+
+    let result = app.sandbox_apply_mode(&token, false, None).unwrap();
+    assert_eq!(result["outcome"], "rolled_back");
+    assert_eq!(std::fs::read(&settings).unwrap(), old_settings);
+    let after = app.sandbox_plan_mode(false, None).unwrap();
+    assert_eq!(after["recovery_pending"], false);
+    assert_eq!(after["plan"]["hash"], plan["plan"]["hash"]);
+    assert!(after["plan"]["changes"].as_array().is_some_and(|changes| !changes.is_empty()));
 }
 
 #[test]

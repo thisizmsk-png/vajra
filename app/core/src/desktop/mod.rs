@@ -685,12 +685,12 @@ impl App {
     }
 
     /// The engine and tool rows of the Start checks (`preflight::run_with`).
-    fn check_rows(&self, allow: &Allowlist, install: &str) -> Vec<preflight::Row> {
+    fn check_rows(&self, allow: &Allowlist, install: &str, setup: bool) -> Vec<preflight::Row> {
         #[cfg(any(test, feature = "bench"))]
         if let Some(rows) = lock(&self.test_check_rows).clone() {
             return rows;
         }
-        preflight::run_with(allow, &self.bridge, &preflight::path_dirs(), install)
+        preflight::run_for(allow, &self.bridge, &preflight::path_dirs(), install, setup.then_some(self.home.as_path()))
     }
 
     /// Bench only (the `bench` feature, never in a release build): the profile harness runs a stand-in agent in a temp
@@ -701,10 +701,14 @@ impl App {
     }
 
     pub fn preflight(&self) -> Res {
+        self.preflight_for(false)
+    }
+
+    fn preflight_for(&self, setup: bool) -> Res {
         use crate::providers::install::engine::manual::Source;
         let allow = self.allow()?;
         let line = self.engine_line();
-        let rows = self.check_rows(&allow, &line.command);
+        let rows = self.check_rows(&allow, &line.command, setup);
         let mut out = preflight_json(&rows, self.projects_row());
         // With no line to paste (walkthrough F2), a failed engine row says what to do instead, in plain words the
         // screen picks by this code; an empty fix alone would leave the user stuck (review on #302).
@@ -718,6 +722,45 @@ impl App {
             out["start_enabled"] = json!(false);
         }
         Ok(out)
+    }
+
+    /// Setup also checks user and selected project settings. Classic launch and Home keep their existing preflight.
+    pub fn setup_preflight(&self, project_id: Option<&str>) -> Res {
+        use crate::providers::install::sandbox;
+        let mut report = self.preflight_for(true)?;
+        let Some(row) = report["rows"].as_array_mut().and_then(|rows| rows.iter_mut().find(|row| row["name"] == "hooks registered")) else {
+            return Ok(report);
+        };
+        let hooks_enabled_override = match sandbox::setup_hooks_override(&self.home, project_id, &|id| self.check_setup_project_hooks(id)) {
+            Ok(enabled) => enabled,
+            Err(error) => {
+                row["ok"] = json!(false);
+                row["checked"] = json!(!matches!(error.code, "project_hook_settings_unread" | "managed_hook_policy_unread"));
+                row["detail"] = json!(error.detail);
+                row["fix_reason"] = json!(error.code);
+                report["start_enabled"] = json!(false);
+                return Ok(report);
+            }
+        };
+        if row["ok"] != true {
+            return Ok(report);
+        }
+        if hooks_enabled_override {
+            row["hooks_enabled_override"] = json!(true);
+        }
+        if let Err(error) = sandbox::check_effective_hooks(&self.home, hooks_enabled_override) {
+            row["ok"] = json!(false);
+            row["checked"] = json!(error.code != "user_hook_settings_unread");
+            row["detail"] = json!(error.detail);
+            row["fix_reason"] = json!(error.code);
+            report["start_enabled"] = json!(false);
+        }
+        Ok(report)
+    }
+
+    fn check_setup_project_hooks(&self, id: &str) -> Result<(), crate::providers::install::sandbox::SetupHookError> {
+        let project = self.projects.get(id).map_err(|_| crate::providers::install::sandbox::SetupHookError { code: "project_hook_settings_unread", detail: "Could not read the selected project.".into() })?;
+        crate::providers::install::sandbox::check_setup_project_hooks(&self.home, Path::new(&project.root))
     }
 
     /// The worker runtime (6d dispatches through it), built the first time it is asked for. Refused while agents are off.

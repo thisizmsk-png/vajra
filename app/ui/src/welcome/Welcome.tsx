@@ -8,6 +8,7 @@ import { Button, Kbd, Text } from "../../components/ui/base";
 import { S } from "../../strings";
 import { api } from "../ipc";
 import { useSavedFolder } from "../projects/current";
+import { useProjects } from "../projects/store";
 import { useRoute } from "../router";
 import { AgentsBody, ClaudeBody, Details, EngineBody, FolderBody, SafetyBody } from "./Bodies";
 import { CheckList, CheckRow } from "./CheckRow";
@@ -26,8 +27,11 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   // The folder is the project you are in, as the core saved it (the same read every screen makes). `justAdded` only
   // bridges the moment between a pick and the project list answering with it; it is never the source after that.
   const saved = useSavedFolder();
+  const { projects } = useProjects();
   const [justAdded, setJustAdded] = useState<Picked>(null);
-  const picked: Picked = justAdded && justAdded.id !== saved?.id ? justAdded : saved;
+  const confirmedAddition = justAdded !== null && projects.some((p) => p.registered && p.id === justAdded.id);
+  useEffect(() => { if (confirmedAddition) setJustAdded(null); }, [confirmedAddition]);
+  const picked: Picked = (confirmedAddition ? null : justAdded) ?? saved;
   const [addBusy, setAddBusy] = useState(false);
   const [addErr, setAddErr] = useState("");
   const [notGit, setNotGit] = useState(false);
@@ -89,12 +93,16 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   const engine = f.setup?.engine ?? null;
   const agents = agentsOf(f);
   const sandbox = sandboxOf(f);
-  const hooksFix = f.pre?.rows.find((r) => r.name === "hooks registered")?.fix ?? "";
+  const rows = f.preProjectId === (picked?.id ?? null) ? f.pre?.rows : undefined;
+  const failedHooks = rows?.find((r) => r.name === "hooks registered" && !r.ok && r.checked !== false);
+  const doctorError = rows?.find((r) => r.name === "vajra doctor" && !r.ok && r.checked !== false)?.detail;
+  const unreadSettings = rows?.find((r) => r.name === "hooks registered" && r.checked === false && r.fix_reason)?.detail;
+  const manualRepair = f.sandbox?.kind === "manual" ? S.sandbox.manual[f.sandbox.code] : undefined;
   const body: Record<StepId, JSX.Element> = {
     folder: <FolderBody repos={f.repos} picked={picked} onUse={(p) => void use(p)} busy={addBusy} error={addErr} onLookAgain={() => scanRepos(true)} />,
     claude: <ClaudeBody agents={agents} tools={toolsOf(f.pre)} error={f.setupError} reload={refreshFacts} onInstallTools={() => api.installDevTools().then(() => C.claude.toolsStarted)} />,
     engine: <EngineBody engine={engine} reload={refreshFacts} />,
-    safety: <SafetyBody sandbox={sandbox} guardOff={m.guardOff} line={hooksFix} recovered={f.sandboxRecovered} last={f.sandboxLastApply} reload={refreshFacts} onApplied={(r) => { noteSandboxApply(r); setHeld("safety"); }} />,
+    safety: <SafetyBody sandbox={sandbox} hasSandboxChanges={f.sandbox?.kind === "plan" && f.sandbox.plan.blocks.includes("sandbox")} missingSafetyAssets={engine?.installed === true && f.sandbox?.kind === "manual" && f.sandbox.code === "engine_missing"} warnings={f.sandbox?.kind === "plan" ? f.sandbox.plan.warnings : undefined} guardOff={m.guardOff} guardCheck={m.guardCheck} sandboxCheck={m.sandboxCheck} manualRepair={manualRepair} guardCheckDetail={unreadSettings || manualRepair || doctorError} failedHooks={failedHooks} projectId={picked?.id} recovered={f.sandboxRecovered} recoveryPending={f.sandboxRecoveryPending} last={f.sandboxLastApply} reload={refreshFacts} onApplied={(r, guardOnly) => { noteSandboxApply(r, guardOnly); setHeld("safety"); }} />,
     agents: <AgentsBody engine={engine} reload={refreshFacts} />,
   };
   return (

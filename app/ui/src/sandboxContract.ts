@@ -5,20 +5,21 @@
 import { CONTROL, INVISIBLE, schemaMajor } from "./projectContract";
 import type { ParseResult } from "./projectContract";
 
-export type ChangeOp = "add" | "set" | "append" | "remove";
-const OPS: readonly ChangeOp[] = ["add", "set", "append", "remove"];
+export type ChangeOp = "add" | "set" | "append" | "prepend" | "remove";
+const OPS: readonly ChangeOp[] = ["add", "set", "append", "prepend", "remove"];
 export type Block = "sandbox" | "hooks";
 const BLOCKS: readonly Block[] = ["sandbox", "hooks"];
 /** One change: a dotted key path in the settings file, what it was (for `set` and `remove`) and what it becomes. */
 export interface SandboxChange { block: Block; path: string; op: ChangeOp; before: unknown; after: unknown }
-/** A setting of the user's own the change keeps that leaves the app's socket open to a sandboxed command. */
+/** A retained setting that weakens the sandbox or duplicates a Vajra hook. */
 export interface SandboxWarning { path: string; code: string; value: unknown }
+export const isHookNote = (warning: SandboxWarning): boolean => warning.code === "hook_runs_vajra";
 export interface SandboxPlan { settings: string; policy: string; hooks: string | null; exists: boolean; changes: SandboxChange[]; blocks: Block[]; warnings: SandboxWarning[]; hash: string }
-export type SandboxAnswer = ({ kind: "plan"; plan: SandboxPlan; busy: boolean } | { kind: "manual"; code: string }) & { recovered?: SandboxResult };
+export type SandboxAnswer = ({ kind: "plan"; plan: SandboxPlan; busy: boolean } | { kind: "manual"; code: string }) & { recovered?: SandboxResult; recoveryPending?: boolean | null; recoveryGuardOnly?: boolean };
 
 export type SandboxOutcome = "applied" | "not_active" | "rolled_back" | "broken";
 const OUTCOMES: readonly SandboxOutcome[] = ["applied", "not_active", "rolled_back", "broken"];
-export interface SandboxResult { outcome: SandboxOutcome; reason: string | null; backup: string | null; doctor: { active: boolean; hooks: boolean; lines: string[] } | null }
+export interface SandboxResult { outcome: SandboxOutcome; reason: string | null; backup: string | null; createdSettings?: boolean; guardOnly?: boolean; doctor: { active: boolean; hooks: boolean; lines: string[] } | null }
 
 type O = Record<string, unknown>;
 const obj = (v: unknown): v is O => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -30,7 +31,11 @@ export function parseSandboxPlan(v: unknown): ParseResult<SandboxAnswer> {
   if (!obj(v) || typeof v.schema !== "string") return { ok: false, reason: "malformed", detail: "not a sandbox plan" };
   if (schemaMajor(v.schema, "sandbox_plan") !== 1) return { ok: false, reason: "unsupported_version", detail: v.schema };
   const recovered = obj(v.recovered) ? parseSandboxResult(v.recovered) ?? undefined : undefined;
-  const extra = recovered ? { recovered } : {};
+  const extra = {
+    ...(recovered ? { recovered } : {}),
+    ...(typeof v.recovery_pending === "boolean" || v.recovery_pending === null ? { recoveryPending: v.recovery_pending } : {}),
+    ...(typeof v.recovery_guard_only === "boolean" ? { recoveryGuardOnly: v.recovery_guard_only } : {}),
+  };
   if (text(v.manual, 64)) return { ok: true, value: { kind: "manual", code: v.manual, ...extra } };
   const p = v.plan;
   if (!obj(p) || !text(p.settings, 4096) || !text(p.policy, 4096) || typeof p.exists !== "boolean" || !Array.isArray(p.changes)) return { ok: false, reason: "invalid", detail: "plan" };
@@ -52,6 +57,19 @@ export function parseSandboxPlan(v: unknown): ParseResult<SandboxAnswer> {
   return { ok: true, value: { kind: "plan", plan: { settings: p.settings, policy: p.policy, hooks, exists: p.exists, changes, blocks, warnings, hash: p.hash }, busy: v.busy === true, ...extra } };
 }
 
+/** A missing field carries no new evidence. An explicit null means the core could not check. */
+export function sandboxRecoveryPending(previous: boolean, answer: SandboxAnswer): boolean {
+  return answer.recoveryPending === undefined ? previous : answer.recoveryPending !== false;
+}
+
+export const sandboxRecoveryNeedsRetry = (result: SandboxResult | null): boolean =>
+  result?.reason === "doctor_interrupted" || result?.reason === "journal_unreadable";
+
+/** Keep the last outcome unless a new result arrives or the core confirms an interrupted recovery no longer exists. */
+export function sandboxRecovery(previous: SandboxResult | null, answer: SandboxAnswer): SandboxResult | null {
+  return answer.recovered ?? (answer.recoveryPending === false && sandboxRecoveryNeedsRetry(previous) ? null : previous);
+}
+
 export function parseSandboxResult(v: unknown): SandboxResult | null {
   if (!obj(v)) return null;
   const outcome = OUTCOMES.includes(v.outcome as SandboxOutcome) ? (v.outcome as SandboxOutcome) : "broken";
@@ -59,7 +77,10 @@ export function parseSandboxResult(v: unknown): SandboxResult | null {
   const backup = text(v.backup, 4096) ? v.backup : null;
   const d = v.doctor;
   const doctor = obj(d) ? { active: d.active === true, hooks: d.hooks === true, lines: Array.isArray(d.lines) ? d.lines.filter((l): l is string => text(l, 300)).slice(0, 12) : [] } : null;
-  return { outcome, reason, backup, doctor };
+  return { outcome, reason, backup, doctor,
+    ...(v.guard_only === true ? { guardOnly: true } : {}),
+    ...(v.created_settings === true ? { createdSettings: true } : {}),
+  };
 }
 
 /** One line of the diff: `+` added, `-` removed (the old value of a changed key, or a stale entry taken out). */
@@ -78,6 +99,7 @@ export function diffLines(changes: SandboxChange[]): DiffLine[] {
     if (c.op === "set") out.push({ sign: "-", text: `${c.path}: ${json(c.before)}` });
     if (c.op === "remove") block("-", `${c.path}[]: `, c.before);
     else if (c.op === "append") block("+", `${c.path}[]: `, c.after);
+    else if (c.op === "prepend") block("+", `${c.path}[0]: `, c.after);
     else block("+", `${c.path}: `, c.after);
   }
   return out;

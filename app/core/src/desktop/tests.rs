@@ -6669,6 +6669,173 @@ fn start_run_reads_the_real_start_checks() {
     assert!(lock(&app.runs).is_empty());
 }
 
+#[test]
+fn setup_requires_effective_hooks_without_changing_the_classic_launch_gate() {
+    let t = Tmp::new();
+    let app = t.app();
+    let target = t.0.join("linked-settings.json");
+    fs::write(&target, r#"{"disableAllHooks":true}"#).unwrap();
+    std::os::unix::fs::symlink(&target, t.home().join(".claude/settings.json")).unwrap();
+
+    let setup = app.setup_preflight(None).unwrap();
+    let hooks = setup["rows"].as_array().unwrap().iter().find(|row| row["name"] == "hooks registered").unwrap();
+    assert_eq!(hooks["ok"], false, "{setup}");
+    assert!(hooks["detail"].as_str().unwrap().contains("disabled all hooks"), "{setup}");
+    assert_eq!(setup["start_enabled"], false, "{setup}");
+    assert_eq!(app.preflight().unwrap()["start_enabled"], true);
+    assert_eq!(app.start_gate(GateKind::Classic), Ok(()));
+}
+
+#[test]
+fn setup_reports_invalid_cleanup_period_even_with_matching_hooks() {
+    let t = Tmp::new();
+    let app = t.app();
+    let mut settings: Value = serde_json::from_slice(crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
+    let path = t.home().join(".claude/settings.json");
+    let check = || {
+        let report = app.setup_preflight(None).unwrap();
+        report["rows"].as_array().unwrap().iter().find(|row| row["name"] == "hooks registered").unwrap().clone()
+    };
+    for invalid in [json!("30"), json!(0), json!(-1), json!(1.5)] {
+        settings["cleanupPeriodDays"] = invalid;
+        fs::write(&path, settings.to_string()).unwrap();
+        let hooks = check();
+        assert_eq!(hooks["ok"], false, "{settings}");
+        assert_eq!(hooks["checked"], false);
+        assert_eq!(hooks["fix_reason"], "user_hook_settings_unread");
+        assert!(hooks["detail"].as_str().unwrap().contains("whole number of at least 1"));
+    }
+    assert_eq!(app.start_gate(GateKind::Classic), Ok(()));
+
+    for valid in [json!(1), json!(1.0), json!(30)] {
+        settings["cleanupPeriodDays"] = valid;
+        fs::write(&path, settings.to_string()).unwrap();
+        assert_eq!(check()["ok"], true, "{settings}");
+    }
+}
+
+#[test]
+fn setup_does_not_clear_a_stale_post_tool_matcher_on_linked_settings() {
+    let t = Tmp::new();
+    let app = t.app();
+    let stock = crate::providers::install::sandbox::Pinned::BUILT.hooks;
+    let mut stale: Value = serde_json::from_slice(stock).unwrap();
+    stale["hooks"]["PostToolUse"][0]["matcher"] = json!("StaleMatcher");
+    let path = t.home().join(".claude/settings.json");
+    let target = t.0.join("dotfiles-settings.json");
+    let check = || {
+        let report = app.setup_preflight(None).unwrap();
+        report["rows"].as_array().unwrap().iter().find(|row| row["name"] == "hooks registered").unwrap().clone()
+    };
+    fs::write(&path, stale.to_string()).unwrap();
+    assert_eq!(check()["ok"], false);
+    fs::rename(&path, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let row = check();
+    assert_eq!(row["ok"], false, "{row}");
+    assert!(row["detail"].as_str().unwrap().contains("matchers or handlers"));
+    fs::write(&target, stock).unwrap();
+    assert_eq!(check()["ok"], true);
+    assert_eq!(crate::providers::install::sandbox::current(&t.home()).unwrap_err(), "settings_link");
+}
+
+#[test]
+fn setup_checks_the_selected_projects_local_guard_override() {
+    let t = Tmp::new();
+    let app = t.app();
+    let roots = repos(&t, &["guard-off", "guard-on"]);
+    let off = app.launch_project(&roots[0]).unwrap().1.id;
+    let on = app.launch_project(&roots[1]).unwrap().1.id;
+    let settings = roots[0].join(".claude");
+    fs::create_dir_all(&settings).unwrap();
+    let check = |id| {
+        let report = app.setup_preflight(Some(id)).unwrap();
+        report["rows"].as_array().unwrap().iter().find(|r| r["name"] == "hooks registered").unwrap().clone()
+    };
+    let user_file = t.home().join(".claude/settings.json");
+    let mut user: Value = serde_json::from_slice(crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
+    let remote = t.home().join(".claude/remote-settings.json");
+    let shared = settings.join("settings.json");
+    let local = settings.join("settings.local.json");
+    let cases = [
+        // Managed, project-local, project-shared, user, and expected failure source in descending priority.
+        (None, None, None, false, None),
+        (None, None, None, true, Some("disabled all hooks")),
+        (None, None, Some(true), false, Some("settings.json sets disableAllHooks")),
+        (None, Some(true), Some(false), false, Some("settings.local.json sets disableAllHooks")),
+        (None, Some(false), Some(true), false, Some("cannot confirm Claude Code accepted")),
+        (None, Some(false), Some(true), true, Some("cannot confirm Claude Code accepted")),
+        (None, Some(false), Some(false), false, None),
+        (None, None, Some(false), true, Some("disabled all hooks")),
+        (Some(false), Some(true), Some(true), true, None),
+        (Some(true), Some(false), Some(false), false, Some("administrator")),
+    ];
+    for (managed, project_local, project_shared, user_off, failure) in cases {
+        for (path, flag) in [(&remote, managed), (&local, project_local), (&shared, project_shared)] {
+            fs::write(path, json!({"disableAllHooks": flag}).to_string()).unwrap();
+        }
+        user["disableAllHooks"] = json!(user_off);
+        fs::write(&user_file, user.to_string()).unwrap();
+        let row = check(&off);
+        assert_eq!(row["ok"], failure.is_none(), "{managed:?}/{project_local:?}/{project_shared:?}/{user_off}: {row}");
+        if let Some(detail) = failure {
+            assert!(row["detail"].as_str().unwrap().contains(detail), "{row}");
+        } else if user_off {
+            assert_eq!(row["hooks_enabled_override"], true, "{row}");
+        }
+    }
+    fs::write(&remote, r#"{"disableAllHooks":"false"}"#).unwrap();
+    fs::write(&local, r#"{"disableAllHooks":false,"cleanupPeriodDays":"bad"}"#).unwrap();
+    user["disableAllHooks"] = json!(true);
+    fs::write(&user_file, user.to_string()).unwrap();
+    fs::write(&shared, r#"{"disableAllHooks":false}"#).unwrap();
+    assert_eq!(check(&off)["fix_reason"], "user_hook_settings");
+    user["disableAllHooks"] = json!(false);
+    fs::write(&user_file, user.to_string()).unwrap();
+    fs::write(&shared, r#"{"disableAllHooks":true}"#).unwrap();
+    let row = check(&off);
+    assert_eq!(row["fix_reason"], "project_hook_settings_unread");
+    assert_eq!(row["checked"], false);
+    assert!(row["detail"].as_str().unwrap().contains("settings.local.json"));
+    fs::write(&local, r#"{"disableAllHooks":true}"#).unwrap();
+    assert_eq!(check(&off)["fix_reason"], "project_hook_settings");
+    assert_eq!(check(&on)["ok"], true);
+    let mut rows = super::passing_check_rows();
+    rows.iter_mut().find(|r| r.name == "hooks registered").unwrap().ok = false;
+    *lock(&app.test_check_rows) = Some(rows);
+    assert_eq!(check(&off)["fix_reason"], "project_hook_settings");
+    *lock(&app.test_check_rows) = Some(super::passing_check_rows());
+    assert_eq!(app.start_gate(GateKind::Classic), Ok(()));
+}
+
+#[test]
+fn setup_honors_managed_hooks_enabled_over_the_user_setting() {
+    let t = Tmp::new();
+    let app = t.app();
+    let mut settings: Value = serde_json::from_slice(crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
+    settings["disableAllHooks"] = json!(true);
+    fs::write(t.home().join(".claude/settings.json"), settings.to_string()).unwrap();
+    fs::write(t.home().join(".claude/remote-settings.json"), r#"{"disableAllHooks":false}"#).unwrap();
+    let report = app.setup_preflight(None).unwrap();
+    let row = report["rows"].as_array().unwrap().iter().find(|row| row["name"] == "hooks registered").unwrap();
+    assert_eq!(row["ok"], true, "{row}");
+    assert_eq!(row["hooks_enabled_override"], true, "{row}");
+}
+
+#[test]
+fn setup_hooks_report_administrator_recovery_under_managed_policy() {
+    let t = Tmp::new();
+    let app = t.app();
+    fs::write(t.home().join(".claude/settings.json"), crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
+    fs::write(t.home().join(".claude/remote-settings.json"), r#"{"allowManagedHooksOnly":true}"#).unwrap();
+    let setup = app.setup_preflight(None).unwrap();
+    let row = setup["rows"].as_array().unwrap().iter().find(|row| row["name"] == "hooks registered").unwrap();
+    assert_eq!(row["ok"], false, "{row}");
+    assert_eq!(row["fix_reason"], "managed_hook_policy", "{row}");
+    assert!(row["detail"].as_str().unwrap().contains("administrator"), "{row}");
+    assert_eq!(app.start_gate(GateKind::Classic), Ok(()));
+}
+
 /// #337 review and bhishma L1/L2: the seated launch path checks, under its lock, only the rows its seats' harnesses use.
 /// A Codex-only run starts past failing classic rows, is refused on git, and a Claude Code seat brings the claude row in.
 #[test]

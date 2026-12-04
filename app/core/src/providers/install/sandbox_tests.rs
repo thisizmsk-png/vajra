@@ -89,10 +89,12 @@ impl Drop for Home {
 }
 
 const SANDBOX_PASS: &str = "PASS  OS sandbox enabled\nPASS  Vajra Desktop app dir write-protected by the OS sandbox (denyWrite active)\n";
-const HOOKS_PASS: &str = "PASS  hook registered: PreToolUse\nPASS  hook registered: SessionStart\nPASS  PreToolUse guard fails closed (onFailure: block)\n";
+const HOOKS_REGISTERED: &str = "PASS  hook registered: PreToolUse\nPASS  hook registered: SessionStart\nPASS  PreToolUse guard fails closed (onFailure: block)\n";
+
+const SMOKE_PASS: &str = "PASS  guard blocks a dangerous command (exit 2)\nPASS  guard allows a safe command (exit 0)\n";
 
 fn both() -> Doctor {
-    Doctor::read(&format!("{SANDBOX_PASS}{HOOKS_PASS}"), Some(0))
+    Doctor::read(&format!("{SANDBOX_PASS}{HOOKS_REGISTERED}{SMOKE_PASS}"), Some(0))
 }
 
 fn sandbox_only() -> Doctor {
@@ -100,7 +102,7 @@ fn sandbox_only() -> Doctor {
 }
 
 fn hooks_only() -> Doctor {
-    Doctor::read(&format!("WARN  Vajra Desktop denyWrite not active\n{HOOKS_PASS}"), Some(0))
+    Doctor::read(&format!("WARN  Vajra Desktop denyWrite not active\n{HOOKS_REGISTERED}{SMOKE_PASS}"), Some(0))
 }
 
 fn neither() -> Doctor {
@@ -237,6 +239,200 @@ fn a_stale_vajra_hook_is_replaced_and_a_users_hook_in_the_same_group_is_kept() {
     // The group the stale hook emptied is gone; the event list stays, now empty.
     assert_eq!(after["hooks"]["Notification"], json!([]));
     assert!(!after.to_string().contains("old-guard.sh"));
+}
+
+#[test]
+fn invalid_user_settings_block_guard_preview_apply_verify_and_recovery() {
+    let h = Home::new();
+    let invalid = json!({"cleanupPeriodDays": 0});
+    h.write_settings(&invalid);
+    assert!(matches!(plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false), Offer::Manual("user_settings_invalid")));
+
+    // Model a guard plan created before the static check was added.
+    h.write_settings(&json!({}));
+    let Offer::Plan(mut repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    h.write_settings(&invalid);
+    repair.before = Some(std::fs::read(h.settings()).unwrap());
+    let mut repaired: Value = serde_json::from_slice(&repair.after).unwrap();
+    repaired["cleanupPeriodDays"] = invalid["cleanupPeriodDays"].clone();
+    repair.after = serde_json::to_vec(&repaired).unwrap();
+    let result = apply(&h.home(), &h.data(), &repair, 1, &hooks_only);
+    assert_eq!(result.outcome, "rolled_back");
+    assert!(result.doctor.unwrap().lines.iter().any(|line| line.contains("cleanupPeriodDays")));
+    assert_eq!(std::fs::read(h.settings()).unwrap(), *repair.before.as_ref().unwrap());
+
+    let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        apply(&h.home(), &h.data(), &repair, 2, &|| panic!("crash after publish"));
+    }));
+    assert!(crash.is_err() && h.journal().exists());
+    let result = recover(&h.home(), &h.data(), &hooks_only).unwrap();
+    assert_eq!(result.outcome, "rolled_back");
+    assert!(!h.journal().exists());
+    assert_eq!(std::fs::read(h.settings()).unwrap(), *repair.before.as_ref().unwrap());
+
+    h.write_settings(&repaired);
+    repair.before = Some(std::fs::read(h.settings()).unwrap());
+    repair.plan.changes.clear();
+    assert_eq!(apply(&h.home(), &h.data(), &repair, 3, &hooks_only).outcome, "not_active");
+}
+
+#[test]
+fn failed_safe_command_smoke_blocks_guard_apply_verify_and_recovery() {
+    let h = Home::new();
+    let failed_smoke = || Doctor::read(&format!(
+        "{HOOKS_REGISTERED}PASS  guard blocks a dangerous command (exit 2)\nFAIL  guard returned 2 for 'ls', want 0\n"
+    ), Some(1));
+    let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    assert!(failed_smoke().hooks, "registration passed despite the failed smoke test");
+    assert_eq!(apply(&h.home(), &h.data(), &repair, 1, &failed_smoke).outcome, "rolled_back");
+    assert!(!h.settings().exists());
+
+    let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        apply(&h.home(), &h.data(), &repair, 2, &|| panic!("crash after publish"));
+    }));
+    assert!(crash.is_err() && h.journal().exists());
+    assert_eq!(recover(&h.home(), &h.data(), &failed_smoke).unwrap().outcome, "rolled_back");
+    assert!(!h.settings().exists());
+    assert!(!h.journal().exists());
+
+    std::fs::write(h.settings(), &repair.after).unwrap();
+    let Offer::Plan(verify) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("verify plan") };
+    assert!(verify.plan.changes.is_empty());
+    assert_eq!(apply(&h.home(), &h.data(), &verify, 3, &failed_smoke).outcome, "not_active");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), repair.after);
+}
+
+#[test]
+fn guard_only_accepts_only_proven_custom_missing_references() {
+    let custom = json!({"type": "command", "command": "echo \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\" \"$HOME/.claude/skills/vajra/hooks/retired.sh\""});
+    let smoke = "PASS  PreToolUse guard fails closed (onFailure: block)\nPASS  guard blocks a dangerous command (exit 2)\nPASS  guard allows a safe command (exit 0)\n";
+    for (event, path, extra, exit, expected) in [
+        ("PreToolUse", "retired", "", Some(1), "applied"),
+        ("PreToolUse", "retired", "FAIL  integrity: mismatch\n", Some(1), "rolled_back"),
+        ("PostToolUse", "retired", "", Some(1), "rolled_back"),
+        ("PreToolUse", "pre-tool-use", "", Some(1), "rolled_back"),
+        ("PreToolUse", "retired", "", None, "rolled_back"),
+    ] {
+        let h = Home::new();
+        h.write_settings(&json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [custom.clone()]}]}}));
+        let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+        let doctor = || Doctor::read(&format!("{smoke}FAIL  hook registered: {event} points at missing file: hooks/{path}.sh\n{extra}"), exit);
+        assert_eq!(apply(&h.home(), &h.data(), &repair, 1, &doctor).outcome, expected);
+        let settings: Value = serde_json::from_slice(&std::fs::read(h.settings()).unwrap()).unwrap();
+        assert!(settings["hooks"]["PreToolUse"].as_array().unwrap().iter()
+            .any(|group| group["hooks"].as_array().unwrap().contains(&custom)));
+    }
+}
+
+#[test]
+fn guard_only_preview_and_verdict_check_the_project_even_when_user_hooks_are_enabled() {
+    let h = Home::new();
+    h.write_settings(&json!({"disableAllHooks": false}));
+    let id = Some("project-a");
+    let denied = |_: &str| Err(SetupHookError { code: "project_hook_settings", detail: "Project settings disable all hooks.".into() });
+    assert!(matches!(
+        plan_for_project(&h.home(), &h.data(), &Pinned::BUILT, false, id, &denied),
+        Offer::Manual("project_hook_settings")
+    ));
+    let Offer::Plan(repair) = plan_for_project(&h.home(), &h.data(), &Pinned::BUILT, false, id, &|_| Ok(())) else {
+        panic!("guard plan");
+    };
+    let before = std::fs::read(h.settings()).unwrap();
+    let r = apply_for_project(&h.home(), &h.data(), &repair, 7, &hooks_only, &denied);
+    assert_eq!(r.outcome, "rolled_back");
+    assert!(r.doctor.unwrap().lines.iter().any(|line| line.contains("Project settings disable")));
+    assert_eq!(std::fs::read(h.settings()).unwrap(), before);
+}
+
+#[test]
+fn guard_only_plan_keeps_user_repair_required_and_binds_the_project_scope() {
+    let h = Home::new();
+    let project = h.root.join("repo");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    let override_file = project.join(".claude/settings.local.json");
+    let unverified = r#"{"disableAllHooks":false,"cleanupPeriodDays":"bad"}"#;
+    std::fs::write(&override_file, unverified).unwrap();
+    let mut user: Value = serde_json::from_slice(Pinned::BUILT.hooks).unwrap();
+    user["disableAllHooks"] = json!(true);
+    h.write_settings(&user);
+    let check = |_: &str| check_setup_project_hooks(&h.home(), &project);
+    let offer = |project| match plan_for_project(&h.home(), &h.data(), &Pinned::BUILT, false, Some(project), &check) {
+        Offer::Plan(plan) => plan,
+        Offer::Manual(reason) => panic!("guard plan: {reason}"),
+    };
+    let repair = offer("project-a");
+    assert_ne!(repair.plan.hash, offer("project-b").plan.hash);
+    assert!(repair.plan.changes.iter().any(|c| c.path == HOOKS_OFF));
+    assert_eq!(h.read_settings()["disableAllHooks"], true);
+    let applied = apply_for_project(&h.home(), &h.data(), &repair, 8, &hooks_only, &check);
+    assert_eq!(applied.outcome, "applied");
+    assert_eq!(h.read_settings()["disableAllHooks"], false);
+    assert_eq!(std::fs::read_to_string(override_file).unwrap(), unverified);
+}
+
+#[test]
+fn guard_only_repair_keeps_a_user_disable_flag_overridden_by_managed_policy() {
+    let h = Home::new();
+    h.write_settings(&json!({"disableAllHooks": true}));
+    std::fs::write(h.home().join(".claude/remote-settings.json"), r#"{"disableAllHooks":false}"#).unwrap();
+    let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    assert!(!repair.plan.changes.is_empty());
+    assert!(repair.plan.changes.iter().all(|c| c.path != HOOKS_OFF));
+    assert_eq!(apply(&h.home(), &h.data(), &repair, 7, &hooks_only).outcome, "applied");
+    assert_eq!(h.read_settings()["disableAllHooks"], true);
+}
+
+#[test]
+fn settings_rewrites_over_the_read_budget_are_refused_before_writing() {
+    let h = Home::new();
+    let original = format!("{{\"model\":\"{}\"}}", "x".repeat((SETTINGS_CAP - 32) as usize));
+    std::fs::write(h.settings(), &original).unwrap();
+    assert!(current(&h.home()).unwrap().is_some());
+    for include_sandbox in [false, true] {
+        assert!(matches!(plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, include_sandbox), Offer::Manual("settings_too_large")));
+    }
+    assert_eq!(std::fs::read(h.settings()).unwrap(), original.as_bytes());
+
+    let before = h.write_settings(&json!({"model": "small"}));
+    let Offer::Plan(mut prep) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    prep.after.resize((SETTINGS_CAP + 1) as usize, b' ');
+    let result = apply(&h.home(), &h.data(), &prep, 1, &|| panic!("oversized writes never reach the doctor"));
+    assert_eq!((result.outcome, result.reason), ("rolled_back", Some("settings_too_large")));
+    assert_eq!(std::fs::read(h.settings()).unwrap(), before);
+    assert!(result.backup.is_none());
+    assert!(!h.journal().exists());
+}
+
+#[test]
+fn a_guard_only_verification_confirms_hooks_with_the_sandbox_off() {
+    let h = Home::new();
+    let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    // Another writer applied the hook repair before verification.
+    h.write_settings(&serde_json::from_slice(&repair.after).unwrap());
+    let Offer::Plan(verify) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("verify plan") };
+    assert!(verify.plan.changes.is_empty());
+    assert_eq!(apply(&h.home(), &h.data(), &verify, 2, &hooks_only).outcome, "applied");
+    assert_eq!(apply(&h.home(), &h.data(), &verify, 3, &sandbox_only).outcome, "not_active");
+}
+
+#[test]
+fn guard_only_verify_refuses_a_settings_save_during_the_doctor() {
+    let h = Home::new();
+    let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    let mut changed: Value = serde_json::from_slice(&repair.after).unwrap();
+    h.write_settings(&changed);
+    let Offer::Plan(verify) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("verify plan") };
+    assert!(verify.plan.changes.is_empty());
+
+    changed["hooks"]["PostToolUse"][0]["matcher"] = json!("StaleMatcher");
+    let result = apply(&h.home(), &h.data(), &verify, 2, &|| {
+        h.write_settings(&changed);
+        hooks_only()
+    });
+    assert_eq!((result.outcome, result.reason, result.guard_only), ("broken", Some("settings_changed"), true));
+    assert!(result.backup.is_none());
+    assert_eq!(h.read_settings(), changed);
+    assert!(!h.journal().exists());
 }
 
 #[test]
@@ -568,6 +764,25 @@ fn a_recovery_keeps_an_edit_made_while_its_doctor_ran() {
 }
 
 #[test]
+fn full_recovery_timeout_reports_a_newer_save_instead_of_advising_restore() {
+    let h = Home::new();
+    let original = crashed(&h, Some(&json!({"model": "before"}))).unwrap();
+    let newer = br#"{"model":"saved during the check"}"#;
+    let result = recover(&h.home(), &h.data(), &|| {
+        std::fs::write(h.settings(), newer).unwrap();
+        Doctor::read("", None)
+    }).unwrap();
+
+    assert_eq!(result.reason, Some("settings_changed"));
+    assert!(!result.guard_only);
+    assert!(!result.created_settings);
+    assert_eq!(std::fs::read(h.settings()).unwrap(), newer);
+    assert_eq!(std::fs::read(result.backup.unwrap()).unwrap(), original);
+    assert!(!h.journal().exists());
+    assert_eq!(recovery_pending(&h.data()), Some(false));
+}
+
+#[test]
 fn recovery_keeps_an_identical_replacement_created_while_its_doctor_ran() {
     let h = Home::new();
     crashed(&h, Some(&json!({"model": "before"})));
@@ -733,6 +948,33 @@ fn no_journal_means_no_write() {
 }
 
 #[test]
+fn unreadable_recovery_journal_preserves_settings_backup_and_evidence() {
+    for directory in [true, false] {
+        let h = Home::new();
+        h.write_settings(&json!({"model": "keep"}));
+        let settings = std::fs::read(h.settings()).unwrap();
+        std::fs::create_dir_all(h.journal().parent().unwrap()).unwrap();
+        let backup = h.journal().with_file_name("settings-1.json");
+        std::fs::write(&backup, b"saved settings").unwrap();
+        if directory {
+            std::fs::create_dir(h.journal()).unwrap();
+        } else {
+            std::fs::write(h.journal(), b"malformed journal").unwrap();
+        }
+
+        let result = recover(&h.home(), &h.data(), &|| panic!("unknown journals never reach the doctor")).unwrap();
+        assert_eq!((result.outcome, result.reason), ("broken", Some("journal_unreadable")));
+        assert_eq!(std::fs::read(h.settings()).unwrap(), settings);
+        assert_eq!(std::fs::read(&backup).unwrap(), b"saved settings");
+        if directory {
+            assert!(h.journal().is_dir());
+        } else {
+            assert_eq!(std::fs::read(h.journal()).unwrap(), b"malformed journal");
+        }
+    }
+}
+
+#[test]
 fn a_link_planted_after_the_plan_is_not_written_through() {
     let h = Home::new();
     h.write_settings(&json!({"model": "a"}));
@@ -766,12 +1008,63 @@ fn crashed(h: &Home, old: Option<&Value>) -> Option<Vec<u8>> {
 
 /// bhishma L3: a crash after the write is finished by the doctor's verdict, never left unconfirmed.
 #[test]
+fn incomplete_doctor_pass_lines_cannot_confirm_apply_verify_or_recovery() {
+    use crate::vajra::bridge::Output;
+    for include_sandbox in [false, true] {
+        let h = Home::new();
+        let before = h.write_settings(&json!({"model": "kept"}));
+        let prepare = || match plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, include_sandbox) {
+            Offer::Plan(plan) => plan,
+            Offer::Manual(reason) => panic!("plan: {reason}"),
+        };
+        let repair = prepare();
+        let partial = [
+            (Some(0), true, false),
+            (Some(0), false, true),
+            (None, false, false),
+        ].map(|(code, timed_out, truncated)| Output {
+            code, timed_out, truncated, stdout: format!("{SANDBOX_PASS}{HOOKS_REGISTERED}{SMOKE_PASS}"),
+            stdout_raw: Vec::new(), stderr: String::new(),
+        });
+        for output in &partial {
+            let doctor = || Doctor::from_output(output);
+            assert_eq!(apply(&h.home(), &h.data(), &repair, 7, &doctor).outcome, "rolled_back");
+            assert_eq!(std::fs::read(h.settings()).unwrap(), before);
+        }
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            apply(&h.home(), &h.data(), &repair, 8, &|| panic!("crash after settings write"));
+        }));
+        assert!(crashed.is_err());
+        let journal = std::fs::read(h.journal()).unwrap();
+        assert_eq!(recovery_pending(&h.data()), Some(true));
+        for output in &partial {
+            let doctor = || Doctor::from_output(output);
+            let r = recover(&h.home(), &h.data(), &doctor).unwrap();
+            assert_eq!((r.outcome, r.reason, r.guard_only), ("broken", Some("doctor_interrupted"), !include_sandbox));
+            assert_eq!(std::fs::read(h.journal()).unwrap(), journal);
+            assert_eq!(std::fs::read(h.settings()).unwrap(), repair.after);
+            let verify = prepare();
+            assert!(verify.plan.changes.is_empty());
+            assert_eq!(apply(&h.home(), &h.data(), &verify, 9, &doctor).outcome, "not_active");
+            assert_eq!(std::fs::read(h.journal()).unwrap(), journal);
+        }
+        let completed = if include_sandbox { both } else { hooks_only };
+        assert_eq!(recover(&h.home(), &h.data(), &completed).unwrap().outcome, "applied");
+        assert_eq!(recovery_pending(&h.data()), Some(false));
+    }
+}
+
+#[test]
 fn a_crashed_apply_is_kept_when_the_doctor_now_confirms_it() {
     let h = Home::new();
     crashed(&h, Some(&json!({"model": "a"})));
+    let mut old_journal: Value = serde_json::from_slice(&std::fs::read(h.journal()).unwrap()).unwrap();
+    old_journal.as_object_mut().unwrap().remove("guard_only");
+    std::fs::write(h.journal(), old_journal.to_string()).unwrap();
     let after = std::fs::read(h.settings()).unwrap();
     let r = recover(&h.home(), &h.data(), &both).unwrap();
     assert_eq!((r.outcome, r.reason), ("applied", Some("recovered")));
+    assert!(!r.guard_only);
     assert_eq!(std::fs::read(h.settings()).unwrap(), after);
     assert!(!h.journal().exists());
     assert!(recover(&h.home(), &h.data(), &both).is_none(), "once only");
@@ -794,11 +1087,53 @@ fn a_crashed_apply_the_doctor_still_rejects_is_rolled_back_from_the_backup() {
 }
 
 #[test]
+fn interrupted_first_settings_write_reports_the_created_file_and_preserves_it() {
+    let h = Home::new();
+    assert!(crashed(&h, None).is_none());
+    let journal = std::fs::read(h.journal()).unwrap();
+    let settings = std::fs::read(h.settings()).unwrap();
+    let interrupted = recover(&h.home(), &h.data(), &|| Doctor::read("", None)).unwrap();
+    assert_eq!(interrupted.reason, Some("doctor_interrupted"));
+    assert!(interrupted.backup.is_none());
+    assert!(interrupted.created_settings);
+    assert_eq!(std::fs::read(h.journal()).unwrap(), journal);
+    assert_eq!(std::fs::read(h.settings()).unwrap(), settings);
+
+    let aside = h.root.join("settings-created.json");
+    std::fs::rename(h.settings(), &aside).unwrap();
+    let superseded = recover(&h.home(), &h.data(), &|| panic!("there is no write to verify")).unwrap();
+    assert_eq!(superseded.reason, Some("settings_changed"));
+    assert!(!superseded.created_settings);
+    assert_eq!(std::fs::read(aside).unwrap(), settings);
+    assert!(!h.settings().exists());
+    assert!(!h.journal().exists());
+}
+
+#[test]
+fn missing_original_settings_metadata_is_not_a_first_install() {
+    let h = Home::new();
+    crashed(&h, None);
+    let mut journal: Value = serde_json::from_slice(&std::fs::read(h.journal()).unwrap()).unwrap();
+    journal.as_object_mut().unwrap().remove("before");
+    let unknown = serde_json::to_vec(&journal).unwrap();
+    std::fs::write(h.journal(), &unknown).unwrap();
+    let result = recover(&h.home(), &h.data(), &|| panic!("the original file state is unknown")).unwrap();
+    assert_eq!(result.reason, Some("journal_unreadable"));
+    assert!(!result.created_settings);
+    assert_eq!(std::fs::read(h.journal()).unwrap(), unknown);
+    assert!(h.settings().exists());
+}
+
+#[test]
 fn a_crashed_apply_whose_file_changed_since_or_whose_backup_is_wrong_is_never_written_over() {
     let h = Home::new();
     crashed(&h, Some(&json!({"model": "a"})));
+    let interrupted = recover(&h.home(), &h.data(), &|| Doctor::read("", None)).unwrap();
+    assert_eq!(interrupted.reason, Some("doctor_interrupted"));
+    assert!(h.journal().exists());
     std::fs::write(h.settings(), "{\"edited\": 1}").unwrap();
-    assert!(recover(&h.home(), &h.data(), &neither).is_none());
+    let superseded = recover(&h.home(), &h.data(), &|| panic!("newer settings superseded the journal")).unwrap();
+    assert_eq!((superseded.outcome, superseded.reason), ("rolled_back", Some("settings_changed")));
     assert_eq!(std::fs::read_to_string(h.settings()).unwrap(), "{\"edited\": 1}");
     assert!(!h.journal().exists(), "a stale journal is dropped");
     // The backup no longer matches the journal: broken, and the new file (the safe direction) stays.
@@ -816,10 +1151,10 @@ fn a_crashed_apply_whose_file_changed_since_or_whose_backup_is_wrong_is_never_wr
 fn the_doctor_reads_only_its_pass_lines() {
     assert!(rule_active("PASS  Vajra Desktop app dir write-protected by the OS sandbox (denyWrite active)"));
     assert!(!rule_active("WARN  Vajra Desktop denyWrite not active (... denyWrite active)"));
-    assert!(hooks_registered(HOOKS_PASS));
+    assert!(hooks_registered(HOOKS_REGISTERED));
     assert!(!hooks_registered("PASS  hook registered: PreToolUse\n"), "the guard must fail closed");
-    assert!(!hooks_registered(&format!("{HOOKS_PASS}FAIL  hook registered: PreCompact (run scripts/install.sh)\n")));
-    assert!(!hooks_registered(&format!("{HOOKS_PASS}FAIL  hook registered: Stop points at missing file: hooks/x.sh\n")));
+    assert!(!hooks_registered(&format!("{HOOKS_REGISTERED}FAIL  hook registered: PreCompact (run scripts/install.sh)\n")));
+    assert!(!hooks_registered(&format!("{HOOKS_REGISTERED}FAIL  hook registered: Stop points at missing file: hooks/x.sh\n")));
     assert!(!hooks_registered("PASS  PreToolUse guard fails closed (onFailure: block)\n"), "no hook line at all");
     let d = Doctor::read("PASS  hook script: hooks/x.sh\nPASS  hook registered: PreToolUse\nWARN  OS sandbox is off\x1b[31m\nFAIL  agent missing\n", Some(1));
     assert_eq!(d.lines, vec!["PASS  hook registered: PreToolUse".to_string(), "WARN  OS sandbox is off[31m".to_string()]);
@@ -847,6 +1182,57 @@ fn the_owners_weakening_settings_are_named_on_the_plan() {
     assert!(h.prepared().plan.warnings.is_empty());
 }
 
+/// bhishma-335 N6: local binding, extra write paths and a proxy of the owner's are named too. The policy sets none of
+/// them, so whatever is there is the owner's and is kept.
+#[test]
+fn local_binding_extra_write_paths_and_an_own_proxy_are_named() {
+    let h = Home::new();
+    h.write_settings(&json!({"sandbox": {"filesystem": {"allowWrite": ["~/scratch"]}, "network": {"allowLocalBinding": true, "httpProxyPort": 8080, "socksProxyPort": 1080}}}));
+    let p = h.prepared();
+    let named: Vec<_> = p.plan.warnings.iter().map(|w| (w.code, w.path.as_str())).collect();
+    for want in [
+        ("weakens", "sandbox.network.allowLocalBinding"),
+        ("weakens", "sandbox.filesystem.allowWrite"),
+        ("own_proxy", "sandbox.network.httpProxyPort"),
+        ("own_proxy", "sandbox.network.socksProxyPort"),
+    ] {
+        assert!(named.contains(&want), "{want:?} in {named:?}");
+    }
+    let after: Value = serde_json::from_slice(&p.after).unwrap();
+    assert_eq!((after["sandbox"]["filesystem"]["allowWrite"].clone(), after["sandbox"]["network"]["httpProxyPort"].clone()), (json!(["~/scratch"]), json!(8080)), "kept");
+    // Off or empty is not named.
+    h.write_settings(&json!({"sandbox": {"filesystem": {"allowWrite": []}, "network": {"allowLocalBinding": false}}}));
+    assert!(h.prepared().plan.warnings.is_empty());
+}
+
+/// bhishma-335 N3: a kept wrapper of the owner's that runs a Vajra hook script is named on the plan, with its event
+/// and command, so the duplicate can be removed. The exact registered entry is Vajra's own and is not named.
+#[test]
+fn a_kept_hook_that_also_runs_a_vajra_hook_is_named() {
+    let h = Home::new();
+    let wrapper = "my-timer bash \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\" --log";
+    h.write_settings(&json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": wrapper}]}], "Stop": [{"hooks": [{"type": "command", "command": "my-notify.sh"}]}]}}));
+    let p = h.prepared();
+    let notes: Vec<_> = p.plan.warnings.iter().filter(|w| w.code == "hook_runs_vajra").map(|w| (w.path.as_str(), w.value.clone())).collect();
+    assert_eq!(notes, vec![("hooks.PreToolUse", json!(wrapper))], "only the wrapper; Vajra's own entries and other hooks are not named");
+}
+
+#[test]
+fn a_passing_custom_reference_does_not_reorder_matching_hooks() {
+    let h = Home::new();
+    let mut settings: Value = serde_json::from_slice(&h.prepared().after).unwrap();
+    let command = "echo \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\"";
+    settings["hooks"]["PreToolUse"].as_array_mut().unwrap().insert(
+        0,
+        json!({"matcher": "*", "hooks": [{"type": "command", "command": command, "onFailure": "block"}]}),
+    );
+    h.write_settings(&settings);
+    let p = h.prepared();
+    assert!(p.plan.changes.is_empty(), "{:?}", p.plan.changes);
+    assert_eq!(serde_json::from_slice::<Value>(&p.after).unwrap(), settings);
+    assert!(p.plan.warnings.iter().any(|w| w.code == "hook_runs_vajra" && w.value == json!(command)));
+}
+
 /// bhishma-327 L2: only the exact registered entry is Vajra's. A user's wrapper that names the engine's hook path is
 /// theirs and is kept; a re-run still replaces a stale exact entry.
 #[test]
@@ -858,7 +1244,10 @@ fn a_users_wrapper_naming_the_hook_path_is_kept() {
     let p = h.prepared();
     assert!(p.plan.changes.iter().all(|c| c.op != "remove"), "{:?}", p.plan.changes);
     let after: Value = serde_json::from_slice(&p.after).unwrap();
-    assert_eq!(after["hooks"]["PreToolUse"][0]["hooks"][0], wrapper);
+    let pre = after["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(pre[0]["hooks"][0]["onFailure"], "block");
+    assert_eq!(pre.last().unwrap()["hooks"][0], wrapper);
+    assert!(p.plan.changes.iter().any(|c| c.path == "hooks.PreToolUse" && c.op == "prepend"));
     assert_eq!(after["hooks"]["Stop"][0]["hooks"][0], logger);
     assert!(is_vajra_command("bash \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\""));
     for c in ["bash \"$HOME/.claude/skills/vajra/hooks/pre-tool-use.sh\" x", "x bash \"$HOME/.claude/skills/vajra/hooks/a.sh\"", "bash \"$HOME/.claude/skills/vajra/hooks/../a.sh\"", "bash \"$HOME/.claude/skills/vajra/hooks/.sh\""] {
@@ -868,6 +1257,31 @@ fn a_users_wrapper_naming_the_hook_path_is_kept() {
 
 /// bhishma-327 L1b: a PASS from a doctor that ran engine files other than the ones the plan was checked against is no
 /// confirmation: the change is rolled back, in an apply and in a recovery.
+#[test]
+fn interrupted_recovery_rolls_back_only_its_own_write_after_an_engine_change() {
+    for external_save in [false, true] {
+        let h = Home::new();
+        let before = json!({"model": "before"});
+        crashed(&h, Some(&before));
+        std::fs::write(h.home().join(POLICY), "{}").unwrap();
+        let newer = json!({"model": "newer"});
+        let result = recover(&h.home(), &h.data(), &|| {
+            if external_save {
+                h.write_settings(&newer);
+            }
+            Doctor::read("", None)
+        }).unwrap();
+        if external_save {
+            assert_eq!((result.outcome, result.reason), ("broken", Some("settings_changed")));
+            assert_eq!(h.read_settings(), newer);
+        } else {
+            assert_eq!((result.outcome, result.reason), ("rolled_back", Some("recovered")));
+            assert_eq!(h.read_settings(), before);
+        }
+        assert!(!h.journal().exists());
+    }
+}
+
 #[test]
 fn an_engine_file_swapped_while_the_doctor_ran_rolls_back() {
     let h = Home::new();
@@ -1010,4 +1424,389 @@ fn a_recovery_whose_file_is_not_provably_ours_is_broken_not_silent() {
     assert!(r.backup.is_some(), "the backup is named for a manual restore");
     assert_eq!(std::fs::read(h.settings()).unwrap(), after);
     assert!(!h.journal().exists());
+}
+
+#[test]
+fn guard_only_apply_and_recovery_preserve_a_settings_save_during_the_doctor() {
+    for recovering in [false, true] {
+        let h = Home::new();
+        h.write_settings(&json!({"model": "before"}));
+        let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+        let mut changed: Value = serde_json::from_slice(&repair.after).unwrap();
+        changed["hooks"]["PostToolUse"][0]["matcher"] = json!("StaleMatcher");
+        let doctor = || {
+            assert!(h.journal().exists());
+            assert_eq!(std::fs::read(h.settings()).unwrap(), repair.after);
+            h.write_settings(&changed);
+            hooks_only()
+        };
+        let result = if recovering {
+            let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                apply(&h.home(), &h.data(), &repair, 7, &|| panic!("crash after the settings write"));
+            }));
+            assert!(crash.is_err());
+            recover(&h.home(), &h.data(), &doctor).unwrap()
+        } else {
+            apply(&h.home(), &h.data(), &repair, 7, &doctor)
+        };
+        let expected = if recovering { "rolled_back" } else { "broken" };
+        assert_eq!((result.outcome, result.reason, result.guard_only), (expected, Some("settings_changed"), true));
+        assert!(result.backup.is_some());
+        assert_eq!(h.read_settings(), changed);
+        assert!(!h.journal().exists());
+    }
+}
+
+#[test]
+fn broken_crash_recovery_retains_guard_only_scope() {
+    let h = Home::new();
+    let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        apply(&h.home(), &h.data(), &repair, 7, &|| panic!("crash after writing the guard"));
+    }));
+    assert!(crashed.is_err());
+    let other = h.root.join("other-link.json");
+    std::fs::hard_link(h.settings(), &other).unwrap();
+    let recovered = recover(&h.home(), &h.data(), &|| panic!("no doctor for a file that isn't ours")).unwrap();
+    assert_eq!((recovered.outcome, recovered.reason, recovered.guard_only), ("broken", Some("not_ours"), true));
+    assert_eq!(std::fs::read(h.settings()).unwrap(), repair.after);
+    let Offer::Plan(verify) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, !recovered.guard_only) else { panic!("verify plan") };
+    assert!(verify.plan.changes.is_empty());
+    assert_eq!(apply(&h.home(), &h.data(), &verify, 8, &hooks_only).outcome, "applied");
+    assert_eq!(std::fs::read(other).unwrap(), repair.after);
+}
+
+#[test]
+fn managed_guard_policy_uses_alphabetical_drop_ins_and_merges_lists() {
+    let h = Home::new();
+    let system = h.root.join("managed");
+    let drop_ins = system.join("managed-settings.d");
+    std::fs::create_dir_all(&drop_ins).unwrap();
+    std::fs::write(system.join("managed-settings.json"), r#"{"disableAllHooks":true,"strictPluginOnlyCustomization":["mcp"]}"#).unwrap();
+    std::fs::write(drop_ins.join("20-allow.json"), r#"{"disableAllHooks":false}"#).unwrap();
+    std::fs::write(drop_ins.join("10-block.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    std::fs::write(drop_ins.join(".ignored.json"), r#"{"allowManagedHooksOnly":true}"#).unwrap();
+    let restricts = || file_guard_policy(&system).map(|policy| managed_policy_restricts_guard(&policy, None));
+    assert_eq!(restricts(), Ok(false));
+    std::fs::write(drop_ins.join("15-surfaces.json"), r#"{"strictPluginOnlyCustomization":["hooks"]}"#).unwrap();
+    std::fs::write(drop_ins.join("30-surfaces.json"), r#"{"strictPluginOnlyCustomization":["mcp"]}"#).unwrap();
+    assert_eq!(restricts(), Ok(true));
+    std::fs::write(drop_ins.join("40-invalid.json"), "{").unwrap();
+    assert_eq!(restricts(), Err(()));
+}
+
+#[test]
+fn managed_file_helper_merges_fields_before_validation() {
+    let h = Home::new();
+    let drop_ins = h.root.join("managed-settings.d");
+    std::fs::create_dir_all(&drop_ins).unwrap();
+    std::fs::write(h.root.join("managed-settings.json"), r#"{"policyHelper":{"path":"/usr/local/bin/claude-policy"}}"#).unwrap();
+    std::fs::write(drop_ins.join("20-timeout.json"), r#"{"policyHelper":{"timeoutMs":2000}}"#).unwrap();
+    std::fs::write(drop_ins.join("10-timeout.json"), r#"{"policyHelper":{"timeoutMs":1000}}"#).unwrap();
+    let file = file_guard_policy(&h.root).unwrap();
+    assert_eq!(file[POLICY_HELPER], json!({"path": "/usr/local/bin/claude-policy", "timeoutMs": 2000}));
+    assert_eq!(
+        managed_guard_from_sources(&Map::new(), &ManagedProfile::default(), || None, || Ok(file)),
+        Ok(ManagedGuard::Restricted),
+    );
+}
+
+#[test]
+fn empty_managed_files_are_empty_policy_but_malformed_files_fail() {
+    let h = Home::new();
+    let base = h.root.join("managed-settings.json");
+    let drop_ins = h.root.join("managed-settings.d");
+    std::fs::create_dir_all(&drop_ins).unwrap();
+    std::fs::write(&base, "").unwrap();
+    std::fs::write(drop_ins.join("10-empty.json"), "").unwrap();
+    assert_eq!(file_guard_policy(&h.root), Ok(Map::new()));
+    std::fs::write(drop_ins.join("20-lock.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    assert!(managed_policy_restricts_guard(&file_guard_policy(&h.root).unwrap(), None));
+    std::fs::write(base, "{").unwrap();
+    assert_eq!(file_guard_policy(&h.root), Err(()));
+}
+
+#[test]
+fn managed_guard_policy_matrix() {
+    use ManagedGuard::{HooksEnabled, Restricted, Unspecified};
+    let h = Home::new();
+    let base = h.root.join("managed-settings.json");
+    let empty = "{}";
+    let hooks_off = r#"{"disableAllHooks":true}"#;
+    let hooks_on = r#"{"disableAllHooks":false}"#;
+    let managed_only = r#"{"allowManagedHooksOnly":true}"#;
+    let helper = r#"{"policyHelper":{"path":"/usr/local/bin/claude-policy"}}"#;
+    let remote_merge = r#"{"managedSourcesBehavior":"merge","model":"sonnet"}"#;
+    let profile_merge = r#"{"managedSourcesBehavior":"merge","disableAllHooks":false}"#;
+    let profile_mode_only = r#"{"managedSourcesBehavior":"merge"}"#;
+    let cases = [
+        // Each case pairs remote policy and profile values with the presence of any other forced profile key.
+        ("zero-byte file", empty, empty, false, "", Ok(Unspecified)),
+        ("malformed nonempty file", empty, empty, false, "{", Err(())),
+        ("profile wins over a valid file", empty, hooks_on, false, hooks_off, Ok(HooksEnabled)),
+        ("profile still validates a malformed lower file", empty, hooks_on, false, "{", Err(())),
+        ("remote wins over profile and valid file", managed_only, hooks_on, false, hooks_on, Ok(Restricted)),
+        ("remote still validates a malformed lower file", managed_only, hooks_on, false, "{", Err(())),
+        ("file supplies the policy", empty, empty, false, hooks_off, Ok(Restricted)),
+        ("remote merge shadows helpers", remote_merge, helper, false, helper, Ok(Unspecified)),
+        ("invalid profile helper still shadows a permissive file", empty, r#"{"policyHelper":"/usr/local/bin/claude-policy"}"#, false, hooks_on, Ok(Unspecified)),
+        ("invalid forced helper placeholder still selects the profile", empty, r#"{"policyHelper":null}"#, false, hooks_on, Ok(Unspecified)),
+        ("selected profile supplies helper", empty, helper, false, empty, Ok(Restricted)),
+        ("selected file supplies helper", empty, empty, false, helper, Ok(Restricted)),
+        ("model-only profile shadows file helper", empty, profile_mode_only, true, helper, Ok(Unspecified)),
+        ("merge includes file guard keys", remote_merge, helper, false, hooks_off, Ok(Restricted)),
+        ("merge keeps higher Boolean", empty, profile_merge, false, hooks_off, Ok(HooksEnabled)),
+        ("merge keeps stricter lock", empty, profile_merge, false, managed_only, Ok(Restricted)),
+        ("quoted hook disable is ignored", empty, empty, false, r#"{"disableAllHooks":"false"}"#, Ok(Unspecified)),
+        ("malformed customization locks hooks", empty, empty, false, r#"{"strictPluginOnlyCustomization":"true"}"#, Ok(Restricted)),
+        ("file false remains explicit under merge", remote_merge, empty, false, hooks_on, Ok(HooksEnabled)),
+    ];
+    for (name, remote, profile, has_other_policy, file, expected) in cases {
+        let remote = serde_json::from_str(remote).unwrap();
+        let profile = ManagedProfile { guard: serde_json::from_str(profile).unwrap(), has_other_policy };
+        let result = managed_guard_from_sources(&remote, &profile, || Some((2, 1, 282)), || {
+            std::fs::write(&base, file).unwrap();
+            file_guard_policy(&h.root)
+        });
+        assert_eq!(result, expected, "{name}");
+    }
+}
+
+#[test]
+fn a_profile_with_only_an_unrelated_forced_key_still_selects_the_profile() {
+    let remote = Map::new();
+    let mut profile = ManagedProfile { guard: Map::new(), has_other_policy: true };
+    let file = || Ok(json!({"disableAllHooks": true}).as_object().unwrap().clone());
+    assert_eq!(managed_guard_from_sources(&remote, &profile, || Some((2, 1, 282)), file), Ok(ManagedGuard::Unspecified));
+    profile.guard.insert(MANAGED_SOURCES_BEHAVIOR.into(), json!("merge"));
+    assert_eq!(managed_guard_from_sources(&remote, &profile, || Some((2, 1, 282)), file), Ok(ManagedGuard::Restricted));
+    profile.guard.clear();
+    profile.has_other_policy = false;
+    assert_eq!(managed_guard_from_sources(&remote, &profile, || Some((2, 1, 282)), file), Ok(ManagedGuard::Restricted));
+}
+
+#[test]
+fn managed_guard_only_considers_helpers_with_a_valid_shape() {
+    let empty = Map::new();
+    for (helper, active) in [
+        (json!("/usr/local/bin/claude-policy"), false),
+        (json!({"timeoutMs": 1000}), false),
+        (json!({"path": 123}), false),
+        (json!({"path": "/usr/local/bin/claude-policy", "timeoutMs": 999}), false),
+        (json!({"path": "/usr/local/bin/claude-policy", "refreshIntervalMs": 1}), false),
+        (json!({"path": "/usr/local/bin/claude-policy"}), true),
+        (json!({"path": "/usr/local/bin/claude-policy", "timeoutMs": 1000, "refreshIntervalMs": 0}), true),
+        (json!({"path": "/usr/local/bin/claude-policy", "timeoutMs": 5000.0, "refreshIntervalMs": 60_000.0}), true),
+        (json!({"path": "/usr/local/bin/claude-policy", "refreshIntervalMs": 0.0}), true),
+        (json!({"path": "/usr/local/bin/claude-policy", "timeoutMs": 5000.5}), false),
+        (json!({"path": "/usr/local/bin/claude-policy", "refreshIntervalMs": 60_000.5}), false),
+        (json!({"path": "/usr/local/bin/claude-policy", "refreshIntervalMs": 59_999.0}), false),
+    ] {
+        let policy = json!({"policyHelper": helper, "disableAllHooks": false}).as_object().unwrap().clone();
+        let expected = Ok(if active { ManagedGuard::Restricted } else { ManagedGuard::HooksEnabled });
+        let version = || panic!("helper shape does not require a version probe");
+        assert_eq!(managed_guard_from_sources(&empty, &ManagedProfile::default(), version, || Ok(policy.clone())), expected);
+        let profile = ManagedProfile { guard: policy, has_other_policy: false };
+        assert_eq!(managed_guard_from_sources(&empty, &profile, version, || Ok(Map::new())), expected);
+        let remote = json!({"model": "sonnet"}).as_object().unwrap().clone();
+        assert_eq!(managed_guard_from_sources(&remote, &profile, version, || Ok(Map::new())), Ok(ManagedGuard::Unspecified));
+    }
+}
+
+#[test]
+fn quoted_managed_hooks_only_false_requires_claude_2_1_282() {
+    let empty = Map::new();
+    for value in [json!("false"), json!("true"), json!("invalid"), json!(false)] {
+        let policy = json!({"allowManagedHooksOnly": value}).as_object().unwrap().clone();
+        let profile = ManagedProfile { guard: policy.clone(), has_other_policy: false };
+        for version in [None, Some((2, 1, 281)), Some((2, 1, 282))] {
+            let allow = value == json!(false) || (value == json!("false") && version == Some((2, 1, 282)));
+            let expected = Ok(if allow { ManagedGuard::Unspecified } else { ManagedGuard::Restricted });
+            assert_eq!(managed_guard_from_sources(&empty, &profile, || version, || Ok(Map::new())), expected);
+            assert_eq!(managed_guard_from_sources(&empty, &ManagedProfile::default(), || version, || Ok(policy.clone())), expected);
+        }
+    }
+}
+
+#[test]
+fn managed_merge_depends_on_the_installed_claude_version() {
+    let remote = json!({"managedSourcesBehavior": "merge", "model": "sonnet"}).as_object().unwrap().clone();
+    let profile = ManagedProfile::default();
+    let file = || Ok(json!({"disableAllHooks": false}).as_object().unwrap().clone());
+    for (version, expected) in [
+        ("2.0.0 (Claude Code)", Ok(ManagedGuard::Unspecified)),
+        ("2.1.241 (Claude Code)", Ok(ManagedGuard::Unspecified)),
+        ("2.1.242 (Claude Code)", Ok(ManagedGuard::HooksEnabled)),
+        ("2.1 (Claude Code)", Err(())),
+        ("unknown", Err(())),
+    ] {
+        assert_eq!(managed_guard_from_sources(&remote, &profile, || claude_version(version), file), expected, "{version}");
+    }
+}
+
+#[test]
+fn setup_project_local_settings_use_the_installed_claude_version() {
+    let h = Home::new();
+    let root = h.root.join("repo");
+    let nested = root.join("nested");
+    for dir in [root.join(".git"), root.join(".claude"), nested.join(".claude")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let root_settings = root.join(".claude/settings.local.json");
+    std::fs::write(&root_settings, r#"{"disableAllHooks":true}"#).unwrap();
+    let check = |version| check_setup_project_hooks_with(&h.home(), &nested, || version, project_root_owned);
+    assert!(matches!(check(Some((2, 1, 210))), Ok(())));
+    assert_eq!(check(Some((2, 1, 211))).unwrap_err().code, "project_hook_settings");
+    assert_eq!(check(None).unwrap_err().code, "project_hook_settings_unread");
+
+    std::fs::write(nested.join(".claude/settings.local.json"), r#"{"disableAllHooks":false}"#).unwrap();
+    assert!(matches!(check(Some((2, 1, 210))), Ok(())));
+    assert_eq!(check(Some((2, 1, 211))).unwrap_err().code, "project_hook_settings");
+    std::fs::write(&root_settings, "{}").unwrap();
+    assert!(matches!(check(Some((2, 1, 211))), Ok(())));
+}
+
+#[test]
+fn setup_uses_the_starting_folder_when_the_repository_is_home() {
+    let h = Home::new();
+    let home = h.home();
+    let nested = home.join("projects/site");
+    std::fs::create_dir_all(home.join(".git")).unwrap();
+    std::fs::create_dir_all(nested.join(".claude")).unwrap();
+    std::fs::write(home.join(".claude/settings.local.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    let check = || check_setup_project_hooks_with(&home, &nested, || panic!("the home exception does not need a version"), project_root_owned);
+    assert!(matches!(check(), Ok(())));
+    std::fs::write(nested.join(".claude/settings.local.json"), r#"{"disableAllHooks":false}"#).unwrap();
+    assert!(matches!(check(), Ok(())));
+}
+
+#[test]
+fn setup_uses_the_starting_folder_when_a_checkout_entry_is_not_owned() {
+    let h = Home::new();
+    let root = h.root.join("repo");
+    let nested = root.join("nested");
+    for dir in [root.join(".git"), root.join(".claude"), nested.join(".claude")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(root.join(".claude/settings.local.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    std::fs::write(nested.join(".claude/settings.local.json"), r#"{"disableAllHooks":false}"#).unwrap();
+    for unowned in [&root, &root.join(".git"), &root.join(".claude")] {
+        let owns = |root: &Path| project_root_owned_by(root, 501, |path| Some(if path == unowned { 0 } else { 501 }));
+        let result = check_setup_project_hooks_with(&h.home(), &nested, || Some((2, 1, 211)), owns);
+        assert!(matches!(result, Ok(())), "{}", unowned.display());
+    }
+    let result = check_setup_project_hooks_with(&h.home(), &nested, || Some((2, 1, 211)), project_root_owned);
+    assert_eq!(result.unwrap_err().code, "project_hook_settings");
+}
+
+#[test]
+fn setup_marks_oversized_user_and_remote_managed_settings_unread() {
+    let h = Home::new();
+    let user = std::fs::File::create(h.settings()).unwrap();
+    user.set_len(SETTINGS_CAP + 1).unwrap();
+    assert_eq!(check_effective_hooks(&h.home(), false).unwrap_err().code, "user_hook_settings_unread");
+
+    let managed = std::fs::File::create(h.home().join(".claude/remote-settings.json")).unwrap();
+    managed.set_len(SETTINGS_CAP + 1).unwrap();
+    assert_eq!(check_managed_worker_guard(&h.home()).unwrap_err().code, "managed_hook_policy_unread");
+}
+
+#[test]
+fn managed_file_policy_skips_denied_reads_and_rejects_other_errors() {
+    use std::io::{Error, ErrorKind};
+    let h = Home::new();
+    let base = h.root.join("managed-settings.json");
+    let drop_ins = h.root.join("managed-settings.d");
+    std::fs::create_dir(&drop_ins).unwrap();
+    let fragment = drop_ins.join("10-policy.json");
+    std::fs::write(&base, "invalid JSON").unwrap();
+    std::fs::write(&fragment, r#"{"disableAllHooks":true}"#).unwrap();
+    let read = |kind| file_guard_policy_with(&h.root, |path, remaining| {
+        if path == base { Err(Error::from(kind)) } else { read_settings(path, Some(Map::new()), remaining) }
+    });
+    assert!(managed_policy_restricts_guard(&read(ErrorKind::PermissionDenied).unwrap(), None));
+    assert_eq!(read(ErrorKind::Other), Err(()));
+    assert_eq!(file_guard_policy(&h.root), Err(()));
+
+    std::fs::write(&base, r#"{"disableAllHooks":false}"#).unwrap();
+    let policy = file_guard_policy_with(&h.root, |path, remaining| {
+        if path == fragment { Err(Error::from(ErrorKind::PermissionDenied)) } else { read_settings(path, Some(Map::new()), remaining) }
+    }).unwrap();
+    assert_eq!(policy.get(HOOKS_OFF), Some(&json!(false)));
+}
+
+#[test]
+fn managed_base_and_drop_ins_share_a_read_budget() {
+    let h = Home::new();
+    let drop_ins = h.root.join("managed-settings.d");
+    std::fs::create_dir(&drop_ins).unwrap();
+    let large = format!("{{\"model\":\"{}\"}}", "x".repeat((SETTINGS_CAP / 2) as usize));
+    std::fs::write(h.root.join("managed-settings.json"), &large).unwrap();
+    assert!(file_guard_policy(&h.root).is_ok());
+    std::fs::write(drop_ins.join("10-policy.json"), large).unwrap();
+    assert_eq!(file_guard_policy(&h.root), Err(()));
+}
+
+#[test]
+fn setup_refuses_oversized_or_linked_project_settings_as_unread() {
+    let h = Home::new();
+    let project = h.home();
+    let settings = project.join(".claude/settings.local.json");
+    let file = std::fs::File::create(&settings).unwrap();
+    file.set_len(SETTINGS_CAP + 1).unwrap();
+    let check = || check_setup_project_hooks(&project, &project).unwrap_err().code;
+    assert_eq!(check(), "project_hook_settings_unread");
+    std::fs::remove_file(&settings).unwrap();
+    let target = h.root.join("linked.json");
+    std::fs::write(&target, r#"{"disableAllHooks":false}"#).unwrap();
+    std::os::unix::fs::symlink(&target, &settings).unwrap();
+    assert_eq!(check(), "project_hook_settings_unread");
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::write(&settings, r#"{"disableAllHooks":false}"#).unwrap();
+    assert!(check_setup_project_hooks(&project, &project).is_ok());
+}
+
+#[test]
+fn only_a_boolean_true_disables_hooks_in_managed_policy() {
+    let h = Home::new();
+    let base = h.root.join("managed-settings.json");
+    for value in [json!("false"), json!("true"), json!(1), json!([]), json!(false), json!(null), json!(true)] {
+        let document = json!({"disableAllHooks": value});
+        std::fs::write(&base, document.to_string()).unwrap();
+        let file = file_guard_policy(&h.root).unwrap();
+        assert_eq!(managed_policy_restricts_guard(&file, None), value == json!(true), "{value}");
+    }
+    let remote = json!({"managedSourcesBehavior": "merge", "disableAllHooks": "false"}).as_object().unwrap().clone();
+    assert_eq!(managed_guard_from_sources(&remote, &ManagedProfile::default(), || Some((2, 1, 282)), || file_guard_policy(&h.root)), Ok(ManagedGuard::Restricted));
+    let profile = ManagedProfile { guard: Map::new(), has_other_policy: true };
+    assert_eq!(managed_guard_from_sources(&Map::new(), &profile, || Some((2, 1, 282)), || file_guard_policy(&h.root)), Ok(ManagedGuard::Unspecified));
+}
+
+#[test]
+fn malformed_customization_lock_uses_installed_claude_version() {
+    let profile = ManagedProfile {
+        guard: Map::from_iter([(CUSTOMIZATION_LOCK.into(), json!(42))]),
+        ..Default::default()
+    };
+    for (version, expected) in [
+        (Some((2, 1, 281)), ManagedGuard::Unspecified),
+        (Some((2, 1, 282)), ManagedGuard::Restricted),
+        (None, ManagedGuard::Restricted),
+    ] {
+        assert_eq!(managed_guard_from_sources(&Map::new(), &profile, || version, || Ok(Map::new())), Ok(expected));
+    }
+}
+
+#[test]
+fn managed_customization_locks_only_the_named_surfaces() {
+    use serde_json::json;
+    let key = "strictPluginOnlyCustomization";
+    for value in [json!(true), json!(["mcp", "hooks"]), json!([1, "hooks"]), json!("true"), json!({})] {
+        assert!(managed_value_restricts_guard(key, &value, None), "{value}");
+    }
+    for value in [json!(false), json!(null), json!([]), json!([1]), json!(["mcp", "future-surface", 1])] {
+        assert!(!managed_value_restricts_guard(key, &value, None), "{value}");
+    }
+    assert!(!managed_value_restricts_guard("disableAllHooks", &json!(false), None));
+    assert!(managed_value_restricts_guard("disableAllHooks", &json!(true), None));
 }

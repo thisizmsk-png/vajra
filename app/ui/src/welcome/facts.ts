@@ -10,7 +10,7 @@ import { api, onTransportReset } from "../ipc";
 import type { Preflight } from "../ipc";
 import { parseProviderList } from "../providerContract";
 import type { ProviderInfo } from "../providerContract";
-import { parseSandboxPlan } from "../sandboxContract";
+import { parseSandboxPlan, sandboxRecovery, sandboxRecoveryNeedsRetry, sandboxRecoveryPending } from "../sandboxContract";
 import type { SandboxAnswer, SandboxResult } from "../sandboxContract";
 import { parseSetupList } from "../setupContract";
 import type { SetupList } from "../setupContract";
@@ -24,6 +24,8 @@ export interface Facts {
   repos: Repos;
   /** The Start checks; null until they answer, and when they cannot be read. */
   pre: Preflight | null;
+  preProjectId: string | null;
+  preFailed: boolean;
   /** The agent CLIs and the engine row; null until it answers. `setupError` says why it could not be read. */
   setup: SetupList | null;
   setupError: string;
@@ -31,54 +33,151 @@ export interface Facts {
   provs: { list: ProviderInfo[] | null; failed: boolean };
   /** The safety sandbox's plan (on, off, or why it cannot be planned); null when it could not be read. */
   sandbox: SandboxAnswer | null;
+  /** The full preview or its guard-only fallback still needs to be reconciled with the required check. */
+  hookPreviewPending: boolean;
+  /** A confirmed guard repair survives a failed preview refresh until a fresh plan or successful apply. */
+  hookRepairPending: boolean;
+  /** The last full preview found machine-wide sandbox edits. Unread previews do not clear it. */
+  sandboxRepairPending: boolean;
+  /** The last checked sandbox row reported Off. Unlike the other preflight rows, it applies to this Mac. */
+  sandboxDoctorOff: boolean;
+  /** An unfinished journal or a recovery status the core could not establish. */
+  sandboxRecoveryPending: boolean;
   /** The first plan can finish a crashed apply; retain that outcome until a successful apply supersedes it. */
   sandboxRecovered: SandboxResult | null;
   /** The last apply from this app, kept while it was not applied (L9): a later plan alone can read On after it. */
-  sandboxLastApply: SandboxResult | null;
+  sandboxLastApply: { result: SandboxResult; guardOnly: boolean } | null;
   /** True once every read has answered (or failed) at least once. */
   settled: boolean;
 }
 
-const EMPTY: Facts = { repos: { at: "loading" }, pre: null, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, sandboxRecovered: null, sandboxLastApply: null, settled: false };
+const EMPTY: Facts = { repos: { at: "loading" }, pre: null, preProjectId: null, preFailed: false, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, hookPreviewPending: false, hookRepairPending: false, sandboxRepairPending: false, sandboxDoctorOff: false, sandboxRecoveryPending: false, sandboxRecovered: null, sandboxLastApply: null, settled: false };
 let facts: Facts = EMPTY;
 let asked = false;
 let scanned = false;
 let flight: Promise<void> | null = null;
+let projectId: string | null = null;
+let runningProject: string | null = null;
+let refreshAfterFlight = false;
+let recoveryRevision = 0;
 /** Bumped on a reset, so an answer that was in flight for the old core is dropped. */
 let epoch = 0;
 const subs = new Set<() => void>();
 const set = (patch: Partial<Facts>) => { facts = { ...facts, ...patch }; subs.forEach((fn) => fn()); };
 
-onTransportReset(() => { epoch += 1; facts = EMPTY; asked = false; scanned = false; flight = null; subs.forEach((fn) => fn()); });
+onTransportReset(() => { epoch += 1; facts = EMPTY; asked = false; scanned = false; flight = null; projectId = null; refreshAfterFlight = false; subs.forEach((fn) => fn()); });
+
+/** A project change invalidates only the checks that are reported for the selected project. */
+export function selectSetupProject(id: string | null) {
+  if (id === projectId) return;
+  projectId = id;
+  set({ pre: null, preProjectId: id, preFailed: false, settled: false });
+  void refreshFacts();
+}
+
+function observeSupersededPreview(at: number, answer: SandboxAnswer) {
+  if (at !== epoch) return;
+  if (answer.recovered) set({ sandboxRecovered: answer.recovered });
+  if (answer.recoveryPending !== false) return;
+  // The older read released the slot. Only a new preview for the selected project can clear its hold.
+  if (flight) refreshAfterFlight = true;
+  else if (answer.recovered || facts.sandboxRecoveryPending) void refreshFacts();
+}
+
+/** Other views can finish the same machine-wide recovery while Welcome is out of view. */
+export function noteExternalSandboxRecovery(answer: SandboxAnswer) {
+  if (!asked || answer.recoveryPending !== false ||
+      (!answer.recovered && !facts.sandboxRecoveryPending && !sandboxRecoveryNeedsRetry(facts.sandboxRecovered))) return;
+  recoveryRevision += 1;
+  set({ sandboxRecovered: sandboxRecovery(facts.sandboxRecovered, answer), sandboxRecoveryPending: true });
+  if (flight) refreshAfterFlight = true;
+  else void refreshFacts();
+}
 
 /** Read everything again (not the repository scan). One read at a time: callers during a read share it. Never rejects. */
 export function refreshFacts(): Promise<void> {
-  if (flight) return flight;
+  if (flight && runningProject === projectId) return flight;
+  const selected = projectId;
   asked = true;
+  if (facts.preFailed) set({ preFailed: false });
   const at = epoch;
-  const live = () => at === epoch;
+  const recoveryAt = recoveryRevision;
+  const recoveryPatch = (answer: SandboxAnswer): Partial<Facts> => recoveryAt !== recoveryRevision ? {} : {
+    sandboxRecoveryPending: sandboxRecoveryPending(facts.sandboxRecoveryPending, answer),
+    sandboxRecovered: sandboxRecovery(facts.sandboxRecovered, answer),
+  };
+  const live = (): boolean => at === epoch && flight === run;
   // The setup list goes first: asking for it makes the core resolve the user's PATH again, which the checks then read.
-  const run = api.setupList().then((v) => {
+  const run: Promise<void> = api.setupList().then((v) => {
     if (!live()) return;
     const r = parseSetupList(v);
     set(r.ok ? { setup: r.value, setupError: "" } : { setup: null, setupError: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable });
   }, (e) => { if (live()) set({ setup: null, setupError: problemDetail(e) }); })
-    .then(() => Promise.all([
-      api.preflight().then((p) => { if (live()) set({ pre: p }); }, () => { if (live()) set({ pre: null }); }),
+    .then(() => live() ? Promise.all([
+      api.preflight("setup", selected).then((p) => {
+        if (live()) {
+          const sandbox = p.rows.find((row) => row.name === "sandbox" && row.checked !== false);
+          set({ pre: p, preProjectId: selected, preFailed: false, sandboxDoctorOff: sandbox ? !sandbox.ok : facts.sandboxDoctorOff });
+        }
+        return p;
+      }, () => { if (live()) set({ pre: null, preProjectId: selected, preFailed: true }); }),
       api.providerList().then((v) => {
         if (!live()) return;
         const r = parseProviderList(JSON.stringify(v ?? null));
         set({ provs: r.ok ? { list: r.value.providers, failed: false } : { list: null, failed: true } });
       }, () => { if (live()) set({ provs: { list: null, failed: true } }); }),
       api.sandboxPlan().then((v) => {
-        if (!live()) return;
         const r = parseSandboxPlan(v);
-        set({ sandbox: r.ok ? r.value : null, sandboxRecovered: r.ok ? r.value.recovered ?? facts.sandboxRecovered : facts.sandboxRecovered });
+        if (!live()) {
+          if (r.ok && recoveryAt === recoveryRevision) observeSupersededPreview(at, r.value);
+          return;
+        }
+        set({
+          sandbox: r.ok ? r.value : null,
+          hookRepairPending: r.ok && r.value.kind === "plan" ? r.value.plan.blocks.includes("hooks") : facts.hookRepairPending,
+          sandboxRepairPending: r.ok && r.value.kind === "plan" ? r.value.plan.blocks.includes("sandbox") : facts.sandboxRepairPending,
+          ...(r.ok ? recoveryPatch(r.value) : {}),
+        });
+        return r.ok ? r.value : undefined;
       }, () => { if (live()) set({ sandbox: null }); }),
-    ]))
-    .then(() => { if (live()) set({ settled: true }); })
-    .finally(() => { if (flight === run) flight = null; });
+    ]) : undefined)
+    .then(async (answers) => {
+      if (!live() || !answers) return;
+      const [pre, , sandbox] = answers;
+      const hooks = pre?.rows.find((row) => row.name === "hooks registered");
+      let guardPlan = sandbox;
+      if (facts.setup?.engine.installed && sandbox?.kind !== "plan" && sandbox?.code !== "settings_link") {
+        // The full plan can fail on its sandbox policy before inspecting the guard settings.
+        const answer = await api.sandboxPlan(true, selected ?? undefined).then(parseSandboxPlan, () => undefined);
+        if (!live()) {
+          if (answer?.ok && recoveryAt === recoveryRevision) observeSupersededPreview(at, answer.value);
+          return;
+        }
+        if (answer?.ok) {
+          guardPlan = answer.value;
+          set(recoveryPatch(answer.value));
+        }
+      }
+      let hookRepairPending = facts.hookRepairPending;
+      if (guardPlan?.kind === "plan") {
+        hookRepairPending = guardPlan.plan.changes.some((change) => change.block === "hooks" &&
+          !(change.path === "disableAllHooks" && hooks?.hooks_enabled_override === true));
+      } else if (guardPlan?.kind === "manual" && guardPlan.code === "settings_link" && hooks?.ok && hooks.checked !== false) {
+        hookRepairPending = false;
+      }
+      set({ settled: true, hookRepairPending, hookPreviewPending: refreshAfterFlight });
+    })
+    .finally(() => {
+      if (flight !== run) return;
+      flight = null;
+      if (refreshAfterFlight) {
+        refreshAfterFlight = false;
+        void refreshFacts();
+      }
+    });
   flight = run;
+  runningProject = selected;
+  set({ hookPreviewPending: true });
   return run;
 }
 
@@ -94,9 +193,11 @@ export function scanRepos(again = false) {
   );
 }
 
-export function noteSandboxApply(result: SandboxResult) {
-  if (result.outcome === "applied") set({ sandboxRecovered: null, sandboxLastApply: null });
-  else set({ sandboxLastApply: result });
+export function noteSandboxApply(result: SandboxResult, guardOnly: boolean) {
+  // The active preview may already have sampled the journal from before Apply settled.
+  if (flight) refreshAfterFlight = true;
+  if (result.outcome === "applied") set({ sandboxRecovered: null, sandboxRecoveryPending: false, sandboxLastApply: null, hookRepairPending: false });
+  else set({ sandboxLastApply: { result, guardOnly } });
 }
 
 const subscribe = (fn: () => void) => { subs.add(fn); return () => void subs.delete(fn); };

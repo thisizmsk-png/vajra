@@ -111,7 +111,8 @@ export function derive(i: Inputs): Model {
   // The sandbox's rules and the agents both come with the engine, so before it they wait for it; they are not blockers of their own.
   const safety = eng && !eng.installed ? todo("safety", C.afterEngine)
     // A kept external save can hold Vajra's rules, so the plan reads On though the apply never landed: its own
-    // outcome comes first.
+    // outcome comes first. A change that could be neither confirmed nor undone leaves the agent settings file in an
+    // unknown state (its hooks too), so that one still needs you.
     : i.lastApply === "broken" ? step("safety", "fail", C.word.fail, C.safety.applyBroken, false)
     : i.lastApply ? need("safety", C.safety.applyUndone)
     : i.recovered === "broken" ? step("safety", "fail", C.word.fail, C.safety.recoveredBroken, false)
