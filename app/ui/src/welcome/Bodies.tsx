@@ -273,7 +273,7 @@ export function SafetyBody({ sandbox, warnings = [], guardOff, guardCheck, sandb
       <Text variant="body-sm">{why}</Text>
       {guardOff && failedHooks?.detail && <Text variant="body-sm">{failedHooks.detail}</Text>}
       {recovered && <Recovered r={recovered} />}
-      {(sandbox !== "needsEngine" || guardOnly) && <SandboxSheet key={String(guardOnly)} start reload={reload} autoFocus guardOnly={guardOnly} guardProjectId={guardOnly ? projectId : undefined} recheckGuard={guardOff ? reload : undefined} verify={!guardOff && (last !== null || recoveryNeedsVerify)} done={(r) => { setApplied(true); setAppliedGuardOnly(guardOnly); onApplied?.(r, guardOnly); }} />}
+      {(sandbox !== "needsEngine" || guardOnly) && <SandboxSheet key={guardOnly ? `guard:${projectId ?? ""}` : "sandbox"} start reload={reload} autoFocus guardOnly={guardOnly} guardProjectId={guardOnly ? projectId : undefined} recheckGuard={guardOff ? reload : undefined} verify={!guardOff && (last !== null || recoveryNeedsVerify)} done={(r) => { setApplied(true); setAppliedGuardOnly(guardOnly); onApplied?.(r, guardOnly); }} />}
       {!last && appliedGuardOnly && !guardOff && sandbox !== "on" && (
         <Button size="sm" onClick={() => setAppliedGuardOnly(false)}>{C.safety.reviewSandbox}</Button>
       )}

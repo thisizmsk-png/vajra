@@ -737,14 +737,16 @@ fn check_setup_project_hooks_with(home: &Path, cwd: &Path, version: impl FnOnce(
 }
 
 const MANAGED_GUARD_KEYS: [&str; 3] = [
-    "allowManagedHooksOnly", "disableAllHooks", "strictPluginOnlyCustomization",
+    MANAGED_HOOKS_ONLY, "disableAllHooks", "strictPluginOnlyCustomization",
 ];
+const MANAGED_HOOKS_ONLY: &str = "allowManagedHooksOnly";
 const POLICY_HELPER: &str = "policyHelper";
 const MANAGED_SOURCES_BEHAVIOR: &str = "managedSourcesBehavior";
 
-fn managed_value_restricts_guard(key: &str, value: &Value) -> bool {
+fn managed_value_restricts_guard(key: &str, value: &Value, accepts_boolean_strings: bool) -> bool {
     match key {
         "disableAllHooks" => value.as_bool() == Some(true),
+        MANAGED_HOOKS_ONLY if accepts_boolean_strings && value.as_str() == Some("false") => false,
         "strictPluginOnlyCustomization" => match value {
             Value::Null => false,
             Value::Bool(active) => *active,
@@ -762,7 +764,7 @@ pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<ManagedGuard, Se
     let unknown = || SetupHookError { code: "managed_hook_policy_unread", detail: "Could not verify Vajra's worker guard under managed policy. Check the Claude Code version and ask your administrator to verify the policy.".into() };
     let remote = read_settings(&home.join(".claude/remote-settings.json"), None, &mut { SETTINGS_CAP }).map_err(|_| unknown())?.unwrap_or_default();
     let profile = managed_guard_preferences().map_err(|_| unknown())?;
-    match managed_guard_from_sources(&remote, &profile, || installed_claude_version().map(|version| version >= (2, 1, 242)), || file_guard_policy(Path::new(system))).map_err(|_| unknown())? {
+    match managed_guard_from_sources(&remote, &profile, installed_claude_version, || file_guard_policy(Path::new(system))).map_err(|_| unknown())? {
         ManagedGuard::Restricted => Err(SetupHookError { code: "managed_hook_policy", detail: "Managed Claude Code policy may suppress Vajra's worker guard. Ask your administrator to allow Vajra's hooks.".into() }),
         guard => Ok(guard),
     }
@@ -813,7 +815,7 @@ fn claude_version(output: &str) -> Option<(u32, u32, u32)> {
 fn managed_guard_from_sources(
     remote: &Map<String, Value>,
     profile: &ManagedProfile,
-    supports_merge: impl FnOnce() -> Option<bool>,
+    version: impl FnOnce() -> Option<(u32, u32, u32)>,
     file: impl FnOnce() -> Result<Map<String, Value>, ()>,
 ) -> Result<ManagedGuard, ()> {
     // Claude Code validates managed files even when a higher-priority source supplies the effective values.
@@ -823,12 +825,17 @@ fn managed_guard_from_sources(
     let sources = [(remote, remote_present), (&profile.guard, profile_present)];
     let highest = sources.into_iter().find(|(s, present)| *present || s.contains_key(MANAGED_SOURCES_BEHAVIOR)).map(|(s, _)| s);
     let requests_merge = highest.and_then(|s| s.get(MANAGED_SOURCES_BEHAVIOR)).and_then(Value::as_str) == Some("merge");
-    let merge = requests_merge && supports_merge().ok_or(())?;
+    let has_quoted_false = [remote, &profile.guard, &file].iter().any(|source| {
+        source.get(MANAGED_HOOKS_ONLY).and_then(Value::as_str) == Some("false")
+    });
+    let version = (requests_merge || has_quoted_false).then(version).flatten();
+    let merge = requests_merge && version.ok_or(())? >= (2, 1, 242);
+    let accepts_boolean_strings = version.is_some_and(|version| version >= (2, 1, 282));
     let selected = sources.into_iter().find(|(_, present)| *present).map(|(s, _)| s);
-    let helper = |policy: &Map<String, Value>| policy.get(POLICY_HELPER).is_some_and(|value| managed_value_restricts_guard(POLICY_HELPER, value));
+    let helper = |policy: &Map<String, Value>| policy.get(POLICY_HELPER).is_some_and(|value| managed_value_restricts_guard(POLICY_HELPER, value, false));
     if !merge && let Some(selected) = selected {
         return Ok(ManagedGuard::from_policy(
-            managed_policy_restricts_guard(selected) || (!remote_present && helper(selected)),
+            managed_policy_restricts_guard(selected, accepts_boolean_strings) || (!remote_present && helper(selected)),
             selected.get(HOOKS_OFF).and_then(Value::as_bool),
         ));
     }
@@ -837,18 +844,18 @@ fn managed_guard_from_sources(
         return Ok(ManagedGuard::Restricted);
     }
     if !merge {
-        return Ok(ManagedGuard::from_policy(managed_policy_restricts_guard(&file), file.get(HOOKS_OFF).and_then(Value::as_bool)));
+        return Ok(ManagedGuard::from_policy(managed_policy_restricts_guard(&file, accepts_boolean_strings), file.get(HOOKS_OFF).and_then(Value::as_bool)));
     }
     let sources = [remote, &profile.guard, &file];
     let disable_all_hooks = sources.iter().filter_map(|source| source.get(HOOKS_OFF)).find_map(Value::as_bool);
     let restricted = MANAGED_GUARD_KEYS.into_iter().filter(|key| *key != HOOKS_OFF).any(|key| {
-        sources.iter().filter_map(|source| source.get(key)).any(|value| managed_value_restricts_guard(key, value))
+        sources.iter().filter_map(|source| source.get(key)).any(|value| managed_value_restricts_guard(key, value, accepts_boolean_strings))
     });
     Ok(ManagedGuard::from_policy(restricted, disable_all_hooks))
 }
 
-fn managed_policy_restricts_guard(policy: &Map<String, Value>) -> bool {
-    MANAGED_GUARD_KEYS.into_iter().any(|key| policy.get(key).is_some_and(|value| managed_value_restricts_guard(key, value)))
+fn managed_policy_restricts_guard(policy: &Map<String, Value>, accepts_boolean_strings: bool) -> bool {
+    MANAGED_GUARD_KEYS.into_iter().any(|key| policy.get(key).is_some_and(|value| managed_value_restricts_guard(key, value, accepts_boolean_strings)))
 }
 
 fn file_guard_policy(system: &Path) -> Result<Map<String, Value>, ()> {
@@ -986,6 +993,13 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
                     }
                 } else if CFGetTypeID(value) == CFBooleanGetTypeID() {
                     Ok(Value::Bool(CFBooleanGetValue(value) != 0))
+                } else if key == MANAGED_HOOKS_ONLY && CFGetTypeID(value) == CFStringGetTypeID() {
+                    let quoted_false = CFStringCreateWithCString(std::ptr::null(), c"false".as_ptr(), 0x0800_0100);
+                    if quoted_false.is_null() { Err(()) } else {
+                        let is_false = CFEqual(value, quoted_false) != 0;
+                        CFRelease(quoted_false);
+                        Ok(if is_false { Value::String("false".into()) } else { Value::Bool(true) })
+                    }
                 } else if key == "disableAllHooks" {
                     // Claude Code drops an invalid hook-disable value, but the forced key still counts as policy.
                     Ok(Value::Null)
@@ -1416,15 +1430,15 @@ pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() ->
         return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("not_ours"), backup: shown, doctor: None });
     };
     let d = verdict(home, doctor, j.guard_only, j.guard_project.as_deref(), check_project_hooks);
-    let confirmed = d.confirms(&j.blocks) && engine_unchanged(home, &j.engine);
+    let engine_matches = engine_unchanged(home, &j.engine);
     if j.guard_only && !still_our_write(&path, &owner, &now) {
         clear_journal(data);
         return Some(Applied { guard_only: true, outcome: "rolled_back", reason: Some("settings_changed"), backup: shown, doctor: Some(d) });
     }
-    if d.exit.is_none() {
+    if d.exit.is_none() && engine_matches {
         return Some(Applied { guard_only: j.guard_only, outcome: "broken", reason: Some("doctor_interrupted"), backup: shown, doctor: Some(d) });
     }
-    if confirmed {
+    if engine_matches && d.confirms(&j.blocks) {
         clear_journal(data);
         return Some(Applied { guard_only: j.guard_only, outcome: "applied", reason: Some("recovered"), backup: shown, doctor: Some(d) });
     }

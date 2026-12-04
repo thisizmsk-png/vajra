@@ -1089,6 +1089,31 @@ fn a_users_wrapper_naming_the_hook_path_is_kept() {
 /// bhishma-327 L1b: a PASS from a doctor that ran engine files other than the ones the plan was checked against is no
 /// confirmation: the change is rolled back, in an apply and in a recovery.
 #[test]
+fn interrupted_recovery_rolls_back_only_its_own_write_after_an_engine_change() {
+    for external_save in [false, true] {
+        let h = Home::new();
+        let before = json!({"model": "before"});
+        crashed(&h, Some(&before));
+        std::fs::write(h.home().join(POLICY), "{}").unwrap();
+        let newer = json!({"model": "newer"});
+        let result = recover(&h.home(), &h.data(), &|| {
+            if external_save {
+                h.write_settings(&newer);
+            }
+            Doctor::read("", None)
+        }).unwrap();
+        if external_save {
+            assert_eq!((result.outcome, result.reason), ("broken", Some("settings_changed")));
+            assert_eq!(h.read_settings(), newer);
+        } else {
+            assert_eq!((result.outcome, result.reason), ("rolled_back", Some("recovered")));
+            assert_eq!(h.read_settings(), before);
+        }
+        assert!(!h.journal().exists());
+    }
+}
+
+#[test]
 fn an_engine_file_swapped_while_the_doctor_ran_rolls_back() {
     let h = Home::new();
     let old = h.write_settings(&json!({"model": "a"}));
@@ -1292,7 +1317,7 @@ fn managed_guard_policy_uses_alphabetical_drop_ins_and_merges_lists() {
     std::fs::write(drop_ins.join("20-allow.json"), r#"{"disableAllHooks":false}"#).unwrap();
     std::fs::write(drop_ins.join("10-block.json"), r#"{"disableAllHooks":true}"#).unwrap();
     std::fs::write(drop_ins.join(".ignored.json"), r#"{"allowManagedHooksOnly":true}"#).unwrap();
-    let restricts = || file_guard_policy(&system).map(|policy| managed_policy_restricts_guard(&policy));
+    let restricts = || file_guard_policy(&system).map(|policy| managed_policy_restricts_guard(&policy, false));
     assert_eq!(restricts(), Ok(false));
     std::fs::write(drop_ins.join("15-surfaces.json"), r#"{"strictPluginOnlyCustomization":["hooks"]}"#).unwrap();
     std::fs::write(drop_ins.join("30-surfaces.json"), r#"{"strictPluginOnlyCustomization":["mcp"]}"#).unwrap();
@@ -1311,7 +1336,7 @@ fn empty_managed_files_are_empty_policy_but_malformed_files_fail() {
     std::fs::write(drop_ins.join("10-empty.json"), "").unwrap();
     assert_eq!(file_guard_policy(&h.root), Ok(Map::new()));
     std::fs::write(drop_ins.join("20-lock.json"), r#"{"disableAllHooks":true}"#).unwrap();
-    assert!(managed_policy_restricts_guard(&file_guard_policy(&h.root).unwrap()));
+    assert!(managed_policy_restricts_guard(&file_guard_policy(&h.root).unwrap(), false));
     std::fs::write(base, "{").unwrap();
     assert_eq!(file_guard_policy(&h.root), Err(()));
 }
@@ -1352,7 +1377,7 @@ fn managed_guard_policy_matrix() {
     for (name, remote, profile, has_other_policy, file, expected) in cases {
         let remote = serde_json::from_str(remote).unwrap();
         let profile = ManagedProfile { guard: serde_json::from_str(profile).unwrap(), has_other_policy };
-        let result = managed_guard_from_sources(&remote, &profile, || Some(true), || {
+        let result = managed_guard_from_sources(&remote, &profile, || Some((2, 1, 282)), || {
             std::fs::write(&base, file).unwrap();
             file_guard_policy(&h.root)
         });
@@ -1365,12 +1390,27 @@ fn a_profile_with_only_an_unrelated_forced_key_still_selects_the_profile() {
     let remote = Map::new();
     let mut profile = ManagedProfile { guard: Map::new(), has_other_policy: true };
     let file = || Ok(json!({"disableAllHooks": true}).as_object().unwrap().clone());
-    assert_eq!(managed_guard_from_sources(&remote, &profile, || Some(true), file), Ok(ManagedGuard::Unspecified));
+    assert_eq!(managed_guard_from_sources(&remote, &profile, || Some((2, 1, 282)), file), Ok(ManagedGuard::Unspecified));
     profile.guard.insert(MANAGED_SOURCES_BEHAVIOR.into(), json!("merge"));
-    assert_eq!(managed_guard_from_sources(&remote, &profile, || Some(true), file), Ok(ManagedGuard::Restricted));
+    assert_eq!(managed_guard_from_sources(&remote, &profile, || Some((2, 1, 282)), file), Ok(ManagedGuard::Restricted));
     profile.guard.clear();
     profile.has_other_policy = false;
-    assert_eq!(managed_guard_from_sources(&remote, &profile, || Some(true), file), Ok(ManagedGuard::Restricted));
+    assert_eq!(managed_guard_from_sources(&remote, &profile, || Some((2, 1, 282)), file), Ok(ManagedGuard::Restricted));
+}
+
+#[test]
+fn quoted_managed_hooks_only_false_requires_claude_2_1_282() {
+    let empty = Map::new();
+    for value in [json!("false"), json!("true"), json!("invalid"), json!(false)] {
+        let policy = json!({"allowManagedHooksOnly": value}).as_object().unwrap().clone();
+        let profile = ManagedProfile { guard: policy.clone(), has_other_policy: false };
+        for version in [None, Some((2, 1, 281)), Some((2, 1, 282))] {
+            let allow = value == json!(false) || (value == json!("false") && version == Some((2, 1, 282)));
+            let expected = Ok(if allow { ManagedGuard::Unspecified } else { ManagedGuard::Restricted });
+            assert_eq!(managed_guard_from_sources(&empty, &profile, || version, || Ok(Map::new())), expected);
+            assert_eq!(managed_guard_from_sources(&empty, &ManagedProfile::default(), || version, || Ok(policy.clone())), expected);
+        }
+    }
 }
 
 #[test]
@@ -1385,7 +1425,7 @@ fn managed_merge_depends_on_the_installed_claude_version() {
         ("2.1 (Claude Code)", Err(())),
         ("unknown", Err(())),
     ] {
-        assert_eq!(managed_guard_from_sources(&remote, &profile, || claude_version(version).map(|version| version >= (2, 1, 242)), file), expected, "{version}");
+        assert_eq!(managed_guard_from_sources(&remote, &profile, || claude_version(version), file), expected, "{version}");
     }
 }
 
@@ -1469,7 +1509,7 @@ fn managed_file_policy_skips_denied_reads_and_rejects_other_errors() {
     let read = |kind| file_guard_policy_with(&h.root, |path, remaining| {
         if path == base { Err(Error::from(kind)) } else { read_settings(path, Some(Map::new()), remaining) }
     });
-    assert!(managed_policy_restricts_guard(&read(ErrorKind::PermissionDenied).unwrap()));
+    assert!(managed_policy_restricts_guard(&read(ErrorKind::PermissionDenied).unwrap(), false));
     assert_eq!(read(ErrorKind::Other), Err(()));
     assert_eq!(file_guard_policy(&h.root), Err(()));
 
@@ -1519,12 +1559,12 @@ fn only_a_boolean_true_disables_hooks_in_managed_policy() {
         let document = json!({"disableAllHooks": value});
         std::fs::write(&base, document.to_string()).unwrap();
         let file = file_guard_policy(&h.root).unwrap();
-        assert_eq!(managed_policy_restricts_guard(&file), value == json!(true), "{value}");
+        assert_eq!(managed_policy_restricts_guard(&file, false), value == json!(true), "{value}");
     }
     let remote = json!({"managedSourcesBehavior": "merge", "disableAllHooks": "false"}).as_object().unwrap().clone();
-    assert_eq!(managed_guard_from_sources(&remote, &ManagedProfile::default(), || Some(true), || file_guard_policy(&h.root)), Ok(ManagedGuard::Restricted));
+    assert_eq!(managed_guard_from_sources(&remote, &ManagedProfile::default(), || Some((2, 1, 282)), || file_guard_policy(&h.root)), Ok(ManagedGuard::Restricted));
     let profile = ManagedProfile { guard: Map::new(), has_other_policy: true };
-    assert_eq!(managed_guard_from_sources(&Map::new(), &profile, || Some(true), || file_guard_policy(&h.root)), Ok(ManagedGuard::Unspecified));
+    assert_eq!(managed_guard_from_sources(&Map::new(), &profile, || Some((2, 1, 282)), || file_guard_policy(&h.root)), Ok(ManagedGuard::Unspecified));
 }
 
 #[test]
@@ -1532,11 +1572,11 @@ fn managed_customization_locks_only_the_named_surfaces() {
     use serde_json::json;
     let key = "strictPluginOnlyCustomization";
     for value in [json!(true), json!(["mcp", "hooks"]), json!("true"), json!({}), json!([1])] {
-        assert!(managed_value_restricts_guard(key, &value), "{value}");
+        assert!(managed_value_restricts_guard(key, &value, false), "{value}");
     }
     for value in [json!(false), json!(null), json!([]), json!(["mcp", "future-surface"])] {
-        assert!(!managed_value_restricts_guard(key, &value), "{value}");
+        assert!(!managed_value_restricts_guard(key, &value, false), "{value}");
     }
-    assert!(!managed_value_restricts_guard("disableAllHooks", &json!(false)));
-    assert!(managed_value_restricts_guard("disableAllHooks", &json!(true)));
+    assert!(!managed_value_restricts_guard("disableAllHooks", &json!(false), false));
+    assert!(managed_value_restricts_guard("disableAllHooks", &json!(true), false));
 }

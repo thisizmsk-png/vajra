@@ -841,6 +841,35 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(within(rowHead(W.safety.title)).queryByText(W.safety.onSummary)).toBeNull();
   });
 
+  it("keeps guard consent bound to the current project when an older preview finishes last", async () => {
+    const { SafetyBody } = await import("../src/welcome/Bodies");
+    let oldReply!: (answer: unknown) => void;
+    const old = new Promise((resolve) => { oldReply = resolve; });
+    const plan = (hash: string, matcher: string) => ({ ...SBX_ON, plan: { ...SBX_ON.plan, hash, changes: [
+      { block: "hooks", path: "hooks.PostToolUse", op: "set", after: matcher },
+    ] } });
+    const hash = "ab".repeat(32);
+    const ipc = fakeIpc({
+      sandbox_plan: (args?: Record<string, unknown>) => args?.projectId === "old" ? old : plan(hash, "CurrentMatcher"),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: { outcome: "applied" },
+    });
+    setTransport(ipc.transport);
+    const safety = (projectId: string) => <SafetyBody sandbox="on" guardOff recovered={null} projectId={projectId} reload={async () => undefined} />;
+    const view = render(safety("old"));
+    await waitFor(() => expect(ipc.calls.some((c) => c.args?.projectId === "old")).toBe(true));
+    view.rerender(safety("current"));
+    await screen.findByRole("button", { name: S.sandbox.apply });
+    await act(async () => oldReply(plan("cd".repeat(32), "OldMatcher")));
+    const diff = screen.getByLabelText(S.sandbox.diffLabel);
+    expect(diff.textContent).toContain("CurrentMatcher");
+    expect(diff.textContent).not.toContain("OldMatcher");
+    fireEvent.click(screen.getByRole("button", { name: S.sandbox.apply }));
+    await screen.findByText(S.sandbox.guardApplied);
+    expect(ipc.calls.find((c) => c.cmd === "sandbox_consent")?.args).toEqual({ hash });
+    expect(ipc.calls.find((c) => c.cmd === "sandbox_apply")?.args?.projectId).toBe("current");
+  });
+
   it("safety (codex-335): a remounted step with a retained failure keeps the sheet and its check, though the plan reads On", async () => {
     const { SafetyBody } = await import("../src/welcome/Bodies");
     setTransport(fakeIpc({ sandbox_plan: SBX_ON }).transport);
