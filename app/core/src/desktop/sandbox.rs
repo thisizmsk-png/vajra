@@ -16,6 +16,11 @@ use crate::providers::install::engine::flow::campaign_open;
 use crate::providers::install::sandbox::{self, Applied, Doctor, Offer, Pinned};
 use crate::vajra::bridge::Request;
 
+/// The last sandbox apply or recovery that did not end applied, in the app data folder (bhishma-335 N5).
+const LAST_APPLY: &str = "sandbox-last-apply.json";
+/// An `Applied` is a few hundred bytes (the doctor's lines are capped); anything larger is not one.
+const LAST_APPLY_CAP: u64 = 64 * 1024;
+
 impl App {
     /// What counts as live for a settings change: an active run, a live session (but a Setup one), a Director-General
     /// ask, an open campaign or a user terminal. The one-click engine install's rule, plus the Director-General.
@@ -34,7 +39,26 @@ impl App {
         let r = sandbox::recover_for_project(&self.home, &self.data, &doctor, &|id| self.check_setup_project_hooks(id))?;
         self.lead.forget_doctor();
         self.sandbox_audit(&r, None);
+        self.sandbox_keep_last(&r);
         Some(r)
+    }
+
+    /// bhishma-335 N5: an apply or recovery that did not end applied is kept in the app data folder, so after a relaunch
+    /// Setup and Settings still read it (never On from the plan alone). One that ends applied clears it. Best effort: a
+    /// failed write leaves the in-session reading, which the UI holds anyway.
+    fn sandbox_keep_last(&self, r: &Applied) {
+        let path = self.data.join(LAST_APPLY);
+        if r.outcome == "applied" {
+            let _ = std::fs::remove_file(path);
+        } else if let Ok(bytes) = serde_json::to_vec(r) {
+            let _ = crate::control::fsx::write_atomic(&self.data, LAST_APPLY, &bytes);
+        }
+    }
+
+    /// The kept result, if there is one: a regular file, no link, capped, and a JSON object (the UI parses its fields).
+    fn sandbox_last(&self) -> Option<serde_json::Value> {
+        let bytes = crate::control::fsx::read_nofollow_capped(&self.data.join(LAST_APPLY), LAST_APPLY_CAP).ok()?;
+        serde_json::from_slice::<serde_json::Value>(&bytes).ok().filter(serde_json::Value::is_object)
     }
 
     fn sandbox_audit(&self, r: &Applied, prep: Option<&sandbox::Prepared>) {
@@ -76,6 +100,9 @@ impl App {
             && let Some(guard_only) = sandbox::pending_recovery_guard_only(&self.data)
         {
             out["recovery_guard_only"] = json!(guard_only);
+        }
+        if let Some(last) = self.sandbox_last() {
+            out["last_apply"] = last;
         }
         Ok(out)
     }
@@ -137,6 +164,7 @@ impl App {
         // The Director-General reads the doctor again on its next ask.
         self.lead.forget_doctor();
         self.sandbox_audit(&r, Some(&prep));
+        self.sandbox_keep_last(&r);
         serde_json::to_value(r).map_err(|e| fail("internal", e))
     }
 

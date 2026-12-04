@@ -15,7 +15,8 @@ export interface SandboxChange { block: Block; path: string; op: ChangeOp; befor
 export interface SandboxWarning { path: string; code: string; value: unknown }
 export const isHookNote = (warning: SandboxWarning): boolean => warning.code === "hook_runs_vajra";
 export interface SandboxPlan { settings: string; policy: string; hooks: string | null; exists: boolean; changes: SandboxChange[]; blocks: Block[]; warnings: SandboxWarning[]; hash: string }
-export type SandboxAnswer = ({ kind: "plan"; plan: SandboxPlan; busy: boolean } | { kind: "manual"; code: string }) & { recovered?: SandboxResult; recoveryPending?: boolean | null; recoveryGuardOnly?: boolean };
+/** `lastApply`: the last apply or recovery that did not end applied, kept by the core across a relaunch (bhishma-335 N5). */
+export type SandboxAnswer = ({ kind: "plan"; plan: SandboxPlan; busy: boolean } | { kind: "manual"; code: string }) & { recovered?: SandboxResult; recoveryPending?: boolean | null; recoveryGuardOnly?: boolean; lastApply?: SandboxResult };
 
 export type SandboxOutcome = "applied" | "not_active" | "rolled_back" | "broken";
 const OUTCOMES: readonly SandboxOutcome[] = ["applied", "not_active", "rolled_back", "broken"];
@@ -31,7 +32,10 @@ export function parseSandboxPlan(v: unknown): ParseResult<SandboxAnswer> {
   if (!obj(v) || typeof v.schema !== "string") return { ok: false, reason: "malformed", detail: "not a sandbox plan" };
   if (schemaMajor(v.schema, "sandbox_plan") !== 1) return { ok: false, reason: "unsupported_version", detail: v.schema };
   const recovered = obj(v.recovered) ? parseSandboxResult(v.recovered) ?? undefined : undefined;
+  // A kept result that says applied is not a failure to remember (the core clears it then); it is dropped.
+  const last = obj(v.last_apply) ? parseSandboxResult(v.last_apply) : null;
   const extra = {
+    ...(last && last.outcome !== "applied" ? { lastApply: last } : {}),
     ...(recovered ? { recovered } : {}),
     ...(typeof v.recovery_pending === "boolean" || v.recovery_pending === null ? { recoveryPending: v.recovery_pending } : {}),
     ...(typeof v.recovery_guard_only === "boolean" ? { recoveryGuardOnly: v.recovery_guard_only } : {}),
