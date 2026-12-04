@@ -61,7 +61,7 @@ export function sandboxState(a: SandboxAnswer | null, last?: SandboxResult["outc
 
 /** The sheet. `start` opens it on its plan at once (the Director-General's action); `done` fires after an apply with
  *  its result; `reload` (the setup step's refresh, same shape as the engine's one-click sheet) runs after any apply. */
-export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false, guardOnly = false, guardProjectId, recheckGuard, readOnly = false }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean; guardOnly?: boolean; guardProjectId?: string; recheckGuard?: () => Promise<void>; readOnly?: boolean }) {
+export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false, guardOnly = false, guardProjectId, recheckGuard, onApplying, readOnly = false }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean; guardOnly?: boolean; guardProjectId?: string; recheckGuard?: () => Promise<void>; readOnly?: boolean; onApplying?: (active: boolean) => void }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const titleId = useId();
   const recovery = useRef<{ pending: boolean; recovered: SandboxResult | null }>({ pending: false, recovered: null });
@@ -100,6 +100,7 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
   useEffect(() => { if (start) plan(); }, [start, plan]);
   const apply = async (p: SandboxPlan) => {
     setS({ at: "applying", plan: p });
+    onApplying?.(true);
     try {
       const { token } = await api.sandboxConsent(p.hash);
       const result = parseSandboxResult(await api.sandboxApply(token, guardOnly, guardProjectId));
@@ -110,6 +111,8 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
     } catch (e) {
       const words = isIpcError(e) ? C.refused[e.error] : undefined;
       setS({ at: "error", detail: words ?? problemDetail(e) });
+    } finally {
+      onApplying?.(false);
     }
   };
   if (readOnly && s.at !== "done") return null;

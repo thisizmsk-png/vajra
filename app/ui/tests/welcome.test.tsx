@@ -993,32 +993,43 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(f.calls.filter(({ cmd }) => cmd === "sandbox_plan").at(-1)?.args?.guardOnly).toBe(true);
   });
 
-  it("keeps the completed guard report through an unread preflight and retry", async () => {
+  it.each(["guard", "full"] as const)("keeps the %s Apply report through pending recovery and an unread preflight", async (scope) => {
+    const guard = scope === "guard";
     const backup = "/data/sandbox-backups/guard.json";
     const doctorLine = "PASS worker guard smoke test";
-    const repair = { ...SBX_ON, plan: { ...SBX_ON.plan, changes: [
+    const repair = guard ? { ...SBX_ON, plan: { ...SBX_ON.plan, changes: [
       { block: "hooks", path: "hooks.PreToolUse", op: "set", after: [] },
-    ] } };
+    ] } } : SBX_OFF;
     let phase: "needs-hooks" | "unread" | "ready" = "needs-hooks";
+    let journalPending = false;
+    let finishApply: (() => void) | undefined;
     boot({ ...ALL_READY, extra: {
       preflight: () => phase === "unread" ? Promise.reject(new Error("preflight unavailable"))
-        : { rows: phase === "ready" ? GIT_OK : [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: phase === "ready" },
-      sandbox_plan: () => phase === "needs-hooks" ? repair : SBX_ON,
+        : { rows: phase === "ready" || !guard ? GIT_OK : [...GIT_OK.slice(0, 2), HOOKS_OFF], start_enabled: phase === "ready" },
+      sandbox_plan: () => ({ ...(phase === "needs-hooks" ? repair : SBX_ON), recovery_pending: journalPending }),
       sandbox_consent: { token: "t".repeat(32) },
-      sandbox_apply: () => {
-        phase = "unread";
-        return { outcome: "applied", guard_only: true, backup, doctor: { hooks: true, lines: [doctorLine] } };
-      },
+      sandbox_apply: () => new Promise((resolve) => {
+        finishApply = () => resolve({ outcome: "applied", guard_only: guard, backup, doctor: { hooks: true, lines: [doctorLine] } });
+      }),
     } });
     await pickFirstRepo();
     await openSafety();
     fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
+    await waitFor(() => expect(finishApply).toBeTypeOf("function"));
+    journalPending = true;
+    fireEvent(window, new Event("focus"));
+    expect(await screen.findByText(W.safety.recoveryPendingWhy)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: S.sandbox.apply })).toBeNull();
+    journalPending = false;
+    phase = "unread";
+    await act(async () => finishApply?.());
     await screen.findByText(W.safety.guardUnread);
     const expectReport = () => {
-      expect(screen.getByText(S.sandbox.guardApplied)).toBeTruthy();
-      expect(screen.getByLabelText(S.sandbox.diffLabel).textContent).toContain("hooks.PreToolUse");
+      expect(screen.getByText(guard ? S.sandbox.guardApplied : S.sandbox.outcome.applied)).toBeTruthy();
+      expect(screen.getByLabelText(S.sandbox.diffLabel).textContent).toContain(guard ? "hooks.PreToolUse" : repair.plan.changes[0].path);
       expect(screen.getByLabelText(S.sandbox.doctorLines).textContent).toContain(doctorLine);
       expect(screen.getByText(S.sandbox.backup(backup))).toBeTruthy();
+      expect(screen.getByText(guard ? S.sandbox.guardRestart : S.sandbox.restart)).toBeTruthy();
     };
     expectReport();
     expect(screen.queryByRole("button", { name: S.sandbox.apply })).toBeNull();
