@@ -244,7 +244,7 @@ fn guard_only_preview_and_verdict_check_the_project_even_when_user_hooks_are_ena
     let h = Home::new();
     h.write_settings(&json!({"disableAllHooks": false}));
     let id = Some("project-a");
-    let denied = |_: &str| Err("Project settings disable all hooks.".to_string());
+    let denied = |_: &str| Err(SetupHookError { code: "project_hook_settings", detail: "Project settings disable all hooks.".into() });
     assert!(matches!(
         plan_for_project(&h.home(), &h.data(), &Pinned::BUILT, false, id, &denied),
         Offer::Manual("project_hook_settings")
@@ -1324,7 +1324,7 @@ fn managed_guard_policy_matrix() {
     for (name, remote, profile, has_other_policy, file, expected) in cases {
         let remote = serde_json::from_str(remote).unwrap();
         let profile = ManagedProfile { guard: serde_json::from_str(profile).unwrap(), has_other_policy };
-        let result = managed_guard_from_sources(&remote, &profile, || {
+        let result = managed_guard_from_sources(&remote, &profile, || Some(true), || {
             std::fs::write(&base, file).unwrap();
             file_guard_policy(&h.root)
         });
@@ -1337,12 +1337,47 @@ fn a_profile_with_only_an_unrelated_forced_key_still_selects_the_profile() {
     let remote = Map::new();
     let mut profile = ManagedProfile { guard: Map::new(), has_other_policy: true };
     let file = || Ok(json!({"disableAllHooks": true}).as_object().unwrap().clone());
-    assert_eq!(managed_guard_from_sources(&remote, &profile, file), Ok(ManagedGuard::Unspecified));
+    assert_eq!(managed_guard_from_sources(&remote, &profile, || Some(true), file), Ok(ManagedGuard::Unspecified));
     profile.guard.insert(MANAGED_SOURCES_BEHAVIOR.into(), json!("merge"));
-    assert_eq!(managed_guard_from_sources(&remote, &profile, file), Ok(ManagedGuard::Restricted));
+    assert_eq!(managed_guard_from_sources(&remote, &profile, || Some(true), file), Ok(ManagedGuard::Restricted));
     profile.guard.clear();
     profile.has_other_policy = false;
-    assert_eq!(managed_guard_from_sources(&remote, &profile, file), Ok(ManagedGuard::Restricted));
+    assert_eq!(managed_guard_from_sources(&remote, &profile, || Some(true), file), Ok(ManagedGuard::Restricted));
+}
+
+#[test]
+fn managed_merge_depends_on_the_installed_claude_version() {
+    let remote = json!({"managedSourcesBehavior": "merge", "model": "sonnet"}).as_object().unwrap().clone();
+    let profile = ManagedProfile::default();
+    let file = || Ok(json!({"disableAllHooks": false}).as_object().unwrap().clone());
+    for (version, expected) in [
+        ("2.0.0 (Claude Code)", Ok(ManagedGuard::Unspecified)),
+        ("2.1.241 (Claude Code)", Ok(ManagedGuard::Unspecified)),
+        ("2.1.242 (Claude Code)", Ok(ManagedGuard::HooksEnabled)),
+        ("2.1 (Claude Code)", Err(())),
+        ("unknown", Err(())),
+    ] {
+        assert_eq!(managed_guard_from_sources(&remote, &profile, || claude_managed_merge(version), file), expected, "{version}");
+    }
+}
+
+#[test]
+fn setup_refuses_oversized_or_linked_project_settings_as_unread() {
+    let h = Home::new();
+    let project = h.home();
+    let settings = project.join(".claude/settings.local.json");
+    let file = std::fs::File::create(&settings).unwrap();
+    file.set_len(SETTINGS_CAP + 1).unwrap();
+    let check = || check_setup_project_hooks(&project).unwrap_err().code;
+    assert_eq!(check(), "project_hook_settings_unread");
+    std::fs::remove_file(&settings).unwrap();
+    let target = h.root.join("linked.json");
+    std::fs::write(&target, r#"{"disableAllHooks":false}"#).unwrap();
+    std::os::unix::fs::symlink(&target, &settings).unwrap();
+    assert_eq!(check(), "project_hook_settings_unread");
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::write(&settings, r#"{"disableAllHooks":false}"#).unwrap();
+    assert!(check_setup_project_hooks(&project).unwrap_or(false));
 }
 
 #[test]
@@ -1356,9 +1391,9 @@ fn only_a_boolean_true_disables_hooks_in_managed_policy() {
         assert_eq!(managed_policy_restricts_guard(&file), value == json!(true), "{value}");
     }
     let remote = json!({"managedSourcesBehavior": "merge", "disableAllHooks": "false"}).as_object().unwrap().clone();
-    assert_eq!(managed_guard_from_sources(&remote, &ManagedProfile::default(), || file_guard_policy(&h.root)), Ok(ManagedGuard::Restricted));
+    assert_eq!(managed_guard_from_sources(&remote, &ManagedProfile::default(), || Some(true), || file_guard_policy(&h.root)), Ok(ManagedGuard::Restricted));
     let profile = ManagedProfile { guard: Map::new(), has_other_policy: true };
-    assert_eq!(managed_guard_from_sources(&Map::new(), &profile, || file_guard_policy(&h.root)), Ok(ManagedGuard::Unspecified));
+    assert_eq!(managed_guard_from_sources(&Map::new(), &profile, || Some(true), || file_guard_policy(&h.root)), Ok(ManagedGuard::Unspecified));
 }
 
 #[test]

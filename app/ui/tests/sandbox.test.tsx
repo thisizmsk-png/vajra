@@ -331,6 +331,7 @@ describe("one approval for the sandbox and the guard hooks", () => {
     } });
     fireEvent.click(screen.getByRole("button", { name: C.review }));
     expect(await screen.findByText(guardOnly ? C.guardApplied : C.outcome.applied)).toBeTruthy();
+    if (guardOnly) expect(screen.getByText(/settings acceptance is unverified/i)).toBeTruthy();
     expect(screen.queryByText(guardOnly ? C.outcome.applied : C.guardApplied)).toBeNull();
   });
 

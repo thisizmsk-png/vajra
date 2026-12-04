@@ -71,7 +71,8 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
     : model;
   // The guard is required. The plan can detect a hook repair even when the doctor sees registered commands.
   const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
-  const guardOff = m.steps.engine.ready && (f.hookRepairPending || (!!hooks && !hooks.ok && hooks.checked !== false));
+  const policyUnread = hooks?.fix_reason === "project_hook_settings_unread" || hooks?.fix_reason === "managed_hook_policy_unread";
+  const guardOff = m.steps.engine.ready && !policyUnread && (f.hookRepairPending || (!!hooks && !hooks.ok && hooks.checked !== false));
   const other = (f.pre?.rows ?? []).filter((r) => !r.ok && !r.advisory &&
     (!COVERED.has(r.name) || (r.name === "vajra doctor" && m.steps.engine.ready && r.checked !== false)));
   if (m.steps.engine.ready && m.steps.safety.kind !== "fail" && (!hooks || hooks.checked === false) && !guardOff) {

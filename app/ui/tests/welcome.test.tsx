@@ -760,17 +760,22 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
   });
 
-  it.each(["IPC failure", "doctor timeout"])("retries an unread guard check from Safety after %s with the sandbox on", async (failure) => {
+  it.each(["IPC failure", "doctor timeout", "oversized project settings"])("retries an unread guard check from Safety after %s with the sandbox on", async (failure) => {
     let recovered = false;
+    const detail = "Could not read the selected project settings. The file is larger than 1 MiB.";
+    const hooks = failure === "oversized project settings"
+      ? { ...HOOKS_OFF, checked: false, fix_reason: "project_hook_settings_unread", detail }
+      : { ...HOOKS_OFF, checked: false };
     boot({ ...ALL_READY, extra: { preflight: () => recovered
       ? { rows: GIT_OK, start_enabled: true }
       : failure === "IPC failure"
         ? Promise.reject(new Error("preflight unavailable"))
-        : { rows: [...GIT_OK.slice(0, 2), { ...HOOKS_OFF, checked: false }, {
+        : { rows: [...GIT_OK.slice(0, 2), hooks, {
           name: "vajra doctor", ok: false, checked: true, detail: "timed out", fix: "/vajra doctor",
         }], start_enabled: false } } });
     await pickFirstRepo();
     expect(await screen.findByText(W.safety.guardUnread)).toBeTruthy();
+    if (failure === "oversized project settings") expect(screen.getByText(detail)).toBeTruthy();
     expect(screen.queryByText(W.safety.onWhy)).toBeNull();
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
     recovered = true;

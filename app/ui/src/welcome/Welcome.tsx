@@ -92,12 +92,13 @@ export function Welcome({ onAdded }: { onAdded: () => void }) {
   const rows = f.preProjectId === (picked?.id ?? null) ? f.pre?.rows : undefined;
   const failedHooks = rows?.find((r) => r.name === "hooks registered" && !r.ok && r.checked !== false);
   const doctorError = rows?.find((r) => r.name === "vajra doctor" && !r.ok && r.checked !== false)?.detail;
+  const unreadPolicy = rows?.find((r) => r.fix_reason === "project_hook_settings_unread" || r.fix_reason === "managed_hook_policy_unread")?.detail;
   const manualRepair = f.sandbox?.kind === "manual" ? S.sandbox.manual[f.sandbox.code] : undefined;
   const body: Record<StepId, JSX.Element> = {
     folder: <FolderBody repos={f.repos} picked={picked} onUse={(p) => void use(p)} busy={addBusy} error={addErr} onLookAgain={() => scanRepos(true)} />,
     claude: <ClaudeBody agents={agents} tools={toolsOf(f.pre)} error={f.setupError} reload={refreshFacts} onInstallTools={() => api.installDevTools().then(() => C.claude.toolsStarted)} />,
     engine: <EngineBody engine={engine} reload={refreshFacts} />,
-    safety: <SafetyBody sandbox={sandbox} warnings={f.sandbox?.kind === "plan" ? f.sandbox.plan.warnings : undefined} guardOff={m.guardOff} guardCheck={m.guardCheck} sandboxCheck={m.sandboxCheck} guardCheckDetail={manualRepair || doctorError} failedHooks={failedHooks} projectId={picked?.id} recovered={f.sandboxRecovered} last={f.sandboxLastApply} reload={refreshFacts} onApplied={(r, guardOnly) => { noteSandboxApply(r, guardOnly); setHeld("safety"); }} />,
+    safety: <SafetyBody sandbox={sandbox} warnings={f.sandbox?.kind === "plan" ? f.sandbox.plan.warnings : undefined} guardOff={m.guardOff} guardCheck={m.guardCheck} sandboxCheck={m.sandboxCheck} guardCheckDetail={unreadPolicy || manualRepair || doctorError} failedHooks={failedHooks} projectId={picked?.id} recovered={f.sandboxRecovered} last={f.sandboxLastApply} reload={refreshFacts} onApplied={(r, guardOnly) => { noteSandboxApply(r, guardOnly); setHeld("safety"); }} />,
     agents: <AgentsBody engine={engine} reload={refreshFacts} />,
   };
   return (

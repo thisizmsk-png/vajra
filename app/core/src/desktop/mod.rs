@@ -735,7 +735,7 @@ impl App {
             Ok(enabled) => enabled,
             Err(error) => {
                 row["ok"] = json!(false);
-                row["checked"] = json!(true);
+                row["checked"] = json!(!matches!(error.code, "project_hook_settings_unread" | "managed_hook_policy_unread"));
                 row["detail"] = json!(error.detail);
                 row["fix_reason"] = json!(error.code);
                 report["start_enabled"] = json!(false);
@@ -756,8 +756,8 @@ impl App {
         Ok(report)
     }
 
-    fn setup_project_hooks_enabled(&self, id: &str) -> Result<bool, String> {
-        let project = self.projects.get(id).map_err(|_| "Could not read the selected project.".to_string())?;
+    fn setup_project_hooks_enabled(&self, id: &str) -> Result<bool, crate::providers::install::sandbox::SetupHookError> {
+        let project = self.projects.get(id).map_err(|_| crate::providers::install::sandbox::SetupHookError { code: "project_hook_settings_unread", detail: "Could not read the selected project.".into() })?;
         crate::providers::install::sandbox::check_setup_project_hooks(Path::new(&project.root))
     }
 

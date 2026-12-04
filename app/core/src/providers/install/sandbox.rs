@@ -522,7 +522,7 @@ pub(crate) fn plan_with_sandbox(home: &Path, data: &Path, pin: &Pinned, include_
     plan_for_project(home, data, pin, include_sandbox, None, &|_| Ok(false))
 }
 
-pub(crate) fn plan_for_project(home: &Path, data: &Path, pin: &Pinned, include_sandbox: bool, guard_project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> Result<bool, String>) -> Offer {
+pub(crate) fn plan_for_project(home: &Path, data: &Path, pin: &Pinned, include_sandbox: bool, guard_project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> Result<bool, SetupHookError>) -> Offer {
     let hooks_override = if include_sandbox {
         false
     } else {
@@ -671,7 +671,7 @@ pub(crate) fn check_effective_hooks(home: &Path, hooks_enabled_override: bool) -
 
 /// Project-local overrides live at the main Git checkout, including launches from a subdirectory or linked worktree.
 /// Shared settings and any older local file come from the starting directory.
-pub(crate) fn check_setup_project_hooks(cwd: &Path) -> Result<bool, String> {
+pub(crate) fn check_setup_project_hooks(cwd: &Path) -> Result<bool, SetupHookError> {
     let root = cwd.ancestors().find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok()).unwrap_or(cwd);
     let common = crate::projects::identity::git_common_dir(root);
     let local_root = common.as_deref().filter(|dir| dir.file_name().is_some_and(|name| name == ".git"))
@@ -682,10 +682,15 @@ pub(crate) fn check_setup_project_hooks(cwd: &Path) -> Result<bool, String> {
     }
     paths.push(cwd.join(SETTINGS));
     for path in paths {
-        let policy: Option<Map<String, Value>> = read_settings(&path, None)
-            .map_err(|_| format!("Could not read {} to verify the project guard.", path.display()))?;
-        match policy.as_ref().and_then(|policy| policy.get(HOOKS_OFF)).and_then(Value::as_bool) {
-            Some(true) => return Err(format!("{} sets disableAllHooks to true. Set it to false or remove the setting, then check again.", path.display())),
+        let unread = || SetupHookError { code: "project_hook_settings_unread", detail: format!("Could not read {} to check the project guard. Check that it is a regular JSON file no larger than 1 MiB, then check again.", path.display()) };
+        let bytes = match fsx::read_nofollow_capped(&path, SETTINGS_CAP) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(unread()),
+        };
+        let policy: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|_| unread())?;
+        match policy.get(HOOKS_OFF).and_then(Value::as_bool) {
+            Some(true) => return Err(SetupHookError { code: "project_hook_settings", detail: format!("{} sets disableAllHooks to true. Set it to false or remove the setting, then check again.", path.display()) }),
             Some(false) => return Ok(true),
             None => {}
         }
@@ -714,13 +719,13 @@ fn managed_value_restricts_guard(key: &str, value: &Value) -> bool {
 
 /// The user-installed guard cannot prove protection if policy suppresses it or delegates policy to
 /// a helper whose effective values this process cannot verify. An explicit managed `false` supersedes project settings.
-pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<ManagedGuard, String> {
+pub(crate) fn check_managed_worker_guard(home: &Path) -> Result<ManagedGuard, SetupHookError> {
     let system = if cfg!(target_os = "macos") { "/Library/Application Support/ClaudeCode" } else { "/etc/claude-code" };
-    let unknown = || "Could not verify Vajra's worker guard under managed Claude Code policy. Ask your administrator to verify the guard policy.".to_string();
+    let unknown = || SetupHookError { code: "managed_hook_policy_unread", detail: "Could not verify Vajra's worker guard under managed policy. Check the Claude Code version and ask your administrator to verify the policy.".into() };
     let remote = read_settings(&home.join(".claude/remote-settings.json"), None).map_err(|_| unknown())?.unwrap_or_default();
     let profile = managed_guard_preferences().map_err(|_| unknown())?;
-    match managed_guard_from_sources(&remote, &profile, || file_guard_policy(Path::new(system))).map_err(|_| unknown())? {
-        ManagedGuard::Restricted => Err("Managed Claude Code policy may suppress Vajra's worker guard. Ask your administrator to allow Vajra's hooks.".into()),
+    match managed_guard_from_sources(&remote, &profile, installed_claude_managed_merge, || file_guard_policy(Path::new(system))).map_err(|_| unknown())? {
+        ManagedGuard::Restricted => Err(SetupHookError { code: "managed_hook_policy", detail: "Managed Claude Code policy may suppress Vajra's worker guard. Ask your administrator to allow Vajra's hooks.".into() }),
         guard => Ok(guard),
     }
 }
@@ -752,9 +757,25 @@ impl ManagedGuard {
     }
 }
 
+fn installed_claude_managed_merge() -> Option<bool> {
+    use crate::vajra::{bridge, preflight};
+    let dirs = preflight::path_dirs();
+    let cli = preflight::find_on_path("claude", &dirs)?;
+    let out = bridge::run_process_on_path(&cli, &["--version".into()], None, std::time::Duration::from_secs(5), &dirs).ok()?;
+    (out.exit() == Some(0)).then_some(())?;
+    claude_managed_merge(out.stdout_whole()?)
+}
+
+fn claude_managed_merge(output: &str) -> Option<bool> {
+    let (version, (major, minor)) = crate::providers::detect::version_of(output)?;
+    let patch = version.split('.').nth(2)?.parse::<u32>().ok()?;
+    Some((major, minor, patch) >= (2, 1, 242))
+}
+
 fn managed_guard_from_sources(
     remote: &Map<String, Value>,
     profile: &ManagedProfile,
+    supports_merge: impl FnOnce() -> Option<bool>,
     file: impl FnOnce() -> Result<Map<String, Value>, ()>,
 ) -> Result<ManagedGuard, ()> {
     // Claude Code validates managed files even when a higher-priority source supplies the effective values.
@@ -763,7 +784,8 @@ fn managed_guard_from_sources(
     let profile_present = profile.has_other_policy || has_managed_policy(&profile.guard);
     let sources = [(remote, remote_present), (&profile.guard, profile_present)];
     let highest = sources.into_iter().find(|(s, present)| *present || s.contains_key(MANAGED_SOURCES_BEHAVIOR)).map(|(s, _)| s);
-    let merge = highest.and_then(|s| s.get(MANAGED_SOURCES_BEHAVIOR)).and_then(Value::as_str) == Some("merge");
+    let requests_merge = highest.and_then(|s| s.get(MANAGED_SOURCES_BEHAVIOR)).and_then(Value::as_str) == Some("merge");
+    let merge = requests_merge && supports_merge().ok_or(())?;
     let selected = sources.into_iter().find(|(_, present)| *present).map(|(s, _)| s);
     let helper = |policy: &Map<String, Value>| policy.get(POLICY_HELPER).is_some_and(|value| managed_value_restricts_guard(POLICY_HELPER, value));
     if !merge && let Some(selected) = selected {
@@ -969,15 +991,15 @@ pub(crate) struct SetupHookError {
     pub detail: String,
 }
 
-pub(crate) fn setup_hooks_override(home: &Path, project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> Result<bool, String>) -> Result<bool, SetupHookError> {
-    let managed = check_managed_worker_guard(home).map_err(|detail| SetupHookError { code: "managed_hook_policy", detail })?;
+pub(crate) fn setup_hooks_override(home: &Path, project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> Result<bool, SetupHookError>) -> Result<bool, SetupHookError> {
+    let managed = check_managed_worker_guard(home)?;
     if managed == ManagedGuard::HooksEnabled {
         return Ok(true);
     }
-    project.map_or(Ok(false), project_enables_hooks).map_err(|detail| SetupHookError { code: "project_hook_settings", detail })
+    project.map_or(Ok(false), project_enables_hooks)
 }
 
-fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor, guard_only: bool, project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> Result<bool, String>) -> Doctor {
+fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor, guard_only: bool, project: Option<&str>, project_enables_hooks: &dyn Fn(&str) -> Result<bool, SetupHookError>) -> Doctor {
     let mut d = doctor();
     let hooks_override = if guard_only {
         match setup_hooks_override(home, project, project_enables_hooks) {
@@ -1204,7 +1226,7 @@ pub fn apply(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dy
     apply_for_project(home, data, prep, now_ms, doctor, &|_| Ok(false))
 }
 
-pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor, project_enables_hooks: &dyn Fn(&str) -> Result<bool, String>) -> Applied {
+pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_ms: u64, doctor: &dyn Fn() -> Doctor, project_enables_hooks: &dyn Fn(&str) -> Result<bool, SetupHookError>) -> Applied {
     let done = |outcome, reason, backup: &Option<PathBuf>, doctor| Applied { guard_only: !prep.include_sandbox, outcome, reason, backup: backup.as_ref().map(|p| p.display().to_string()), doctor };
     if prep.plan.changes.is_empty() {
         let d = verdict(home, doctor, !prep.include_sandbox, prep.guard_project.as_deref(), project_enables_hooks);
@@ -1304,7 +1326,7 @@ pub fn recover(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor) -> Option<
     recover_for_project(home, data, doctor, &|_| Ok(false))
 }
 
-pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor, project_enables_hooks: &dyn Fn(&str) -> Result<bool, String>) -> Option<Applied> {
+pub(crate) fn recover_for_project(home: &Path, data: &Path, doctor: &dyn Fn() -> Doctor, project_enables_hooks: &dyn Fn(&str) -> Result<bool, SetupHookError>) -> Option<Applied> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = data.join(BACKUPS);
     let bytes = fsx::read_nofollow_capped(&dir.join(JOURNAL), ENGINE_CAP).ok()?;
