@@ -51,33 +51,26 @@ impl App {
     }
 
     pub fn sandbox_plan_mode(&self, include_sandbox: bool, project_id: Option<&str>) -> Res {
-        // Recovery only with the in-flight slot AND the engine exclusion, so no run launches and no terminal opens
-        // while it may write the settings file (bhishma-327 L4). Either held elsewhere: try again next plan.
-        let (recovered, recovery_pending) = self.consents.begin(sandbox::ID).ok().and_then(|_slot| {
+        // Keep the slot for the preview and journal read, so an Apply cannot publish and roll back between them.
+        // Recovery also needs the engine exclusion, in the same order as Apply, and never waits for it.
+        let slot = self.consents.begin(sandbox::ID).ok();
+        let recovered = slot.as_ref().and_then(|_| {
             let _excl = match self.engine_excl.try_write() {
                 Ok(g) => g,
                 Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
                 Err(std::sync::TryLockError::WouldBlock) => return None,
             };
-            let recovered = self.sandbox_recover();
-            Some((recovered, sandbox::recovery_pending(&self.data)))
-        }).unwrap_or_default();
-        // Without the slot, presence is useful evidence but absence is not a completed recovery verdict.
-        let pending_before_preview = recovery_pending.or_else(|| sandbox::recovery_pending(&self.data).filter(|pending| *pending));
+            self.sandbox_recover()
+        });
         let mut out = match self.sandbox_offer(include_sandbox, project_id) {
-            Offer::Plan(p) => json!({ "schema": sandbox::SCHEMA, "plan": p.plan, "busy": self.sandbox_busy() }),
+            Offer::Plan(p) => json!({ "schema": sandbox::SCHEMA, "plan": p.plan, "busy": slot.is_none() || self.sandbox_busy() }),
             Offer::Manual(code) => json!({ "schema": sandbox::SCHEMA, "manual": code }),
         };
         if let Some(r) = recovered {
             out["recovered"] = serde_json::to_value(r).map_err(|e| fail("internal", e))?;
         }
-        // A write may publish while the preview reads settings. Its journal precedes the write.
-        let pending_after_preview = sandbox::recovery_pending(&self.data);
-        let pending = match (pending_before_preview, pending_after_preview) {
-            (Some(true), _) | (_, Some(true)) => Some(true),
-            (Some(false), Some(false)) => Some(false),
-            _ => None,
-        };
+        // Without the slot, presence is useful evidence but absence cannot confirm the preview is settled.
+        let pending = sandbox::recovery_pending(&self.data).filter(|pending| *pending || slot.is_some());
         out["recovery_pending"] = json!(pending);
         Ok(out)
     }

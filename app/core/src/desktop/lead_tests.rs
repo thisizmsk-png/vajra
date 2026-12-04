@@ -2303,6 +2303,54 @@ fn an_apply_cut_short_by_a_crash_is_finished_on_the_next_plan() {
 }
 
 #[test]
+fn sandbox_preview_serializes_its_settings_and_journal_reads_with_guard_apply() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let t = Tmp::new();
+    let app = t.app();
+    let old_settings = br#"{"model":"a"}"#;
+    let settings = sandbox_home(&t, Some("#!/bin/sh\necho 'FAIL  hook registered: PreToolUse'\nexit 1\n"));
+    std::fs::write(&settings, old_settings).unwrap();
+    app.set_terminals_live(Arc::new(|| false));
+    let plan = app.sandbox_plan_mode(false, None).unwrap();
+    let token = app.sandbox_consent(plan["plan"]["hash"].as_str().unwrap()).unwrap()["token"].as_str().unwrap().to_owned();
+
+    let (preview_ready, wait_for_preview) = mpsc::channel();
+    let (release_preview, wait_for_release) = mpsc::channel();
+    let wait_for_release = std::sync::Mutex::new(wait_for_release);
+    let liveness_reads = AtomicUsize::new(0);
+    app.set_terminals_live(Arc::new(move || {
+        // The first check is for recovery. The second is after constructing the preview but before reading its journal.
+        if liveness_reads.fetch_add(1, Ordering::SeqCst) == 1 {
+            preview_ready.send(()).unwrap();
+            wait_for_release.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        false
+    }));
+
+    let (preview, concurrent) = std::thread::scope(|scope| {
+        let preview = scope.spawn(|| app.sandbox_plan_mode(false, None).unwrap());
+        wait_for_preview.recv_timeout(Duration::from_secs(5)).unwrap();
+        let concurrent = app.sandbox_apply_mode(&token, false, None);
+        release_preview.send(()).unwrap();
+        (preview.join().unwrap(), concurrent)
+    });
+    assert_eq!(code(&concurrent.unwrap_err()), "setup_running");
+    assert_eq!(preview["recovery_pending"], false);
+    assert_eq!(preview["plan"]["hash"], plan["plan"]["hash"]);
+    assert_eq!(std::fs::read(&settings).unwrap(), old_settings);
+
+    let result = app.sandbox_apply_mode(&token, false, None).unwrap();
+    assert_eq!(result["outcome"], "rolled_back");
+    assert_eq!(std::fs::read(&settings).unwrap(), old_settings);
+    let after = app.sandbox_plan_mode(false, None).unwrap();
+    assert_eq!(after["recovery_pending"], false);
+    assert_eq!(after["plan"]["hash"], plan["plan"]["hash"]);
+    assert!(after["plan"]["changes"].as_array().is_some_and(|changes| !changes.is_empty()));
+}
+
+#[test]
 fn a_consent_for_an_older_file_writes_nothing() {
     let t = Tmp::new();
     let app = t.app();

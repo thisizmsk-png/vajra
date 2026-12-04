@@ -1028,6 +1028,21 @@ describe("setup: the engine, safety and agents steps", () => {
     expect(screen.queryByRole("button", { name: S.sandbox.review })).toBeNull();
   });
 
+  it("explains how to repair linked settings when the doctor confirms sandbox Off", async () => {
+    let linked = true;
+    boot({ ...ALL_READY, extra: {
+      preflight: { rows: [...GIT_OK, { name: "sandbox", ok: false, checked: true, advisory: true, detail: "Off", fix: "" }], start_enabled: true },
+      sandbox_plan: () => linked ? { schema: "vajra.sandbox_plan/1", manual: "settings_link" } : SBX_OFF,
+    } });
+    await pickFirstRepo();
+    expect(await screen.findByText(S.sandbox.manual.settings_link)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: S.sandbox.apply })).toBeNull();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    linked = false;
+    fireEvent.click(screen.getByRole("button", { name: W.retry }));
+    expect(await screen.findByRole("button", { name: S.sandbox.apply })).toBeTruthy();
+  });
+
   it("offers Apply for sandbox edits even when the doctor confirms Off", async () => {
     let applied = false;
     const sandboxRow = { name: "sandbox", checked: true, advisory: true, detail: "", fix: "" };
