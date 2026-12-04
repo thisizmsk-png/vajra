@@ -588,6 +588,7 @@ describe("setup: the engine, safety and agents steps", () => {
   it("clears Setup's stale interruption after Settings finishes recovery", async () => {
     let recovery: "interrupted" | "finish" | "done" = "interrupted";
     let interruptedReported = false;
+    const backup = "/data/sandbox-backups/settings-7.json";
     boot({ ...ALL_READY, extra: {
       sandbox_plan: () => {
         if (recovery === "finish") {
@@ -595,14 +596,17 @@ describe("setup: the engine, safety and agents steps", () => {
           return { ...SBX_ON, recovery_pending: false, recovered: { outcome: "applied", reason: "recovered" } };
         }
         if (recovery === "done") return { ...SBX_ON, recovery_pending: false };
-        const recovered = interruptedReported ? undefined : { outcome: "broken", reason: "doctor_interrupted" };
+        const recovered = interruptedReported ? undefined : { outcome: "broken", reason: "doctor_interrupted", backup };
         interruptedReported = true;
         return { ...SBX_ON, recovery_pending: true, recovered };
       },
     } });
     await pickFirstRepo();
     expect(await screen.findByText(S.sandbox.doctorInterrupted)).toBeTruthy();
+    expect(screen.getByText(S.sandbox.backup(backup))).toBeTruthy();
+    expect(screen.getByText(S.sandbox.restoreInterrupted)).toBeTruthy();
     await focusWindow();
+    expect(screen.getByText(S.sandbox.backup(backup))).toBeTruthy();
     expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
     recovery = "finish";
     goto(`#/p/${P}/settings`);

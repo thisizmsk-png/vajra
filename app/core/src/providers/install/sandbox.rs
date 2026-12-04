@@ -566,6 +566,9 @@ pub(crate) fn plan_for_project(home: &Path, data: &Path, pin: &Pinned, include_s
     warnings.extend(kept_vajra_wrappers(&map));
     let mut after = serde_json::to_vec_pretty(&Value::Object(map)).unwrap_or_default();
     after.push(b'\n');
+    if !changes.is_empty() && after.len() as u64 > SETTINGS_CAP {
+        return Offer::Manual("settings_too_large");
+    }
     let settings = home.join(SETTINGS).display().to_string();
     #[derive(Serialize)]
     struct Bound<'a> {
@@ -1268,6 +1271,9 @@ pub(crate) fn apply_for_project(home: &Path, data: &Path, prep: &Prepared, now_m
         let required: &[&str] = if prep.include_sandbox { &[SANDBOX, HOOKS_BLOCK] } else { &[HOOKS_BLOCK] };
         let ok = d.confirms(required) && engine_unchanged(home, &prep.engine);
         return done(if ok { "applied" } else { "not_active" }, Some("nothing_to_change"), &None, Some(d));
+    }
+    if prep.after.len() as u64 > SETTINGS_CAP {
+        return done("rolled_back", Some("settings_too_large"), &None, None);
     }
     // A backup first; no write without one.
     let saved = match &prep.before {

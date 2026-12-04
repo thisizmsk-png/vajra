@@ -204,7 +204,15 @@ export function SandboxWarnings({ warnings }: { warnings: SandboxWarning[] }) {
 /** How an apply a crash cut short was finished, before this plan was read. Welcome and Settings show it from
  *  `useSandboxPlan`'s `recovered`. */
 export function Recovered({ r }: { r: SandboxResult }) {
-  if (r.reason === "doctor_interrupted") return <div role="status"><Text variant="body-sm">{C.doctorInterrupted}</Text></div>;
+  if (r.reason === "doctor_interrupted") return (
+    <div role="status">
+      <Text variant="body-sm">{C.doctorInterrupted}</Text>
+      {r.backup && <>
+        <Text variant="body-sm" muted>{C.backup(r.backup)}</Text>
+        <Text variant="body-sm">{C.restoreInterrupted}</Text>
+      </>}
+    </div>
+  );
   return (
     <div role="status">
       <Text variant="body-sm" muted>{C.recovered}</Text>
@@ -217,6 +225,7 @@ export function Recovered({ r }: { r: SandboxResult }) {
 function resultText(r: SandboxResult, guardOnly: boolean): string {
   if (r.reason === "doctor_interrupted") return C.doctorInterrupted;
   if (r.reason === "settings_changed") return C.settingsChanged;
+  if (r.reason === "settings_too_large") return C.manual.settings_too_large;
   if (guardOnly && r.outcome === "applied") return C.guardApplied;
   return C.outcome[r.outcome] ?? C.outcome.broken;
 }

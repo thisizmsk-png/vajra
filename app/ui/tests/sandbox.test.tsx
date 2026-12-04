@@ -367,17 +367,23 @@ describe("Settings > Providers > OS sandbox", () => {
 
   it("offers a read-only retry when crash recovery is waiting for a complete doctor result", async () => {
     let complete = false;
+    const backup = "/data/sandbox-backups/settings-7.json";
     const f = fakeIpc({ sandbox_plan: () => ({
       ...BOTH,
       plan: { ...BOTH.plan, changes: [], blocks: [], warnings: [] },
       recovered: complete ? { outcome: "applied", reason: "recovered" }
-        : { outcome: "broken", reason: "doctor_interrupted" },
+        : { outcome: "broken", reason: "doctor_interrupted", backup },
     }) });
     setTransport(f.transport);
     render(<SandboxPanel />);
     const panel = within(screen.getByRole("region", { name: C.title }));
     expect(await panel.findByText(C.doctorInterrupted)).toBeTruthy();
+    expect(panel.getByText(C.backup(backup))).toBeTruthy();
+    expect(panel.getByText(C.restoreInterrupted)).toBeTruthy();
     expect(panel.queryByText(C.state.on)).toBeNull();
+    fireEvent.click(panel.getByRole("button", { name: C.checkAgain }));
+    await waitFor(() => expect(f.calls.filter((c) => c.cmd === "sandbox_plan")).toHaveLength(2));
+    expect(panel.getByText(C.backup(backup))).toBeTruthy();
     complete = true;
     fireEvent.click(panel.getByRole("button", { name: C.checkAgain }));
     expect(await panel.findByText(C.state.on)).toBeTruthy();

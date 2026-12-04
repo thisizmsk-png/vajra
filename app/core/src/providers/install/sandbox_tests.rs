@@ -291,6 +291,27 @@ fn guard_only_repair_keeps_a_user_disable_flag_overridden_by_managed_policy() {
 }
 
 #[test]
+fn settings_rewrites_over_the_read_budget_are_refused_before_writing() {
+    let h = Home::new();
+    let original = format!("{{\"model\":\"{}\"}}", "x".repeat((SETTINGS_CAP - 32) as usize));
+    std::fs::write(h.settings(), &original).unwrap();
+    assert!(current(&h.home()).unwrap().is_some());
+    for include_sandbox in [false, true] {
+        assert!(matches!(plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, include_sandbox), Offer::Manual("settings_too_large")));
+    }
+    assert_eq!(std::fs::read(h.settings()).unwrap(), original.as_bytes());
+
+    let before = h.write_settings(&json!({"model": "small"}));
+    let Offer::Plan(mut prep) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
+    prep.after.resize((SETTINGS_CAP + 1) as usize, b' ');
+    let result = apply(&h.home(), &h.data(), &prep, 1, &|| panic!("oversized writes never reach the doctor"));
+    assert_eq!((result.outcome, result.reason), ("rolled_back", Some("settings_too_large")));
+    assert_eq!(std::fs::read(h.settings()).unwrap(), before);
+    assert!(result.backup.is_none());
+    assert!(!h.journal().exists());
+}
+
+#[test]
 fn a_guard_only_verification_confirms_hooks_with_the_sandbox_off() {
     let h = Home::new();
     let Offer::Plan(repair) = plan_with_sandbox(&h.home(), &h.data(), &Pinned::BUILT, false) else { panic!("guard plan") };
