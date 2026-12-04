@@ -229,6 +229,31 @@ describe("the sandbox sheet", () => {
     expect(ipc.calls.filter((c) => c.cmd === "sandbox_consent").map((c) => c.args?.hash)).toEqual([HASH, nextHash]);
   });
 
+  it("keeps a directly opened full sheet read-only until pending journal recovery clears", async () => {
+    let phase: "unreadable" | "busy" | "done" = "unreadable";
+    const ipc = fakeIpc({ sandbox_plan: () => ({
+      ...PLAN, recovery_pending: phase !== "done",
+      ...(phase === "unreadable" ? { recovered: { outcome: "broken", reason: "journal_unreadable" } } : {}),
+    }) });
+    setTransport(ipc.transport);
+    render(<SandboxSheet start />);
+    expect(await screen.findByText(C.moveUnreadableJournal)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.apply })).toBeNull();
+
+    phase = "busy";
+    fireEvent.click(screen.getByRole("button", { name: C.checkAgain }));
+    expect(await screen.findByText(C.moveUnreadableJournal)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: C.apply })).toBeNull();
+    expect(ipc.calls.map(({ cmd }) => cmd)).toEqual(["sandbox_plan", "sandbox_plan"]);
+    await waitFor(() => expect(screen.getByRole("button", { name: C.checkAgain }).getAttribute("aria-disabled")).not.toBe("true"));
+
+    phase = "done";
+    fireEvent.click(screen.getByRole("button", { name: C.checkAgain }));
+    expect(await screen.findByRole("button", { name: C.apply })).toBeTruthy();
+    expect(screen.queryByText(C.moveUnreadableJournal)).toBeNull();
+    expect(ipc.calls.map(({ cmd }) => cmd)).toEqual(["sandbox_plan", "sandbox_plan", "sandbox_plan"]);
+  });
+
   it("reviews an empty guard-only plan again after an interrupted Verify", async () => {
     let attempts = 0;
     const ipc = fakeIpc({

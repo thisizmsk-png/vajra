@@ -3,7 +3,7 @@
 // and applies with it. The token lives only in the click's local. The core backs up, writes, runs vajra-doctor and
 // rolls back if the check fails; the sheet shows what the doctor said. Used by Welcome, Settings and the
 // Director-General.
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button, Text } from "../../../components/ui/base";
 import { S } from "../../../strings";
 import { api, isIpcError } from "../../ipc";
@@ -19,6 +19,7 @@ type Sheet =
   | { at: "idle" }
   | { at: "planning" }
   | { at: "error"; detail: string }
+  | { at: "recovery"; recovered: SandboxResult | null; checking?: boolean; detail?: string }
   | { at: "manual"; code: string; recovered?: SandboxResult }
   | { at: "plan"; plan: SandboxPlan; busy: boolean; recovered?: SandboxResult }
   | { at: "applying"; plan: SandboxPlan }
@@ -63,14 +64,38 @@ export function sandboxState(a: SandboxAnswer | null, last?: SandboxResult["outc
 export function SandboxSheet({ start = false, done, reload, autoFocus = false, verify = false, guardOnly = false, guardProjectId, recheckGuard }: { start?: boolean; done?: (r: SandboxResult) => void; reload?: () => Promise<void>; autoFocus?: boolean; verify?: boolean; guardOnly?: boolean; guardProjectId?: string; recheckGuard?: () => Promise<void> }) {
   const [s, setS] = useState<Sheet>({ at: "idle" });
   const titleId = useId();
+  const recovery = useRef<{ pending: boolean; recovered: SandboxResult | null }>({ pending: false, recovered: null });
+  const request = useRef(0);
   const plan = useCallback(() => {
-    setS({ at: "planning" });
+    const id = ++request.current;
+    const failed = (detail: string) => {
+      if (request.current !== id) return;
+      const { pending, recovered } = recovery.current;
+      setS(pending || sandboxRecoveryNeedsRetry(recovered) ? { at: "recovery", recovered, detail } : { at: "error", detail });
+    };
+    const previous = recovery.current;
+    setS(previous.pending || sandboxRecoveryNeedsRetry(previous.recovered)
+      ? { at: "recovery", recovered: previous.recovered, checking: true } : { at: "planning" });
     api.sandboxPlan(guardOnly, guardProjectId).then((v) => {
+      if (request.current !== id) return;
       const r = parseSandboxPlan(v);
-      if (!r.ok) setS({ at: "error", detail: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable });
-      else if (guardOnly && r.value.kind === "plan" && r.value.plan.blocks.includes("sandbox")) setS({ at: "error", detail: S.setup.updateNeeded });
-      else setS(r.value.kind === "plan" ? { at: "plan", plan: r.value.plan, busy: r.value.busy, recovered: r.value.recovered } : { at: "manual", code: r.value.code, recovered: r.value.recovered });
-    }, (e) => setS({ at: "error", detail: problemDetail(e) }));
+      if (!r.ok) {
+        failed(r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable);
+        return;
+      }
+      const answer = r.value;
+      const pending = sandboxRecoveryPending(recovery.current.pending, answer);
+      const recovered = sandboxRecovery(recovery.current.recovered, answer);
+      recovery.current = { pending, recovered: sandboxRecoveryNeedsRetry(recovered) ? recovered : null };
+      if (pending || sandboxRecoveryNeedsRetry(recovered)) {
+        setS({ at: "recovery", recovered });
+      } else if (guardOnly && answer.kind === "plan" && answer.plan.blocks.includes("sandbox")) {
+        failed(S.setup.updateNeeded);
+      } else {
+        setS(answer.kind === "plan" ? { at: "plan", plan: answer.plan, busy: answer.busy, recovered: recovered ?? undefined }
+          : { at: "manual", code: answer.code, recovered: recovered ?? undefined });
+      }
+    }, (e) => failed(problemDetail(e)));
   }, [guardOnly, guardProjectId]);
   useEffect(() => { if (start) plan(); }, [start, plan]);
   const apply = async (p: SandboxPlan) => {
@@ -92,6 +117,14 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
   }
   if (s.at === "planning") return <LoadingRows rows={2} label={C.reviewing} />;
   if (s.at === "error") return <Problem title={C.failed} detail={s.detail} retry={plan} />;
+  if (s.at === "recovery") {
+    return <>
+      {s.recovered && sandboxRecoveryNeedsRetry(s.recovered) ? <Recovered r={s.recovered} />
+        : <Text variant="body-sm">{S.welcome.safety.recoveryPendingWhy}</Text>}
+      {s.detail && <Text variant="body-sm" muted>{s.detail}</Text>}
+      <Button size="sm" disabled={s.checking} onClick={plan}>{C.checkAgain}</Button>
+    </>;
+  }
   const recovered = (s.at === "manual" || s.at === "plan") && s.recovered ? <Recovered r={s.recovered} /> : null;
   if (s.at === "manual") return <>{recovered}<Text variant="body-sm" muted>{C.manual[s.code] ?? C.manualOther}</Text>{guardOnly && <Button size="sm" onClick={plan}>{C.review}</Button>}</>;
   const p = s.plan;
