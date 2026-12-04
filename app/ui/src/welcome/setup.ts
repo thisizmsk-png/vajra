@@ -95,11 +95,13 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
     };
   }
   const guardRolledBack = last === "rolled_back" && f.sandboxLastApply?.guardOnly === true;
+  const guardVerifyFailed = last === "not_active" && f.sandboxLastApply?.guardOnly === true &&
+    f.sandboxLastApply.result.reason === "nothing_to_change";
   const guardRecoveryRolledBack = f.sandboxRecovered?.guardOnly === true && f.sandboxRecovered.outcome === "rolled_back" && f.sandboxRecovered.reason === "recovered";
-  const guardOnlyBlocker = m.steps.safety.kind !== "fail" && (guardOff || guardRolledBack || guardRecoveryRolledBack) &&
+  const guardOnlyBlocker = m.steps.safety.kind !== "fail" && (guardOff || guardRolledBack || guardVerifyFailed || guardRecoveryRolledBack) &&
     sbxRow?.ok === true && sbxRow.checked !== false &&
     f.sandbox?.kind === "plan" && f.sandbox.plan.changes.every((change) => change.block === "hooks") &&
-    (!last || last === "applied" || guardRolledBack) && (!f.sandboxRecovered || f.sandboxRecovered.outcome === "applied" || guardRecoveryRolledBack || f.sandboxRecovered.reason === "settings_changed");
+    (!last || last === "applied" || guardRolledBack || guardVerifyFailed) && (!f.sandboxRecovered || f.sandboxRecovered.outcome === "applied" || guardRecoveryRolledBack || f.sandboxRecovered.reason === "settings_changed");
   if (!guardOff || m.steps.safety.kind === "fail") return { ...m, guardOff, guardOnlyBlocker, sandboxCheck, other };
   const summary = guardRecoveryRolledBack ? C.safety.recoveredUndone
     : guardRolledBack ? C.safety.applyUndone

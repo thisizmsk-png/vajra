@@ -1327,6 +1327,31 @@ describe("setup: beside the Director-General's chat, never in place of it", () =
     }
   });
 
+  it("keeps seated Start available after a guard-only no-write Verify fails", async () => {
+    const proposal = { id: "proposal:seated", kind: "run_proposal", project_id: P, title: "A seated run", body: "Implement the plan", actions: ["start", "dismiss"],
+      seats_card: { max_in_flight: 1, seats: [{ seat: "w1", harness: "codex" }], evidence: { seat: null, trust: "guarded" } } };
+    const recovered = { outcome: "rolled_back", reason: "recovered", guard_only: true };
+    boot({ ...ALL_READY, listed: true, extra: {
+      preflight: { start_enabled: true, rows: [...GIT_OK, { name: "sandbox", ok: true, checked: true, advisory: true, detail: "", fix: "" }] },
+      sandbox_plan: { ...SBX_ON, recovery_pending: false, recovered },
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: { outcome: "not_active", reason: "nothing_to_change", guard_only: true },
+      inbox: { count: 1, items: [proposal] },
+    } }, `#/p/${P}/launch?setup=1`);
+    await openSafety();
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.verify }));
+    expect(await screen.findByText(S.sandbox.outcome.not_active)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    expect(f.calls.find(({ cmd }) => cmd === "sandbox_apply")?.args).toMatchObject({ guardOnly: true, projectId: P });
+
+    goto(`#/p/${P}/orch`);
+    await screen.findByText(S.dg.setup.next.safety);
+    const card = await screen.findByRole("article", { name: S.dg.proposal });
+    expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).not.toBe("true");
+    act(() => noteSandboxApply({ outcome: "not_active", reason: "nothing_to_change", backup: null, doctor: null }, false));
+    expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).toBe("true");
+  });
+
   it.each(["preview", "doctor"] as const)("holds seated Start across projects when the sandbox blocker came from %s", async (source) => {
     const other = { ...project, id: "p_01JC5X8Z3A9K2M4N6P7Q8R9S1T", name: "billing-api", root: REPOS[1].root };
     const proposal = { id: "proposal:seated", kind: "run_proposal", project_id: other.id, title: "A seated run", body: "Implement the plan", actions: ["start", "dismiss"],
