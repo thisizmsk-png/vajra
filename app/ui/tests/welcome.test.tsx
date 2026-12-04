@@ -597,6 +597,7 @@ describe("setup: the engine, safety and agents steps", () => {
   it("clears Setup's stale interruption after Settings finishes recovery", async () => {
     let recovery: "interrupted" | "finish" | "done" = "interrupted";
     let interruptedReported = false;
+    let finishSetupPreview: (() => void) | undefined;
     const backup = "/data/sandbox-backups/settings-7.json";
     boot({ ...ALL_READY, extra: {
       sandbox_plan: () => {
@@ -604,7 +605,9 @@ describe("setup: the engine, safety and agents steps", () => {
           recovery = "done";
           return { ...SBX_ON, recovery_pending: false, recovered: { outcome: "applied", reason: "recovered" } };
         }
-        if (recovery === "done") return { ...SBX_ON, recovery_pending: false };
+        if (recovery === "done") {
+          return new Promise((resolve) => { finishSetupPreview = () => resolve({ ...SBX_ON, recovery_pending: false }); });
+        }
         const recovered = interruptedReported ? undefined : { outcome: "broken", reason: "doctor_interrupted", backup };
         interruptedReported = true;
         return { ...SBX_ON, recovery_pending: true, recovered };
@@ -622,10 +625,14 @@ describe("setup: the engine, safety and agents steps", () => {
     const panel = await screen.findByRole("region", { name: S.sandbox.title });
     expect(await within(panel).findByText(S.sandbox.outcome.applied)).toBeTruthy();
     goto(`#/p/${P}/launch?setup=1`);
-    expect(await screen.findByText(S.sandbox.doctorInterrupted)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: W.retry }));
+    expect(await screen.findByText(W.safety.recoveryPendingWhy)).toBeTruthy();
+    expect(screen.queryByText(S.sandbox.restoreInterrupted)).toBeNull();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    await waitFor(() => expect(finishSetupPreview).toBeTypeOf("function"));
+    await act(async () => finishSetupPreview?.());
     expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
     expect(screen.queryByText(S.sandbox.doctorInterrupted)).toBeNull();
+    expect(screen.queryByText(S.sandbox.restoreInterrupted)).toBeNull();
   });
 
   it("clears an interrupted recovery blocker after a newer settings save", async () => {

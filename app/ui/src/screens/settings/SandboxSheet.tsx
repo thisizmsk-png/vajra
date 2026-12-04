@@ -9,7 +9,7 @@ import { S } from "../../../strings";
 import { api, isIpcError } from "../../ipc";
 import { diffLines, isHookNote, parseSandboxPlan, parseSandboxResult, sandboxRecovery, sandboxRecoveryNeedsRetry, sandboxRecoveryPending } from "../../sandboxContract";
 import type { SandboxAnswer, SandboxPlan, SandboxResult, SandboxWarning } from "../../sandboxContract";
-import { noteSandboxApply, useFacts } from "../../welcome/facts";
+import { noteSandboxApply, noteSettingsRecovery, useFacts } from "../../welcome/facts";
 import { LoadingRows, Problem, problemDetail } from "../states";
 import "./sandbox.css";
 
@@ -32,6 +32,7 @@ export function useSandboxPlan(on = true) {
   const [s, setS] = useState<{ answer: SandboxAnswer | null; error: string; recovered: SandboxResult | null; pending: boolean }>({ answer: null, error: "", recovered: null, pending: false });
   const reload = useCallback((): Promise<void> => api.sandboxPlan().then((v) => {
     const r = parseSandboxPlan(v);
+    if (r.ok) noteSettingsRecovery(r.value);
     setS((prev) => r.ok
       ? { answer: r.value, error: "", recovered: sandboxRecovery(prev.recovered, r.value), pending: sandboxRecoveryPending(prev.pending, r.value) }
       : { ...prev, answer: null, error: r.reason === "unsupported_version" ? S.setup.updateNeeded : S.setup.unreadable });

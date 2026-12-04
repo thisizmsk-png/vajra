@@ -10,7 +10,7 @@ import { api, onTransportReset } from "../ipc";
 import type { Preflight } from "../ipc";
 import { parseProviderList } from "../providerContract";
 import type { ProviderInfo } from "../providerContract";
-import { parseSandboxPlan, sandboxRecovery, sandboxRecoveryPending } from "../sandboxContract";
+import { parseSandboxPlan, sandboxRecovery, sandboxRecoveryNeedsRetry, sandboxRecoveryPending } from "../sandboxContract";
 import type { SandboxAnswer, SandboxResult } from "../sandboxContract";
 import { parseSetupList } from "../setupContract";
 import type { SetupList } from "../setupContract";
@@ -59,6 +59,7 @@ let flight: Promise<void> | null = null;
 let projectId: string | null = null;
 let runningProject: string | null = null;
 let refreshAfterFlight = false;
+let recoveryRevision = 0;
 /** Bumped on a reset, so an answer that was in flight for the old core is dropped. */
 let epoch = 0;
 const subs = new Set<() => void>();
@@ -83,6 +84,16 @@ function observeSupersededPreview(at: number, answer: SandboxAnswer) {
   else if (answer.recovered || facts.sandboxRecoveryPending) void refreshFacts();
 }
 
+/** Settings can finish the same machine-wide recovery while Welcome is out of view. */
+export function noteSettingsRecovery(answer: SandboxAnswer) {
+  if (!asked || answer.recoveryPending !== false ||
+      (!answer.recovered && !facts.sandboxRecoveryPending && !sandboxRecoveryNeedsRetry(facts.sandboxRecovered))) return;
+  recoveryRevision += 1;
+  set({ sandboxRecovered: sandboxRecovery(facts.sandboxRecovered, answer), sandboxRecoveryPending: true });
+  if (flight) refreshAfterFlight = true;
+  else void refreshFacts();
+}
+
 /** Read everything again (not the repository scan). One read at a time: callers during a read share it. Never rejects. */
 export function refreshFacts(): Promise<void> {
   if (flight && runningProject === projectId) return flight;
@@ -90,6 +101,11 @@ export function refreshFacts(): Promise<void> {
   asked = true;
   if (facts.preFailed) set({ preFailed: false });
   const at = epoch;
+  const recoveryAt = recoveryRevision;
+  const recoveryPatch = (answer: SandboxAnswer): Partial<Facts> => recoveryAt !== recoveryRevision ? {} : {
+    sandboxRecoveryPending: sandboxRecoveryPending(facts.sandboxRecoveryPending, answer),
+    sandboxRecovered: sandboxRecovery(facts.sandboxRecovered, answer),
+  };
   const live = (): boolean => at === epoch && flight === run;
   // The setup list goes first: asking for it makes the core resolve the user's PATH again, which the checks then read.
   const run: Promise<void> = api.setupList().then((v) => {
@@ -113,15 +129,14 @@ export function refreshFacts(): Promise<void> {
       api.sandboxPlan().then((v) => {
         const r = parseSandboxPlan(v);
         if (!live()) {
-          if (r.ok) observeSupersededPreview(at, r.value);
+          if (r.ok && recoveryAt === recoveryRevision) observeSupersededPreview(at, r.value);
           return;
         }
         set({
           sandbox: r.ok ? r.value : null,
           hookRepairPending: r.ok && r.value.kind === "plan" ? r.value.plan.blocks.includes("hooks") : facts.hookRepairPending,
           sandboxRepairPending: r.ok && r.value.kind === "plan" ? r.value.plan.blocks.includes("sandbox") : facts.sandboxRepairPending,
-          sandboxRecoveryPending: r.ok ? sandboxRecoveryPending(facts.sandboxRecoveryPending, r.value) : facts.sandboxRecoveryPending,
-          sandboxRecovered: r.ok ? sandboxRecovery(facts.sandboxRecovered, r.value) : facts.sandboxRecovered,
+          ...(r.ok ? recoveryPatch(r.value) : {}),
         });
         return r.ok ? r.value : undefined;
       }, () => { if (live()) set({ sandbox: null }); }),
@@ -135,15 +150,12 @@ export function refreshFacts(): Promise<void> {
         // The full plan can fail on its sandbox policy before inspecting the guard settings.
         const answer = await api.sandboxPlan(true, selected ?? undefined).then(parseSandboxPlan, () => undefined);
         if (!live()) {
-          if (answer?.ok) observeSupersededPreview(at, answer.value);
+          if (answer?.ok && recoveryAt === recoveryRevision) observeSupersededPreview(at, answer.value);
           return;
         }
         if (answer?.ok) {
           guardPlan = answer.value;
-          set({
-            sandboxRecoveryPending: sandboxRecoveryPending(facts.sandboxRecoveryPending, answer.value),
-            sandboxRecovered: sandboxRecovery(facts.sandboxRecovered, answer.value),
-          });
+          set(recoveryPatch(answer.value));
         }
       }
       let hookRepairPending = facts.hookRepairPending;
