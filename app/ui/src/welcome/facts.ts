@@ -39,6 +39,8 @@ export interface Facts {
   hookRepairPending: boolean;
   /** The last full preview found machine-wide sandbox edits. Unread previews do not clear it during project checks. */
   sandboxRepairPending: boolean;
+  /** The last checked sandbox row reported Off. Unlike the other preflight rows, it applies to this Mac. */
+  sandboxDoctorOff: boolean;
   /** An unfinished journal or a recovery status the core could not establish. */
   sandboxRecoveryPending: boolean;
   /** The first plan can finish a crashed apply; retain that outcome until a successful apply supersedes it. */
@@ -49,7 +51,7 @@ export interface Facts {
   settled: boolean;
 }
 
-const EMPTY: Facts = { repos: { at: "loading" }, pre: null, preProjectId: null, preFailed: false, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, hookPreviewPending: false, hookRepairPending: false, sandboxRepairPending: false, sandboxRecoveryPending: false, sandboxRecovered: null, sandboxLastApply: null, settled: false };
+const EMPTY: Facts = { repos: { at: "loading" }, pre: null, preProjectId: null, preFailed: false, setup: null, setupError: "", provs: { list: null, failed: false }, sandbox: null, hookPreviewPending: false, hookRepairPending: false, sandboxRepairPending: false, sandboxDoctorOff: false, sandboxRecoveryPending: false, sandboxRecovered: null, sandboxLastApply: null, settled: false };
 let facts: Facts = EMPTY;
 let asked = false;
 let scanned = false;
@@ -96,7 +98,10 @@ export function refreshFacts(): Promise<void> {
   }, (e) => { if (live()) set({ setup: null, setupError: problemDetail(e) }); })
     .then(() => live() ? Promise.all([
       api.preflight("setup", selected).then((p) => {
-        if (live()) set({ pre: p, preProjectId: selected, preFailed: false });
+        if (live()) {
+          const sandbox = p.rows.find((row) => row.name === "sandbox" && row.checked !== false);
+          set({ pre: p, preProjectId: selected, preFailed: false, sandboxDoctorOff: sandbox ? !sandbox.ok : facts.sandboxDoctorOff });
+        }
         return p;
       }, () => { if (live()) set({ pre: null, preProjectId: selected, preFailed: true }); }),
       api.providerList().then((v) => {

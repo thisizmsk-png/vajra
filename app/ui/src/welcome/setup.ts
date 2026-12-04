@@ -62,15 +62,15 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
   const model = derive({ picked, notGit, tools: toolsOf(f.pre), agents: agentsOf(f), engine: engineOf(f), sandbox, recovered: f.sandboxRecovered?.reason === "settings_changed" ? null : f.sandboxRecovered?.outcome, lastApply: last && last !== "applied" ? last : null });
   const C = S.welcome;
   const sbxRow = f.pre?.rows.find((r) => r.name === "sandbox");
-  const sandboxCheck = sandbox === "unknown" ? "unread"
-    : model.steps.safety.ready && sbxRow?.checked === false ? "unread"
-    : model.steps.safety.ready && sbxRow && !sbxRow.ok ? "off"
+  const sandboxOff = f.sandboxDoctorOff || (sbxRow?.ok === false && sbxRow.checked !== false);
+  const sandboxCheck = sandboxOff ? "off"
+    : sandbox === "unknown" || (model.steps.safety.ready && sbxRow?.checked === false) ? "unread"
     : undefined;
   const m = sandboxCheck && (model.steps.safety.ready || model.steps.safety.kind === "todo")
     ? reStep(model, { ...model.steps.safety, kind: sandboxCheck === "off" ? "warn" : "todo", word: sandboxCheck === "off" ? C.word.warn : C.word.todo,
       summary: sandboxCheck === "off" ? C.safety.doctorOff : C.safety.previewUnread, ready: false })
     : model;
-  const sandboxBlocked = (sbxRow?.ok === false && sbxRow.checked !== false) ||
+  const sandboxBlocked = sandboxOff ||
     (f.sandbox?.kind === "plan" && f.sandbox.plan.blocks.includes("sandbox"));
   // The guard is required. The plan can detect a hook repair even when the doctor sees registered commands.
   const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");
