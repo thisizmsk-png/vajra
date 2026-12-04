@@ -658,6 +658,14 @@ pub fn hooks_disabled(home: &Path) -> bool {
 pub(crate) fn check_effective_hooks(home: &Path, hooks_enabled_override: bool) -> Result<(), SetupHookError> {
     let unread = || SetupHookError { code: "user_hook_settings_unread", detail: "Could not read the Claude Code settings to verify Vajra’s hooks. Check that the file contains valid JSON and is no larger than 1 MiB.".into() };
     let mut settings: Map<String, Value> = read_settings(&home.join(SETTINGS), None, &mut { SETTINGS_CAP }).map_err(|_| unread())?.unwrap_or_default();
+    // This detects a documented whole-file rejection. Matching the local hook entries
+    // does not establish that Claude Code accepts every other setting in the file.
+    if settings.get("cleanupPeriodDays").is_some_and(|value| !value.is_number()) {
+        return Err(SetupHookError {
+            code: "user_hook_settings_unread",
+            detail: "Claude Code user settings must use a number for cleanupPeriodDays. Correct or remove that setting, then check again.".into(),
+        });
+    }
     if !hooks_enabled_override && settings.get(HOOKS_OFF).is_some_and(|v| v != &Value::Bool(false) && !v.is_null()) {
         return Err(SetupHookError { code: "user_hook_settings", detail: "Claude Code user settings have disabled all hooks, including Vajra's guard. Review the guard-only repair to enable them.".into() });
     }
@@ -758,7 +766,7 @@ fn managed_value_restricts_guard(key: &str, value: &Value, modern_policy: Option
         CUSTOMIZATION_LOCK => match value {
             Value::Null => false,
             Value::Bool(active) => *active,
-            Value::Array(surfaces) => surfaces.iter().any(|surface| surface.as_str().is_none_or(|name| name == "hooks")),
+            Value::Array(surfaces) => surfaces.iter().any(|surface| surface.as_str() == Some("hooks")),
             _ => modern_policy != Some(false),
         },
         _ => !value.is_null() && value != &Value::Bool(false),
@@ -1066,7 +1074,7 @@ fn managed_guard_preferences() -> Result<ManagedProfile, ()> {
                     let hooks = CFStringCreateWithCString(std::ptr::null(), c"hooks".as_ptr(), 0x0800_0100);
                     let contains_hooks = hooks.is_null() || (0..CFArrayGetCount(value)).any(|i| {
                         let surface = CFArrayGetValueAtIndex(value, i);
-                        CFGetTypeID(surface) != CFStringGetTypeID() || CFEqual(surface, hooks) != 0
+                        CFGetTypeID(surface) == CFStringGetTypeID() && CFEqual(surface, hooks) != 0
                     });
                     if !hooks.is_null() { CFRelease(hooks); }
                     Ok(Value::Bool(contains_hooks))

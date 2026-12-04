@@ -115,7 +115,8 @@ export function SandboxSheet({ start = false, done, reload, autoFocus = false, v
         {s.at === "plan" && verify && (
           <div className="v-setup__actions">
             <Button size="sm" onClick={() => void apply(p)} disabled={s.busy}>{C.verify}</Button>
-            <Text as="span" variant="body-sm" muted>{C.verifyHint}</Text>
+            <Text as="span" variant="body-sm" muted>{s.busy ? C.busy : C.verifyHint}</Text>
+            {guardOnly && s.busy && <Button size="sm" variant="ghost" onClick={plan}>{C.checkAgain}</Button>}
           </div>
         )}
         {s.at === "applying" && <p className="v-setup__status" aria-live="polite"><Text as="span" variant="body-sm" muted>{C.applying}</Text></p>}

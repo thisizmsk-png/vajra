@@ -301,6 +301,24 @@ describe("the sandbox sheet", () => {
     expect(ipc.calls.map((c) => c.cmd)).toEqual(["sandbox_plan", "sandbox_plan"]);
   });
 
+  it("refreshes a busy empty guard Verify without reopening the sheet", async () => {
+    let live = true;
+    const ipc = fakeIpc({
+      sandbox_plan: () => ({ ...PLAN, busy: live, plan: { ...PLAN.plan, changes: [], blocks: [] } }),
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: { outcome: "applied", reason: "nothing_to_change", guard_only: true },
+    });
+    setTransport(ipc.transport);
+    render(<SandboxSheet start guardOnly verify guardProjectId="project-a" />);
+    expect((await screen.findByRole("button", { name: C.verify })).getAttribute("aria-disabled")).toBe("true");
+    live = false;
+    fireEvent.click(screen.getByRole("button", { name: C.checkAgain }));
+    const verify = await screen.findByRole("button", { name: C.verify });
+    expect(verify.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(verify);
+    await waitFor(() => expect(ipc.calls.map(({ cmd }) => cmd)).toEqual(["sandbox_plan", "sandbox_plan", "sandbox_consent", "sandbox_apply"]));
+  });
+
   it("reviews a fresh guard plan after linked settings are replaced", async () => {
     let linked = true;
     const guardPlan = { ...PLAN, plan: { ...PLAN.plan,

@@ -6687,6 +6687,30 @@ fn setup_requires_effective_hooks_without_changing_the_classic_launch_gate() {
 }
 
 #[test]
+fn setup_reports_invalid_cleanup_period_even_with_matching_hooks() {
+    let t = Tmp::new();
+    let app = t.app();
+    let mut settings: Value = serde_json::from_slice(crate::providers::install::sandbox::Pinned::BUILT.hooks).unwrap();
+    let path = t.home().join(".claude/settings.json");
+    let check = || {
+        let report = app.setup_preflight(None).unwrap();
+        report["rows"].as_array().unwrap().iter().find(|row| row["name"] == "hooks registered").unwrap().clone()
+    };
+    settings["cleanupPeriodDays"] = json!("30");
+    fs::write(&path, settings.to_string()).unwrap();
+    let hooks = check();
+    assert_eq!(hooks["ok"], false);
+    assert_eq!(hooks["checked"], false);
+    assert_eq!(hooks["fix_reason"], "user_hook_settings_unread");
+    assert!(hooks["detail"].as_str().unwrap().contains("cleanupPeriodDays"));
+    assert_eq!(app.start_gate(GateKind::Classic), Ok(()));
+
+    settings["cleanupPeriodDays"] = json!(30);
+    fs::write(&path, settings.to_string()).unwrap();
+    assert_eq!(check()["ok"], true);
+}
+
+#[test]
 fn setup_does_not_clear_a_stale_post_tool_matcher_on_linked_settings() {
     let t = Tmp::new();
     let app = t.app();

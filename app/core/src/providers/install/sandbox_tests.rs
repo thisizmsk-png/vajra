@@ -1625,10 +1625,10 @@ fn malformed_customization_lock_uses_installed_claude_version() {
 fn managed_customization_locks_only_the_named_surfaces() {
     use serde_json::json;
     let key = "strictPluginOnlyCustomization";
-    for value in [json!(true), json!(["mcp", "hooks"]), json!("true"), json!({}), json!([1])] {
+    for value in [json!(true), json!(["mcp", "hooks"]), json!([1, "hooks"]), json!("true"), json!({})] {
         assert!(managed_value_restricts_guard(key, &value, None), "{value}");
     }
-    for value in [json!(false), json!(null), json!([]), json!(["mcp", "future-surface"])] {
+    for value in [json!(false), json!(null), json!([]), json!([1]), json!(["mcp", "future-surface", 1])] {
         assert!(!managed_value_restricts_guard(key, &value, None), "{value}");
     }
     assert!(!managed_value_restricts_guard("disableAllHooks", &json!(false), None));
