@@ -650,6 +650,20 @@ impl Doctor {
         Doctor { active: rule_active(stdout), hooks: hooks_registered(stdout), exit, lines, missing_hook_references }
     }
 
+    fn confirms_stock_hooks(&self, settings: &mut Map<String, Value>, hooks_enabled_override: bool) -> bool {
+        !self.hooks && only_custom_missing_references(settings, &self.missing_hook_references)
+            && stock_hooks_match(settings, hooks_enabled_override) == Ok(true)
+    }
+
+    /// Setup checks effective hook policy separately after building the doctor rows.
+    pub(crate) fn setup_has_only_custom_reference_failures(&self, home: &Path) -> bool {
+        if self.missing_hook_references.is_empty() || hooks(home, &Pinned::BUILT).is_err() {
+            return false;
+        }
+        let Ok(Some(mut settings)) = read_settings(&home.join(SETTINGS), None, &mut { SETTINGS_CAP }) else { return false };
+        validate_user_settings(&settings).is_ok() && self.confirms_stock_hooks(&mut settings, true)
+    }
+
     /// Whether this verdict confirms every block in `blocks`.
     pub fn confirms(&self, blocks: &[impl AsRef<str>]) -> bool {
         self.exit.is_some() && blocks.iter().all(|b| match b.as_ref() {
@@ -1204,9 +1218,7 @@ fn verdict(home: &Path, doctor: &dyn Fn() -> Doctor, guard_only: bool, project: 
                     d.lines.push(format!("FAIL  {}", error.detail));
                     return d;
                 }
-                if !d.hooks && only_custom_missing_references(&settings, &d.missing_hook_references)
-                    && stock_hooks_match(&mut settings, hooks_override) == Ok(true)
-                {
+                if d.confirms_stock_hooks(&mut settings, hooks_override) {
                     d.hooks = true;
                     d.lines.push("PASS  Stock Vajra hook registrations match. The missing script references belong to retained custom hooks.".into());
                 }

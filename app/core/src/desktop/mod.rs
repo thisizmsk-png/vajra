@@ -690,7 +690,7 @@ impl App {
         if let Some(rows) = lock(&self.test_check_rows).clone() {
             return rows;
         }
-        preflight::run_for(allow, &self.bridge, &preflight::path_dirs(), install, setup)
+        preflight::run_for(allow, &self.bridge, &preflight::path_dirs(), install, setup.then_some(self.home.as_path()))
     }
 
     /// Bench only (the `bench` feature, never in a release build): the profile harness runs a stand-in agent in a temp

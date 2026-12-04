@@ -13,7 +13,7 @@ import type { EngineRow } from "../src/setupContract";
 import { Shell } from "../src/Shell";
 import { CheckList, CheckRow } from "../src/welcome/CheckRow";
 import { derive } from "../src/welcome/model";
-import { noteSandboxApply } from "../src/welcome/facts";
+import { noteSandboxApply, refreshFacts } from "../src/welcome/facts";
 import type { AgentInfo, Inputs } from "../src/welcome/model";
 import { toolsOf } from "../src/welcome/setup";
 import { S } from "../strings";
@@ -1139,6 +1139,10 @@ describe("setup: beside the Director-General's chat, never in place of it", () =
     expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled") === "true").toBe(!configured);
     if (sandbox === "configured") {
       act(() => noteSandboxApply({ outcome: "rolled_back", reason: "doctor_failed", backup: null, doctor: null }, true));
+      expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).not.toBe("true");
+      world.pre = { start_enabled: true, rows: [...GIT_OK, { name: "sandbox", ok: true, checked: true, advisory: true, detail: "", fix: "" }] };
+      await act(() => refreshFacts());
+      expect(await screen.findByText(S.dg.setup.next.safety)).toBeTruthy();
       expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).not.toBe("true");
       act(() => noteSandboxApply({ outcome: "rolled_back", reason: "doctor_failed", backup: null, doctor: null }, false));
       expect(within(card).getByRole("button", { name: S.dg.start }).getAttribute("aria-disabled")).toBe("true");
