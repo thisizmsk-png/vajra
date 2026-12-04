@@ -70,7 +70,7 @@ export function setupModel(f: Facts, picked: Picked, notGit = false): Setup {
     ? reStep(model, { ...model.steps.safety, kind: sandboxCheck === "off" ? "warn" : "todo", word: sandboxCheck === "off" ? C.word.warn : C.word.todo,
       summary: sandboxCheck === "off" ? C.safety.doctorOff : C.safety.previewUnread, ready: false })
     : model;
-  const sandboxBlocked = sandboxCheck === "off" ||
+  const sandboxBlocked = (sbxRow?.ok === false && sbxRow.checked !== false) ||
     (f.sandbox?.kind === "plan" && f.sandbox.plan.changes.some((change) => change.block === "sandbox"));
   // The guard is required. The plan can detect a hook repair even when the doctor sees registered commands.
   const hooks = f.pre?.rows.find((r) => r.name === "hooks registered");

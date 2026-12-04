@@ -356,6 +356,7 @@ export const S = {
       guardWhy: "The sandbox is on. Repair Vajra's guard to finish Setup.",
       guardUnread: "Couldn't verify Vajra's guard. Check again to finish Setup.",
       previewUnread: "Couldn't verify the sandbox settings",
+      missingPolicy: "The installed Vajra engine is missing its sandbox policy file. Restore sandbox.json in the installed engine’s config folder from the matching Vajra release, then select Check again.",
       recoveredBroken: "An interrupted change couldn't be confirmed or undone. Open to see what to do",
       recoveredUndone: "An interrupted change was undone. Open to turn it on again",
       weakenedWord: "Weakened",
