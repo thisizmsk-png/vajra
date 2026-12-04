@@ -225,7 +225,7 @@ export function EngineBody({ engine, reload, why = C.engine.why, label }: { engi
 
 /* ---- 4. Safety ------------------------------------------------------------------------------------------------------ */
 
-export function SafetyBody({ sandbox, missingSafetyAssets, warnings = [], guardOff, guardCheck, sandboxCheck, guardCheckDetail, failedHooks, projectId, recovered, recoveryPending, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; missingSafetyAssets?: boolean; warnings?: SandboxWarning[]; guardOff: boolean; guardCheck?: "pending" | "unread"; sandboxCheck?: "off" | "unread"; guardCheckDetail?: string; failedHooks?: PreflightRow; projectId?: string; recovered: SandboxResult | null; recoveryPending?: boolean; last?: { guardOnly: boolean } | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult, guardOnly: boolean) => void }) {
+export function SafetyBody({ sandbox, hasSandboxChanges, missingSafetyAssets, warnings = [], guardOff, guardCheck, sandboxCheck, guardCheckDetail, failedHooks, projectId, recovered, recoveryPending, last = null, reload, onApplied }: { sandbox: Read<Sandbox>; hasSandboxChanges?: boolean; missingSafetyAssets?: boolean; warnings?: SandboxWarning[]; guardOff: boolean; guardCheck?: "pending" | "unread"; sandboxCheck?: "off" | "unread"; guardCheckDetail?: string; failedHooks?: PreflightRow; projectId?: string; recovered: SandboxResult | null; recoveryPending?: boolean; last?: { guardOnly: boolean } | null; reload: () => Promise<void>; onApplied?: (r: SandboxResult, guardOnly: boolean) => void }) {
   // After an apply the sheet stays, so what the check said (and the restart note) is still readable once the step reads
   // On. An applied change folds itself under "What changed" (G1, vajra-87), so it no longer reads like one to approve.
   const [applied, setApplied] = useState(false);
@@ -256,7 +256,7 @@ export function SafetyBody({ sandbox, missingSafetyAssets, warnings = [], guardO
   if (missingSafetyAssets && !guardOnly) {
     return <><Text variant="body-sm">{C.safety.missingAssets}</Text><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
   }
-  if (sandboxCheck && !guardOff && !last && !recoveryNeedsVerify && !appliedGuardOnly) {
+  if (sandboxCheck && !hasSandboxChanges && !guardOff && !last && !recoveryNeedsVerify && !appliedGuardOnly) {
     return <><Text variant="body-sm">{sandboxCheck === "off" ? C.safety.offWhy : C.safety.previewUnread}</Text><Button size="sm" onClick={() => void reload()}>{C.retry}</Button></>;
   }
   const on = sandbox === "on" && !guardOff;

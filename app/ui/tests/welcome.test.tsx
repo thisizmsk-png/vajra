@@ -868,6 +868,7 @@ describe("setup: the engine, safety and agents steps", () => {
   it("verifies an empty guard-only plan after broken crash recovery with the sandbox off", async () => {
     let recovered = false;
     boot({ ...ALL_READY, extra: {
+      preflight: { rows: [...GIT_OK, { name: "sandbox", ok: false, checked: true, advisory: true, detail: "Off.", fix: "" }], start_enabled: true },
       sandbox_plan: (args?: Record<string, unknown>) => {
         if (args?.guardOnly) return SBX_ON;
         if (recovered) return SBX_OFF;
@@ -1025,6 +1026,25 @@ describe("setup: the engine, safety and agents steps", () => {
     render(<SafetyBody sandbox="on" guardOff={false} recovered={null} last={null} reload={async () => undefined} />);
     expect(screen.queryByRole("button", { name: S.sandbox.verify })).toBeNull();
     expect(screen.queryByRole("button", { name: S.sandbox.review })).toBeNull();
+  });
+
+  it("offers Apply for sandbox edits even when the doctor confirms Off", async () => {
+    let applied = false;
+    const sandboxRow = { name: "sandbox", checked: true, advisory: true, detail: "", fix: "" };
+    boot({ ...ALL_READY, extra: {
+      preflight: () => ({ rows: [...GIT_OK, { ...sandboxRow, ok: applied }], start_enabled: true }),
+      sandbox_plan: () => applied ? SBX_ON : SBX_OFF,
+      sandbox_consent: { token: "t".repeat(32) },
+      sandbox_apply: () => {
+        applied = true;
+        return { outcome: "applied", doctor: { active: true, hooks: true } };
+      },
+    } });
+    await pickFirstRepo();
+    expect(screen.queryByRole("button", { name: W.goChat })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: S.sandbox.apply }));
+    expect(await screen.findByRole("button", { name: W.goChat })).toBeTruthy();
+    expect(f.calls.find(({ cmd }) => cmd === "sandbox_apply")?.args?.guardOnly).toBeUndefined();
   });
 
   it("blocks when the doctor says off despite a matching sandbox plan", async () => {
