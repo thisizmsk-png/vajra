@@ -107,15 +107,16 @@ const hasRunId = (id: string) => /^\d{8}-\d{4}$/.test(id);
 const label = (s: string) => (S.run.status as Record<string, string>)[s] ?? S.run.status.not_run;
 
 function StartupDeadline({ deadline }: { deadline: number }) {
-  const remaining = () => Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-  const [seconds, setSeconds] = useState(remaining);
+  const [seconds, setSeconds] = useState(() => Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
   useEffect(() => {
-    const tick = () => setSeconds(remaining());
-    tick();
-    const timer = setInterval(tick, 1000);
+    const timer = setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setSeconds(remaining);
+      if (remaining === 0) clearInterval(timer);
+    }, 1000);
     return () => clearInterval(timer);
   }, [deadline]);
-  return <Text variant="body-sm" muted>{seconds ? S.run.codexDeadline(seconds) : S.run.codexDeadlineReached}</Text>;
+  return seconds > 0 ? <Text variant="body-sm" muted>{S.run.codexDeadline(seconds)}</Text> : null;
 }
 
 /** Evidence is the Run view's default (POS-1.1). Rows render through VirtualList (only the rows in view exist) and are plain data. */
@@ -156,17 +157,25 @@ export function Run() {
     let live = true;
     if (!slug) return;
     let request = 0;
+    let poll: ReturnType<typeof setInterval> | undefined;
     const look = () => {
       const mine = ++request;
       void api.activeRuns().then(
-        (a) => { if (live && mine === request) setStarting((a.runs as { campaign?: string; run_id?: string }[]).some((r) => r.campaign === slug && (!launched || r.run_id === launched.id))); },
+        (a) => {
+          if (!live || mine !== request) return;
+          const active = (a.runs as { campaign?: string; run_id?: string }[]).some((r) => r.campaign === slug && (!launched || r.run_id === launched.id));
+          setStarting(active);
+          if (!active) clearInterval(poll);
+        },
         // A failed lookup proves nothing: keep the last known state.
         () => undefined,
       );
     };
     look();
+    // An owned process can exit without adding a line to the stream or emitting a change.
+    if (launched) poll = setInterval(look, 1000);
     const off = launched ? onChanged(look) : undefined;
-    return () => { live = false; off?.(); };
+    return () => { live = false; clearInterval(poll); off?.(); };
   }, [slug, notFound, launched]);
   // While unknown, a not_found reads as "not ready" (never as the alert); only a known "not starting" keeps the error.
   const notReady = notFound && starting !== false;
@@ -326,7 +335,7 @@ export function Run() {
             <Text variant="body-sm" className="v-run__startup-path">{S.run.codexFolder(launched.cwd)}</Text>
             {(starting === false || failure) && <Button size="sm" onClick={retryLaunch}>{S.run.retryDraft}</Button>}
           </div>
-          {starting !== false && !failure && launched.deadline !== null && <StartupDeadline deadline={launched.deadline} />}
+          {starting !== false && !failure && launched.deadline !== null && <StartupDeadline key={launched.deadline} deadline={launched.deadline} />}
           {starting === false && !failure && <Text variant="body-sm" muted>{S.run.codexEnded}</Text>}
           <div className="v-runterm">
             <StreamTab key={launched.stream} stream={launched.stream} live={starting !== false && !failure} takeOver={{}} />

@@ -244,9 +244,9 @@ describe("Start and Resume use the chosen provider (FG-09)", () => {
     for (const option of prompt.slice(1)) expect(screen.getByText(option)).toBeTruthy();
     expect(f.calls.some((c) => c.cmd === "take_over" || c.cmd === "run_input")).toBe(false);
 
-    stopped = true;
-    act(() => f.emit("changed", { streams: ["run-u"] }));
-    await screen.findByRole("button", { name: S.run.retryDraft });
+    stopped = true; // No terminal output or changed event accompanies the quiet exit.
+    await screen.findByRole("button", { name: S.run.retryDraft }, { timeout: 3000 });
+    expect(screen.getByRole("button", { name: S.control.takeOver }).getAttribute("aria-disabled")).toBe("true");
     cleanup();
     window.location.hash = "#/review?slug=c1"; // History opens the campaign without the live receipt's run ID.
     render(<Run />);

@@ -1156,7 +1156,6 @@ export const S = {
   run: {
     codexFolder: (path: string) => `Codex project folder: ${path}`,
     codexDeadline: (seconds: number) => `First session check in ${seconds}s. Vajra stops the run if there is still no Codex sessions folder.`,
-    codexDeadlineReached: "The first session check is due. Vajra still needs Codex to prove its permission profile.",
     codexEnded: "The Codex terminal closed. Check its output for the result or stop reason.",
     retryDraft: "Retry with same draft",
     title: "Run",
