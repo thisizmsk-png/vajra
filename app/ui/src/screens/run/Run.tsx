@@ -152,31 +152,37 @@ export function Run() {
   const [starting, setStarting] = useState<boolean | null>(null);
   // Unknown (null) until the first answer, and reset only when the slug changes: a not_found answer must never flip it
   // back to "not starting" while the question is asked again (that drew the error alert for a moment, every early run).
-  useEffect(() => { setStarting(null); }, [slug]);
+  useEffect(() => { setStarting(null); }, [slug, launched]);
+  const readForMissingTasks = !launched && notFound;
   useEffect(() => {
     let live = true;
     if (!slug) return;
-    let request = 0;
+    let inFlight = false;
+    let ended = false;
     let poll: ReturnType<typeof setInterval> | undefined;
     const look = () => {
-      const mine = ++request;
+      if (inFlight || ended) return;
+      inFlight = true;
       void api.activeRuns().then(
         (a) => {
-          if (!live || mine !== request) return;
+          if (!live) return;
           const active = (a.runs as { campaign?: string; run_id?: string }[]).some((r) => r.campaign === slug && (!launched || r.run_id === launched.id));
           setStarting(active);
-          if (!active) clearInterval(poll);
+          if (launched && !active) {
+            ended = true;
+            clearInterval(poll);
+          }
         },
         // A failed lookup proves nothing: keep the last known state.
         () => undefined,
-      );
+      ).finally(() => { inFlight = false; });
     };
     look();
     // An owned process can exit without adding a line to the stream or emitting a change.
     if (launched) poll = setInterval(look, 1000);
     const off = launched ? onChanged(look) : undefined;
     return () => { live = false; clearInterval(poll); off?.(); };
-  }, [slug, notFound, launched]);
+  }, [slug, readForMissingTasks, launched]);
   // While unknown, a not_found reads as "not ready" (never as the alert); only a known "not starting" keeps the error.
   const notReady = notFound && starting !== false;
   /** Rows whose check has not run yet: the core checks a bounded amount per call, so ask again until none are left. */

@@ -222,7 +222,11 @@ describe("Start and Resume use the chosen provider (FG-09)", () => {
     const message = "Vajra ended this Codex Lead (profile_not_applied)";
     const f = home("codex", {
       act_start_run: { ...started, result: { ...started.result, stream: "run-u", cwd: "/private/sample", no_sessions_deadline_ms: Date.now() + 60_000 } },
-      active_runs: () => stopped ? { count: 0, runs: [] } : new Promise(() => {}),
+      active_runs: () => new Promise((resolve) => {
+        // Longer than the poll interval. The quiet-exit response still has to be applied.
+        setTimeout(() => resolve(stopped ? { count: 0, runs: [] }
+          : { count: 1, runs: [{ run_id: "r1", campaign: "c1", stream: "run-u" }] }), 1200);
+      }),
       run_failures: () => ({ runs: stopped ? [{ campaign: "c1", run_id: "r1", message }] : [] }),
       stream_window: () => ({ lines: (stopped ? [...prompt, message] : prompt).map((text, i) => ({ seq: i + 1, text })),
         head_seq: stopped ? 4 : 3, first_seq: 1, at_start: true, at_end: true, gap: false }),
@@ -251,7 +255,7 @@ describe("Start and Resume use the chosen provider (FG-09)", () => {
     window.location.hash = "#/review?slug=c1"; // History opens the campaign without the live receipt's run ID.
     render(<Run />);
     expect(await screen.findByText(prompt[0])).toBeTruthy();
-    await screen.findByText(`${S.home.failedRun("r1")}. ${message}`);
+    await screen.findByText(`${S.home.failedRun("r1")}. ${message}`, {}, { timeout: 3000 });
     expect(screen.queryByText(/First session check in/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: S.run.retryDraft }));
     await waitFor(() => expect(window.location.hash).toContain("/launch?retry=r1"));
