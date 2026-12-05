@@ -105,7 +105,7 @@ export type Campaign = {
 export type ReportIntegrity = "ok" | "no_report" | "integrity_failed" | "not_text" | "unknown";
 export type Report = { slug: string; integrity: ReportIntegrity; text?: string };
 export type Verified = { slug: string; ok: boolean; restore?: string | null };
-export type RunHandle = { stream: string; session_id: string; run_id: string; campaign: string };
+export type RunHandle = { stream: string; session_id: string; run_id: string; campaign: string; cwd?: string | null; no_sessions_deadline_ms?: number | null };
 export type CrewNodeDto = { id: string; kind: string; title: string; engine_id: string | null; role?: string | null; /** The provider this worker ran on (from the launch receipt's `effective`); parse with `parseWorkerProvider`. */ provider?: unknown; /** The worker's change set; parse with `parseWorkerDiff`. */ diff?: unknown; /** A `core:` worker's Message, Redirect and Stop as its harness allows them; parse with `parseCoreControls`. */ controls?: unknown; /** A core worker's token use as its CLI reported it; parse with `parseTokens`. */ tokens?: unknown; status: string; overlays: unknown[]; children: CrewNodeDto[]; /** On the root only: the stream the run's own Run lead transcript is tailed into, when the app knows its session. */ lead_stream?: string };
 /** What `term_open`, `term_attach` and `term_list` say about a user terminal. `alive` is false once the shell has ended. */
 export type TermInfo = { id: number; cwd: string; root: string; rows: number; cols: number; alive: boolean; /** Set only for a CLI's own sign-in (ADR-17). */ sign_in?: { id: string; name: string } };

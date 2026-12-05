@@ -6963,6 +6963,9 @@ fn codex_lead(t: &Tmp) -> (App, String, LeadCheck) {
     let r = app.start_run(input, &t.0.join("repo").to_string_lossy()).unwrap();
     let stream = r["stream"].as_str().unwrap().to_string();
     let c = lock(&app.lead_checks).get(&stream).cloned().expect("a Codex Lead registers its first-turn read-back");
+    assert_eq!(r["cwd"].as_str().map(Path::new), Some(c.want.cwd.as_path()));
+    let deadline = (c.since.duration_since(std::time::UNIX_EPOCH).unwrap() + super::LEAD_NO_SESSIONS_WAIT).as_millis();
+    assert_eq!(r["no_sessions_deadline_ms"].as_u64(), u64::try_from(deadline).ok());
     // A deadline, not a fixed count of short sleeps: a loaded machine can take seconds to exec the fake.
     let t0 = std::time::Instant::now();
     while !argv_log.is_file() && t0.elapsed() < Duration::from_secs(20) {

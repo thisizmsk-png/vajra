@@ -67,6 +67,30 @@ fn sessions_spawn_argv_reader_feeds_bus_and_reaps() {
 }
 
 #[test]
+fn classic_codex_reports_a_buffered_startup_menu_without_sending_keys_or_revealing_the_frame() {
+    let (sup, bus, dir) = setup("codex-startup");
+    let stream = "run-fixture";
+    let script = r#"stty -echo
+printf 'synthetic-private-text \033[2JTr\033[1must\033[22m\033[1Cthis\033[1Cfolder? '
+sleep 0.1
+printf '\033[3;1H1.\033[1CTrust\033[1Cand\033[1Ccontinue\033[4;1H2.\033[1CQuit'
+IFS= read -r choice
+printf '\noperator choice: %s\n' "$choice"
+"#;
+    sup.spawn_classic_codex(stream, spec(&["/bin/sh", "-c", script], &dir), WAIT).unwrap();
+    let visible = wait_lines(&bus, stream, |rows| rows.len() >= CODEX_TRUST_NOTICE.len());
+    assert_eq!(visible, CODEX_TRUST_NOTICE, "only fixed text appears while the child is waiting");
+    assert!(sup.is_running(stream).unwrap());
+    assert_eq!(sup.write(stream, b"2\n"), Err(SessionError::ReadOnly));
+    sup.set_take_over(stream, true).unwrap();
+    sup.write(stream, b"2\n").unwrap();
+    assert!(sup.wait(stream, WAIT).unwrap().is_some());
+    let visible = lines(&bus, stream);
+    assert!(visible.iter().any(|line| line == "operator choice: 2"));
+    assert_eq!(visible.iter().filter(|line| *line == CODEX_TRUST_NOTICE[0]).count(), 1);
+}
+
+#[test]
 fn sessions_shell_metacharacters_are_one_argv_element() {
     let (sup, bus, dir) = setup("meta");
     let marker = dir.join("pwned");

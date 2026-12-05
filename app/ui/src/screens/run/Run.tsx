@@ -16,7 +16,9 @@ import { Empty, Problem, problemDetail } from "../states";
 import { EvidenceApproval } from "./EvidenceApproval";
 import { Proof } from "./Proof";
 import { RunLog } from "./RunLog";
-import { StopRunButton } from "../crew/RunControls";
+import { StreamTab } from "../crew/StreamTab";
+import { codexLaunchFor } from "../home/codexLaunch";
+import { RunTerminal, StopRunButton } from "../crew/RunControls";
 import { useTaskActivity } from "./taskActivity";
 import { clock, isWorking, runStalled } from "../crew/crewLive";
 import { ago, parseWhen } from "../when";
@@ -104,12 +106,29 @@ const hasRunId = (id: string) => /^\d{8}-\d{4}$/.test(id);
 
 const label = (s: string) => (S.run.status as Record<string, string>)[s] ?? S.run.status.not_run;
 
+function StartupDeadline({ deadline }: { deadline: number }) {
+  const [seconds, setSeconds] = useState(() => Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setSeconds(remaining);
+      if (remaining === 0) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [deadline]);
+  return seconds > 0 ? <Text variant="body-sm" muted>{S.run.codexDeadline(seconds)}</Text> : null;
+}
+
 /** Evidence is the Run view's default (POS-1.1). Rows render through VirtualList (only the rows in view exist) and are plain data. */
 export function Run() {
   const [route, go] = useRoute();
   // With no run in the link, Review opens on the project's current run (the live one, else the newest), as the Board does.
   const { focus } = useCurrentProject();
   const slug = route.params.slug || focus || "";
+  const launched = codexLaunchFor(slug, route.params.id);
+  const retryLaunch = () => {
+    if (launched) go("launch", { retry: launched.id, ...(launched.newProject ? { new: "1" } : {}) }, launched.project);
+  };
   // The workflow of this run ended in error (for example an ask it refuses): the core ended the session and kept why.
   const [failure, setFailure] = useState<{ run_id: string; message: string } | null>(null);
   useEffect(() => {
@@ -133,17 +152,37 @@ export function Run() {
   const [starting, setStarting] = useState<boolean | null>(null);
   // Unknown (null) until the first answer, and reset only when the slug changes: a not_found answer must never flip it
   // back to "not starting" while the question is asked again (that drew the error alert for a moment, every early run).
-  useEffect(() => { setStarting(null); }, [slug]);
+  useEffect(() => { setStarting(null); }, [slug, launched]);
+  const readForMissingTasks = !launched && notFound;
   useEffect(() => {
     let live = true;
     if (!slug) return;
-    api.activeRuns().then(
-      (a) => { if (live) setStarting((a.runs as { campaign?: string }[]).some((r) => r.campaign === slug)); },
-      // A failed lookup proves nothing: it stays unknown (so not_found reads as "not ready"), and the next not_found change asks again.
-      () => undefined,
-    );
-    return () => { live = false; };
-  }, [slug, notFound]);
+    let inFlight = false;
+    let ended = false;
+    let poll: ReturnType<typeof setInterval> | undefined;
+    const look = () => {
+      if (inFlight || ended) return;
+      inFlight = true;
+      void api.activeRuns().then(
+        (a) => {
+          if (!live) return;
+          const active = (a.runs as { campaign?: string; run_id?: string }[]).some((r) => r.campaign === slug && (!launched || r.run_id === launched.id));
+          setStarting(active);
+          if (launched && !active) {
+            ended = true;
+            clearInterval(poll);
+          }
+        },
+        // A failed lookup proves nothing: keep the last known state.
+        () => undefined,
+      ).finally(() => { inFlight = false; });
+    };
+    look();
+    // An owned process can exit without adding a line to the stream or emitting a change.
+    if (launched) poll = setInterval(look, 1000);
+    const off = launched ? onChanged(look) : undefined;
+    return () => { live = false; clearInterval(poll); off?.(); };
+  }, [slug, readForMissingTasks, launched]);
   // While unknown, a not_found reads as "not ready" (never as the alert); only a known "not starting" keeps the error.
   const notReady = notFound && starting !== false;
   /** Rows whose check has not run yet: the core checks a bounded amount per call, so ask again until none are left. */
@@ -283,6 +322,7 @@ export function Run() {
   const inlineList = sorted.length <= INLINE_MAX;
   const countText = passing === sorted.length ? S.run.allPass : S.run.countSentence(passing, sorted.length, sorted.filter((r) => r.status === "fail").length, sorted.filter((r) => r.status === "stale").length);
   const goal = P.campaigns.find((c) => c.slug === slug)?.goal?.trim();
+  const liveForCampaign = Object.entries(P.liveRunInfo ?? {}).filter(([, run]) => run.campaign === slug);
   return (
     <div className="v-home">
       <header className="v-run__head">
@@ -292,9 +332,24 @@ export function Run() {
           {goal && <span>{S.run.title}</span>}
           <code>{slug}</code>
           {/* P-03: the live run of this campaign can be stopped here, by the human only. */}
-          {Object.entries(P.liveRunInfo ?? {}).filter(([, r]) => r.campaign === slug).map(([id]) => <StopRunButton key={id} runId={id} />)}
+          {liveForCampaign.map(([id]) => <StopRunButton key={id} runId={id} />)}
         </div>
       </header>
+      {launched && (
+        <section aria-label={S.control.termLabel}>
+          <div className="v-run__first">
+            <Text variant="body-sm" className="v-run__startup-path">{S.run.codexFolder(launched.cwd)}</Text>
+            {(starting === false || failure) && <Button size="sm" onClick={retryLaunch}>{S.run.retryDraft}</Button>}
+          </div>
+          {starting !== false && !failure && launched.deadline !== null && <StartupDeadline key={launched.deadline} deadline={launched.deadline} />}
+          {starting === false && !failure && <Text variant="body-sm" muted>{S.run.codexEnded}</Text>}
+          <div className="v-runterm">
+            <StreamTab key={launched.stream} stream={launched.stream} live={starting !== false && !failure} takeOver={{}} />
+          </div>
+        </section>
+      )}
+      {liveForCampaign.filter(([id, run]) => run.provider === "codex" && (!launched || id !== launched.id))
+        .map(([id]) => <RunTerminal key={id} runId={id} />)}
       {/* The first run from the welcome: one line on what the evidence rows mean. It lives in the link, so it is gone on the next visit. */}
       {route.params.first === "1" && (
         <div className="v-run__first" role="note">
@@ -305,12 +360,12 @@ export function Run() {
       {failure && (
         <div className="v-run__first" role="alert">
           <Text variant="body-sm">{S.home.failedRun(failure.run_id)}. {failure.message}</Text>
-          <Button size="sm" onClick={() => go("launch")}>{S.welcome.done.another}</Button>
+          {!launched && <Button size="sm" onClick={() => go("launch")}>{S.welcome.done.another}</Button>}
         </div>
       )}
       {/* The evidence is the page: directly under the title, failing and stale rows first (POS-1.1, POS-1.5, P-08). */}
       <Section title={S.run.evidence}>
-        {err && !notReady && (
+        {err && !notReady && !(launched && notFound) && (
           <div role="alert">
             <Text variant="body-sm">{S.run.failed} {err}</Text>
             <Button size="sm" variant="ghost" onClick={load}>{S.states.retry}</Button>

@@ -1154,6 +1154,10 @@ export const S = {
     } as Record<string, string>,
   },
   run: {
+    codexFolder: (path: string) => `Codex project folder: ${path}`,
+    codexDeadline: (seconds: number) => `First session check in ${seconds}s. Vajra stops the run if there is still no Codex sessions folder.`,
+    codexEnded: "The Codex terminal closed. Check its output for the result or stop reason.",
+    retryDraft: "Retry with same draft",
     title: "Run",
     evidence: "Evidence",
     timeline: "Progress", graph: "Tasks", graphEmpty: "No tasks planned yet.",

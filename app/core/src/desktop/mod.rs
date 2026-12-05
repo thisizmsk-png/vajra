@@ -1301,6 +1301,7 @@ impl App {
             let spec = SpawnSpec { argv, cwd: cwd.to_path_buf(), rows: PTY_ROWS, cols: PTY_COLS, redact: nonces.clone(), extra_env: Vec::new() };
             let r = match pin {
                 Some(pin) => self.sup.spawn_pinned(&stream, spec, pin),
+                None if engine == Engine::Codex => self.sup.spawn_classic_codex(&stream, spec, LEAD_NO_SESSIONS_WAIT),
                 None => self.sup.spawn(&stream, spec),
             };
             r.map_err(|e| fail(if e == crate::sessions::SessionError::BinaryChanged { crate::adapter::profiles::CLAUDE_CHANGED.reason } else { "spawn_failed" }, e))
@@ -1326,7 +1327,11 @@ impl App {
             self.note("run_index_failed", &[]);
         }
         self.note_run(&project, run_id, campaign, engine);
-        Ok(json!({"stream": stream, "session_id": session_id, "run_id": run_id, "campaign": campaign}))
+        let mut handle = json!({"stream": stream, "session_id": session_id, "run_id": run_id, "campaign": campaign});
+        if engine == Engine::Codex {
+            handle["cwd"] = json!(self.read_run_cwd_real(run_id));
+        }
+        Ok(handle)
     }
 
     /// The session and directory to resume each campaign this app started: `claude --resume` needs the prior session
@@ -1881,12 +1886,15 @@ impl App {
         let c = check.into_inner();
         let stream = r.as_ref().ok().and_then(|r| r["stream"].as_str().map(str::to_string));
         // A failed launch leaves `pending` armed: its drop takes the marker out, since no Lead runs under it.
+        let mut r = r?;
         if let (Some(c), Some(stream)) = (c, stream) {
+            // This is the first session-folder check, not an unconditional deadline for every Codex run.
+            r["no_sessions_deadline_ms"] = json!(c.since.duration_since(std::time::UNIX_EPOCH).ok()
+                .and_then(|since| u64::try_from((since + LEAD_NO_SESSIONS_WAIT).as_millis()).ok()));
             pending.bind(&stream);
             lock(&self.lead_checks).insert(stream, c);
         }
         drop(pending);
-        let r = r?;
         self.note("run_started", &[]);
         Ok(r)
     }
@@ -3234,7 +3242,7 @@ impl App {
         let mut active: Vec<Value> = runs
             .iter()
             .filter(|(s, _)| self.sup.is_running(s).unwrap_or(false))
-            .map(|(s, r)| json!({"stream": s, "session_id": r.session_id, "run_id": r.run_id, "campaign": r.campaign, "project": self.pinned_project(&r.run_id)}))
+            .map(|(s, r)| json!({"stream": s, "session_id": r.session_id, "run_id": r.run_id, "campaign": r.campaign, "project": self.pinned_project(&r.run_id), "provider": self.read_run_provider(&r.run_id).map(Engine::id)}))
             .collect();
         active.sort_by(|a, b| a["stream"].as_str().cmp(&b["stream"].as_str()));
         Ok(json!({"count": active.len(), "runs": active}))

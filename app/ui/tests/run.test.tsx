@@ -6,8 +6,10 @@ import { setTransport } from "../src/ipc";
 import { ProjectsProvider } from "../src/projects/store";
 import { CurrentProject } from "../src/projects/current";
 import { Run } from "../src/screens/run/Run";
+import { rememberCodexLaunch } from "../src/screens/home/codexLaunch";
 import { S } from "../strings";
 import { fakeIpc } from "./fakeIpc";
+import { liveRun } from "./liveRun";
 
 afterEach(() => {
   cleanup();
@@ -31,6 +33,55 @@ const open = async (rows: unknown[], extra: Record<string, unknown> = {}) => {
 const order = () => screen.getAllByRole("listitem").map((e) => e.textContent ?? "");
 
 describe("Run view, Evidence (S4a, POS-1.1, US-4.3)", () => {
+  it("shows a live Codex startup prompt in Review and waits for human Take over before sending keys", async () => {
+    window.location.hash = "#/review?slug=camp";
+    const active = liveRun();
+    const message = "Codex asks: Trust this folder? To answer, choose Take over.";
+    const f = fakeIpc({
+      ...active,
+      active_runs: { count: 1, runs: [{ ...active.active_runs.runs[0], provider: "codex" }] },
+      evidence_list: list([]),
+      stream_window: { lines: [{ seq: 1, text: message }], head_seq: 1, first_seq: 1, at_start: true, at_end: true, gap: false },
+      take_over: { take_over: true },
+      run_input: { bytes: 1 },
+    });
+    setTransport(f.transport);
+    render(<ProjectsProvider><Run /></ProjectsProvider>);
+    expect(await screen.findByText(message)).toBeTruthy();
+    const take = await screen.findByRole("button", { name: S.control.takeOver });
+    fireEvent.keyDown(screen.getByRole("log", { name: /read only/ }), { key: "Enter" });
+    expect(f.calls.some((c) => c.cmd === "take_over" || c.cmd === "run_input")).toBe(false);
+    fireEvent.click(take);
+    await screen.findByRole("button", { name: S.control.handBack });
+    const terminal = screen.getByRole("log");
+    fireEvent.keyDown(terminal, { key: "ArrowDown" });
+    fireEvent.keyDown(terminal, { key: "Enter" });
+    await waitFor(() => expect(f.calls.filter((c) => c.cmd === "run_input").map((c) => c.args)).toEqual([
+      { stream: "run-r1", data: "\x1b[B", paste: false },
+      { stream: "run-r1", data: "\r", paste: false },
+    ]));
+  });
+
+  it("retires the first-check countdown for a Codex run that stays live after the deadline", async () => {
+    window.location.hash = "#/review?slug=camp&id=r1";
+    const f = fakeIpc({ ...liveRun(), evidence_list: list([]), run_failures: { runs: [] } });
+    setTransport(f.transport);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    rememberCodexLaunch("r1", { campaign: "camp", stream: "run-r1", cwd: "/sample", deadline: now + 60_000,
+      project: null, newProject: false, draft: { repo: "/sample", ask: "update status", base: "HEAD", rounds: "2", maxInFlight: "4" } });
+    try {
+      render(<Run />);
+      expect(screen.getByText(S.run.codexDeadline(60))).toBeTruthy();
+      clock.mockReturnValue(now + 61_000);
+      await waitFor(() => expect(screen.queryByText(/First session check in/)).toBeNull(), { timeout: 3000 });
+      expect(screen.getByRole("button", { name: S.control.takeOver }).getAttribute("aria-disabled")).not.toBe("true");
+      expect(screen.queryByText(S.run.codexEnded)).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("says the project list could not be read, not to choose one in History, and retries the list", async () => {
     const ipc = fakeIpc({});
     setTransport(ipc.transport);
