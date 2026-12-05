@@ -1327,7 +1327,11 @@ impl App {
             self.note("run_index_failed", &[]);
         }
         self.note_run(&project, run_id, campaign, engine);
-        Ok(json!({"stream": stream, "session_id": session_id, "run_id": run_id, "campaign": campaign}))
+        let mut handle = json!({"stream": stream, "session_id": session_id, "run_id": run_id, "campaign": campaign});
+        if engine == Engine::Codex {
+            handle["cwd"] = json!(self.read_run_cwd_real(run_id));
+        }
+        Ok(handle)
     }
 
     /// The session and directory to resume each campaign this app started: `claude --resume` needs the prior session
@@ -1882,12 +1886,15 @@ impl App {
         let c = check.into_inner();
         let stream = r.as_ref().ok().and_then(|r| r["stream"].as_str().map(str::to_string));
         // A failed launch leaves `pending` armed: its drop takes the marker out, since no Lead runs under it.
+        let mut r = r?;
         if let (Some(c), Some(stream)) = (c, stream) {
+            // This is the first session-folder check, not an unconditional deadline for every Codex run.
+            r["no_sessions_deadline_ms"] = json!(c.since.duration_since(std::time::UNIX_EPOCH).ok()
+                .and_then(|since| u64::try_from((since + LEAD_NO_SESSIONS_WAIT).as_millis()).ok()));
             pending.bind(&stream);
             lock(&self.lead_checks).insert(stream, c);
         }
         drop(pending);
-        let r = r?;
         self.note("run_started", &[]);
         Ok(r)
     }

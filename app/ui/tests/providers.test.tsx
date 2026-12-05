@@ -216,6 +216,57 @@ describe("Start and Resume use the chosen provider (FG-09)", () => {
     fireEvent.click(screen.getByRole("button", { name: S.home.startButton }));
   };
 
+  it("opens the owned Codex terminal immediately and restores the full draft after a stop", async () => {
+    let stopped = false;
+    const prompt = ["Codex asks: Trust this folder?", "1. Trust and continue", "2. Quit"];
+    const message = "Vajra ended this Codex Lead (profile_not_applied)";
+    const f = home("codex", {
+      act_start_run: { ...started, result: { ...started.result, stream: "run-u", cwd: "/private/sample", no_sessions_deadline_ms: Date.now() + 60_000 } },
+      active_runs: () => stopped ? { count: 0, runs: [] } : new Promise(() => {}),
+      run_failures: () => ({ runs: stopped ? [{ campaign: "c1", run_id: "r1", message }] : [] }),
+      stream_window: () => ({ lines: (stopped ? [...prompt, message] : prompt).map((text, i) => ({ seq: i + 1, text })),
+        head_seq: stopped ? 4 : 3, first_seq: 1, at_start: true, at_end: true, gap: false }),
+    });
+    await screen.findByText(C.runsOn("Codex CLI"));
+    fireEvent.change(screen.getByLabelText(S.home.repo), { target: { value: "/sample" } });
+    fireEvent.change(screen.getByLabelText(S.home.ask), { target: { value: "update the sample status" } });
+    fireEvent.change(screen.getByLabelText(S.home.base), { target: { value: "main" } });
+    fireEvent.click(screen.getByLabelText("2"));
+    fireEvent.change(screen.getByLabelText(S.home.maxInFlight), { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: S.home.startButton }));
+    await waitFor(() => expect(window.location.hash).toContain("/review?"));
+    cleanup();
+    render(<Run />);
+
+    expect(screen.getByText(S.run.codexFolder("/private/sample"))).toBeTruthy();
+    expect(screen.getByText(/First session check in/)).toBeTruthy();
+    expect(await screen.findByText(prompt[0])).toBeTruthy();
+    for (const option of prompt.slice(1)) expect(screen.getByText(option)).toBeTruthy();
+    expect(f.calls.some((c) => c.cmd === "take_over" || c.cmd === "run_input")).toBe(false);
+
+    stopped = true;
+    act(() => f.emit("changed", { streams: ["run-u"] }));
+    await screen.findByRole("button", { name: S.run.retryDraft });
+    cleanup();
+    window.location.hash = "#/review?slug=c1"; // History opens the campaign without the live receipt's run ID.
+    render(<Run />);
+    expect(await screen.findByText(prompt[0])).toBeTruthy();
+    await screen.findByText(`${S.home.failedRun("r1")}. ${message}`);
+    expect(screen.queryByText(/First session check in/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: S.run.retryDraft }));
+    await waitFor(() => expect(window.location.hash).toContain("/launch?retry=r1"));
+    expect(window.location.hash).not.toContain("sample");
+    cleanup();
+    render(<PreferencesProvider projectId={null}><Home /></PreferencesProvider>);
+    await screen.findByText(C.runsOn("Codex CLI"));
+    expect((screen.getByLabelText(S.home.repo) as HTMLInputElement).value).toBe("/sample");
+    expect((screen.getByLabelText(S.home.ask) as HTMLTextAreaElement).value).toBe("update the sample status");
+    expect((screen.getByLabelText(S.home.base) as HTMLInputElement).value).toBe("main");
+    expect((screen.getByLabelText("2") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText(S.home.maxInFlight) as HTMLInputElement).value).toBe("3");
+    expect(f.calls.filter((c) => c.cmd === "act_start_run")).toHaveLength(1);
+  });
+
   it("passes claude, and never runs the provider check for it (no idle subprocesses)", async () => {
     const f = home("claude");
     await go();

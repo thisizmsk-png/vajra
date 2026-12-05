@@ -21,6 +21,8 @@ import { ProviderControls, limitText, useProviders } from "../ProviderControls";
 import { isShortAsk, toInput, validate } from "./validate";
 import { readDraft, writeDraft } from "../../drafts";
 import type { Draft } from "./validate";
+import type { RunHandle } from "../../ipc";
+import { codexLaunch, rememberCodexLaunch } from "./codexLaunch";
 
 /** `down` is a call the core never answered, as opposed to one it answered with an error. */
 type Load<T> = { state: "loading" } | { state: "ok"; data: T } | { state: "error"; text: string; down: boolean };
@@ -100,7 +102,8 @@ export function Home() {
   const campsFailed = allCamps.state === "error" ? S.home.campaignsFailed : S.home.targetsFailed;
   // The ask is kept while you look at another screen (by project): Board and back does not empty it.
   const askKey = `start:${project?.id ?? ""}`;
-  const [d, setD] = useState<Draft>(() => ({ repo: route.params.repo || project?.root || "", ask: readDraft(askKey), base: "HEAD", rounds: "3", maxInFlight: "4" }));
+  const retry = codexLaunch(route.params.retry);
+  const [d, setD] = useState<Draft>(() => retry?.draft ?? ({ repo: route.params.repo || project?.root || "", ask: readDraft(askKey), base: "HEAD", rounds: "3", maxInFlight: "4" }));
   // A folder picked by the title bar's Add project arrives as a route param, also when this screen is already open.
   const pickedRepo = route.params.repo;
   // `pick` is a fresh value for every pick, so choosing the same folder again, after the field was edited, still applies.
@@ -116,8 +119,9 @@ export function Home() {
     const view = prefs.view;
     if (!view || view.project_id !== scope || defaultsFor.current === scope) return;
     defaultsFor.current = scope;
+    if (retry) return;
     setD(x => ({ ...x, rounds: String(view.effective.rounds), maxInFlight: String(view.effective.workers) }));
-  }, [prefs.view, scope]);
+  }, [prefs.view, scope, retry]);
   const [shown, setShown] = useState(false); // show field errors only after the first try
   const [busy, setBusy] = useState<string | null>(null);
   const [fail, setFail] = useState("");
@@ -152,13 +156,17 @@ export function Home() {
 
   // A ref, not the busy state: a second Cmd+Return in the same tick still sees busy as null.
   const inFlight = useRef(false);
-  const launch = async (key: string, begin: () => Promise<{ campaign: string; run_id: string; stream: string }>) => {
+  const launch = async (key: string, begin: () => Promise<RunHandle>) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(key);
     setFail("");
     try {
       const r = await begin();
+      if (key === "start" && agent === "codex" && r.cwd) {
+        rememberCodexLaunch(r.run_id, { campaign: r.campaign, stream: r.stream, cwd: r.cwd, deadline: r.no_sessions_deadline_ms ?? null, draft: d,
+          project: project?.id ?? route.project, newProject: route.params.new === "1" });
+      }
       writeDraft(askKey, "");
       go("run", { slug: r.campaign, id: r.run_id, stream: r.stream });
     } catch (e) {

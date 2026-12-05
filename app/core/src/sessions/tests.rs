@@ -78,8 +78,8 @@ IFS= read -r choice
 printf '\noperator choice: %s\n' "$choice"
 "#;
     sup.spawn_classic_codex(stream, spec(&["/bin/sh", "-c", script], &dir), WAIT).unwrap();
-    let visible = wait_lines(&bus, stream, |rows| rows.iter().any(|line| line == CODEX_TRUST_NOTICE));
-    assert_eq!(visible, vec![CODEX_TRUST_NOTICE], "only fixed text appears while the child is waiting");
+    let visible = wait_lines(&bus, stream, |rows| rows.len() >= CODEX_TRUST_NOTICE.len());
+    assert_eq!(visible, CODEX_TRUST_NOTICE, "only fixed text appears while the child is waiting");
     assert!(sup.is_running(stream).unwrap());
     assert_eq!(sup.write(stream, b"2\n"), Err(SessionError::ReadOnly));
     sup.set_take_over(stream, true).unwrap();
@@ -87,7 +87,7 @@ printf '\noperator choice: %s\n' "$choice"
     assert!(sup.wait(stream, WAIT).unwrap().is_some());
     let visible = lines(&bus, stream);
     assert!(visible.iter().any(|line| line == "operator choice: 2"));
-    assert_eq!(visible.iter().filter(|line| *line == CODEX_TRUST_NOTICE).count(), 1);
+    assert_eq!(visible.iter().filter(|line| *line == CODEX_TRUST_NOTICE[0]).count(), 1);
 }
 
 #[test]

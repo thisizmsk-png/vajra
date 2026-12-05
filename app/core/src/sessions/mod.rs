@@ -858,7 +858,15 @@ fn push_line(bus: &Bus, stream: &str, redactor: &Redactor, tail: &mut VecDeque<S
     let _ = bus.push(stream, &clean);
 }
 
-const CODEX_TRUST_NOTICE: &str = "Codex asks: Trust this folder? To answer, choose Take over. Use the arrow keys to select Trust and continue or Quit, then press Enter. Continue only if you trust this project's files.";
+const CODEX_TRUST_NOTICE: &[&str] = &[
+    "Codex asks: Trust this folder?",
+    "1. Trust and continue",
+    "2. Quit",
+    "Choose Take over to type.",
+    "Select with the arrow keys.",
+    "Press Enter to confirm.",
+    "Continue only if you trust this folder.",
+];
 
 fn codex_trust_menu(pending: &[u8]) -> bool {
     let text = ansi::menu_text(&String::from_utf8_lossy(pending)).to_ascii_lowercase();
@@ -891,7 +899,9 @@ fn read_loop(
                         trust_deadline = None;
                     } else if codex_trust_menu(&pending) {
                         // TUI frames can wait here without a newline. Publish fixed text only, never any bytes from the frame.
-                        let _ = bus.push(stream, CODEX_TRUST_NOTICE);
+                        for line in CODEX_TRUST_NOTICE {
+                            let _ = bus.push(stream, line);
+                        }
                         trust_deadline = None;
                     }
                 }
