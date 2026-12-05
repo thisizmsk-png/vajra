@@ -9,7 +9,7 @@ import { Empty, LoadingRows, Problem, problemDetail } from "../states";
 import { useCampaignIntegrity } from "../campaignIntegrity";
 import { FolderField } from "../FolderField";
 import type { Campaign, Report } from "../../ipc";
-import { useSavedFolder } from "../../projects/current";
+import { useCurrentProject, useSavedFolder } from "../../projects/current";
 import { useProjects } from "../../projects/store";
 import { useRoute } from "../../router";
 import { ago } from "../when";
@@ -90,6 +90,9 @@ const COLUMNS = (open: (c: Campaign) => void, report: (c: Campaign) => void, ver
 export function History() {
   const [, go] = useRoute();
   const { runIds } = useProjects();
+  const { project } = useCurrentProject();
+  const [failures, setFailures] = useState<Awaited<ReturnType<typeof api.runFailures>>["runs"]>([]);
+  const failedHere = failures.filter((run) => !project || run.project === project.id);
   const [loaded, setCamps] = useState<Campaign[] | null>(null);
   const camps = useCampaignIntegrity(loaded); // the list as loaded, with each "checking" badge filled in as its call returns
   const [loadErr, setLoadErr] = useState("");
@@ -106,6 +109,7 @@ export function History() {
 
   const load = useCallback(() => {
     api.listCampaigns().then((r) => { setCamps(r.campaigns); setLoadErr(""); }, (e) => setLoadErr(problemDetail(e)));
+    void api.runFailures().then((r) => setFailures(r.runs), () => undefined);
   }, []);
   useEffect(load, [load]);
   useEffect(() => onChanged(load), [load]);
@@ -151,7 +155,7 @@ export function History() {
     <div className="v-screen v-history">
       <header className="v-screen__head" data-tauri-drag-region>
         <Text as="h1" variant="label">{S.history.title}</Text>
-        {camps && <span className="v-screen__meta">{S.history.count(camps.length)}</span>}
+        {camps && <span className="v-screen__meta">{S.history.count(new Set([...camps.map((c) => c.slug), ...failedHere.map((run) => run.campaign)]).size)}</span>}
       </header>
       <div className={view ? "v-history__body v-history__body--open" : "v-history__body"}>
         <div className="v-screen__body v-history__main">
@@ -159,11 +163,22 @@ export function History() {
             <div className="v-panel__bar">
               <h2 id="v-history-camps" className="v-panel__title">{S.history.campaigns}</h2>
             </div>
-            {(loadErr || !camps || camps.length === 0) && (
+            {failedHere.length > 0 && (
+              <ul className="v-home__campaigns" aria-label={S.home.failedRuns}>
+                {failedHere.map((run) => (
+                  <li key={run.run_id}>
+                    <StatusDot status="failed" className="v-home__dot" />
+                    <button type="button" className="v-history__slug" onClick={() => go("review", { slug: run.campaign })}>{S.home.failedRun(run.run_id)}</button>
+                    <span className="v-home__slug">{run.message}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {(loadErr || !camps || (camps.length === 0 && failedHere.length === 0)) && (
               <div className="v-panel__body">
                 {loadErr && <Problem title={S.history.failed} detail={loadErr} retry={load} />}
                 {!camps && !loadErr && <LoadingRows label={S.states.loading} />}
-                {camps && camps.length === 0 && (
+                {camps && camps.length === 0 && failedHere.length === 0 && (
                   <Empty at="panel" title={S.history.empty} action={<Button onClick={() => go("home")}>{S.states.goHome}</Button>}>{S.history.emptyHint}</Empty>
                 )}
               </div>
