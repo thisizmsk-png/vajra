@@ -7498,9 +7498,9 @@ fn a_codex_lead_whose_window_overflows_the_file_cap_is_ended() {
 /// #241 L2: no sessions folder in the Codex home at all: before `LEAD_NO_SESSIONS_WAIT` the Lead waits; past it, it is
 /// ended with the reason, instead of running unchecked for the full `LEAD_PROOF_WAIT`.
 #[test]
-fn a_codex_lead_whose_sessions_land_elsewhere_is_ended_after_a_minute() {
+fn a_codex_lead_with_no_sessions_folder_is_ended_after_a_minute() {
     let t = Tmp::outside_temp();
-    let (app, stream, _c) = codex_lead(&t);
+    let (app, stream, c) = codex_lead(&t);
     let _ = fs::remove_dir_all(t.home().join(".codex/sessions"));
     app.check_codex_leads();
     assert!(app.sup.is_running(&stream).unwrap(), "inside the first minute the Lead waits");
@@ -7511,6 +7511,12 @@ fn a_codex_lead_whose_sessions_land_elsewhere_is_ended_after_a_minute() {
     assert!(lead_ended(&app, &stream), "past a minute with no sessions folder, the Lead ends");
     let said = collect_changes(&sub, Duration::from_secs(1)).map(|p| p.to_string()).unwrap_or_default();
     assert!(said.contains(&stream), "the end is pushed on the Lead's own stream: {said}");
+    let failures = app.run_failures().unwrap();
+    let runs = failures["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "the reason stays visible after the run ends: {failures}");
+    assert_eq!(runs[0]["run_id"], c.run_id);
+    let message = runs[0]["message"].as_str().unwrap();
+    assert!(message.contains(crate::adapter::profiles::PROFILE_NOT_APPLIED) && message.contains("no sessions folder"), "{message}");
 }
 
 /// The marker shows but a Vajra dir is readable: ended with the check's reason.
