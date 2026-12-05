@@ -44,7 +44,7 @@ export type ProjectsView = {
   /** The run ids the core says are live: a screen polls its run only while it is one of these. */
   liveRuns: string[];
   /** Each live run's own terminal stream (`run-<session>`, where Take over acts, P-01) and campaign, by run id. */
-  liveRunInfo?: Record<string, { stream: string; campaign: string }>;
+  liveRunInfo?: Record<string, { stream: string; campaign: string; provider?: "codex" }>;
   /** The campaigns a process of this app runs now; null or absent when that could not be read. */
   liveCampaigns?: string[] | null;
   /** The project ids the core pinned on the live runs (`active_runs[].project`): a run with no resume target (Codex) is
@@ -174,11 +174,11 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
       const liveRuns = active.status === "fulfilled" && Array.isArray(active.value?.runs)
         ? (active.value.runs as { run_id?: unknown }[]).map((r) => r.run_id).filter((r): r is string => typeof r === "string")
         : [];
-      const liveRunInfo: Record<string, { stream: string; campaign: string }> = {};
+      const liveRunInfo: NonNullable<ProjectsView["liveRunInfo"]> = {};
       if (active.status === "fulfilled" && Array.isArray(active.value?.runs)) {
-        for (const r of active.value.runs as { run_id?: unknown; stream?: unknown; campaign?: unknown }[]) {
+        for (const r of active.value.runs as { run_id?: unknown; stream?: unknown; campaign?: unknown; provider?: unknown }[]) {
           if (typeof r.run_id === "string" && typeof r.stream === "string" && r.stream.startsWith("run-")) {
-            liveRunInfo[r.run_id] = { stream: r.stream, campaign: typeof r.campaign === "string" ? r.campaign : "" };
+            liveRunInfo[r.run_id] = { stream: r.stream, campaign: typeof r.campaign === "string" ? r.campaign : "", provider: r.provider === "codex" ? "codex" : undefined };
           }
         }
       }

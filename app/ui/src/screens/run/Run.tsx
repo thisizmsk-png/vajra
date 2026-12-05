@@ -16,7 +16,7 @@ import { Empty, Problem, problemDetail } from "../states";
 import { EvidenceApproval } from "./EvidenceApproval";
 import { Proof } from "./Proof";
 import { RunLog } from "./RunLog";
-import { StopRunButton } from "../crew/RunControls";
+import { RunTerminal, StopRunButton } from "../crew/RunControls";
 import { useTaskActivity } from "./taskActivity";
 import { clock, isWorking, runStalled } from "../crew/crewLive";
 import { ago, parseWhen } from "../when";
@@ -283,6 +283,7 @@ export function Run() {
   const inlineList = sorted.length <= INLINE_MAX;
   const countText = passing === sorted.length ? S.run.allPass : S.run.countSentence(passing, sorted.length, sorted.filter((r) => r.status === "fail").length, sorted.filter((r) => r.status === "stale").length);
   const goal = P.campaigns.find((c) => c.slug === slug)?.goal?.trim();
+  const liveForCampaign = Object.entries(P.liveRunInfo ?? {}).filter(([, run]) => run.campaign === slug);
   return (
     <div className="v-home">
       <header className="v-run__head">
@@ -292,9 +293,10 @@ export function Run() {
           {goal && <span>{S.run.title}</span>}
           <code>{slug}</code>
           {/* P-03: the live run of this campaign can be stopped here, by the human only. */}
-          {Object.entries(P.liveRunInfo ?? {}).filter(([, r]) => r.campaign === slug).map(([id]) => <StopRunButton key={id} runId={id} />)}
+          {liveForCampaign.map(([id]) => <StopRunButton key={id} runId={id} />)}
         </div>
       </header>
+      {liveForCampaign.filter(([, run]) => run.provider === "codex").map(([id]) => <RunTerminal key={id} runId={id} />)}
       {/* The first run from the welcome: one line on what the evidence rows mean. It lives in the link, so it is gone on the next visit. */}
       {route.params.first === "1" && (
         <div className="v-run__first" role="note">

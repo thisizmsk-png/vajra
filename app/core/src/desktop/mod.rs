@@ -1301,6 +1301,7 @@ impl App {
             let spec = SpawnSpec { argv, cwd: cwd.to_path_buf(), rows: PTY_ROWS, cols: PTY_COLS, redact: nonces.clone(), extra_env: Vec::new() };
             let r = match pin {
                 Some(pin) => self.sup.spawn_pinned(&stream, spec, pin),
+                None if engine == Engine::Codex => self.sup.spawn_classic_codex(&stream, spec, LEAD_NO_SESSIONS_WAIT),
                 None => self.sup.spawn(&stream, spec),
             };
             r.map_err(|e| fail(if e == crate::sessions::SessionError::BinaryChanged { crate::adapter::profiles::CLAUDE_CHANGED.reason } else { "spawn_failed" }, e))
@@ -3234,7 +3235,7 @@ impl App {
         let mut active: Vec<Value> = runs
             .iter()
             .filter(|(s, _)| self.sup.is_running(s).unwrap_or(false))
-            .map(|(s, r)| json!({"stream": s, "session_id": r.session_id, "run_id": r.run_id, "campaign": r.campaign, "project": self.pinned_project(&r.run_id)}))
+            .map(|(s, r)| json!({"stream": s, "session_id": r.session_id, "run_id": r.run_id, "campaign": r.campaign, "project": self.pinned_project(&r.run_id), "provider": self.read_run_provider(&r.run_id).map(Engine::id)}))
             .collect();
         active.sort_by(|a, b| a["stream"].as_str().cmp(&b["stream"].as_str()));
         Ok(json!({"count": active.len(), "runs": active}))

@@ -334,10 +334,17 @@ pub struct Supervisor {
 /// Receives the `provider_error` event of a worker that died. The app installs one that tells the lead and the DG.
 pub type ErrorSink = Arc<dyn Fn(&ProviderError) + Send + Sync>;
 
-/// What the reader thread does when its child is gone.
-struct ExitHooks {
+/// Supervisor behavior chosen by the trusted launch path.
+enum LaunchMode {
+    Standard,
+    Pinned(BinPin),
+    CodexStartup(Duration),
+}
+
+struct ReaderHooks {
     log: Option<Arc<Logger>>,
     report: Option<(ProviderTag, ErrorSink)>,
+    codex_startup: Option<Duration>,
     /// The ownership record to forget once the process is reaped.
     owned: Option<(Arc<crate::owned::Ledger>, u32, u64)>,
 }
@@ -428,6 +435,15 @@ impl Supervisor {
     /// the session id as its run) before this returns, and forgetting it when it is reaped. A record that cannot be
     /// written kills the process and refuses the spawn: no lead or worker runs that a crash would lose track of.
     pub fn spawn_owned(&self, id: &str, spec: SpawnSpec, tag: Option<ProviderTag>, who: OwnedAs) -> Result<(), SessionError> {
+        self.spawn_agent(id, spec, tag, who, LaunchMode::Standard)
+    }
+
+    /// Classic Codex uses the same environment and ownership rules. Only its startup menu is recognized in the reader.
+    pub(crate) fn spawn_classic_codex(&self, id: &str, spec: SpawnSpec, startup: Duration) -> Result<(), SessionError> {
+        self.spawn_agent(id, spec, None, OwnedAs::default(), LaunchMode::CodexStartup(startup))
+    }
+
+    fn spawn_agent(&self, id: &str, spec: SpawnSpec, tag: Option<ProviderTag>, who: OwnedAs, mode: LaunchMode) -> Result<(), SessionError> {
         if let Some(why) = lock(&self.refuse_all).clone() {
             return Err(SessionError::Ledger(why));
         }
@@ -439,7 +455,7 @@ impl Supervisor {
         }
         let mut env = user_env();
         env.extend(spec.extra_env.iter().cloned());
-        self.start(id, &spec, &env, tag, Some(who), None)
+        self.start(id, &spec, &env, tag, Some(who), mode)
     }
 
     /// #186 L1: `spawn` for a classic launch whose argv[0] the caller resolved to an absolute path and pinned. The pin
@@ -448,18 +464,7 @@ impl Supervisor {
         if !spec.argv.first().is_some_and(|a| Path::new(a).is_absolute()) {
             return Err(SessionError::BinaryChanged);
         }
-        if let Some(why) = lock(&self.refuse_all).clone() {
-            return Err(SessionError::Ledger(why));
-        }
-        if id.starts_with(SETUP_STREAM) {
-            return Err(SessionError::InvalidId);
-        }
-        if !extra_env_ok(&spec.extra_env) {
-            return Err(SessionError::BadEnv);
-        }
-        let mut env = user_env();
-        env.extend(spec.extra_env.iter().cloned());
-        self.start(id, &spec, &env, None, Some(OwnedAs::default()), Some(pin))
+        self.spawn_agent(id, spec, None, OwnedAs::default(), LaunchMode::Pinned(pin))
     }
 
     /// A one-click install (ADR-17, bhishma condition 8) on bus stream `setup-<id>`: exactly the Setup env profile,
@@ -477,13 +482,13 @@ impl Supervisor {
         let spec = SpawnSpec { argv, cwd: cwd.to_path_buf(), rows: 24, cols: 100, redact: r, extra_env: Vec::new() };
         // Not an agent: no ownership record and no agent mark, so its env is exactly the Setup profile and the crash
         // reconcile never kills an install midway.
-        self.start(id, &spec, env.vars(), None, None, None)
+        self.start(id, &spec, env.vars(), None, None, LaunchMode::Standard)
     }
 
     /// `who`: an agent, recorded in the ownership ledger and given its mark; `None` for a one-click install.
     fn start(
         &self, id: &str, spec: &SpawnSpec, env: &[(&'static str, OsString)], tag: Option<ProviderTag>, who: Option<OwnedAs>,
-        pin: Option<BinPin>,
+        mode: LaunchMode,
     ) -> Result<(), SessionError> {
         if self.closing.load(Ordering::SeqCst) {
             return Err(SessionError::ShuttingDown);
@@ -545,7 +550,7 @@ impl Supervisor {
         // #186 L1: last thing before the exec, the absolute argv[0] is still the file the launch pinned. A window of
         // microseconds is left between this stat and the exec inside `spawn_pty` (its fork); only `fexecve`, which
         // macOS lacks, would close it.
-        if let Some(p) = pin {
+        if let LaunchMode::Pinned(p) = &mode {
             let bin = Path::new(&spec.argv[0]);
             #[cfg(test)]
             if let Some((_, seam)) = lock(&BEFORE_PIN_RECHECK).iter().find(|(b, _)| b == bin) {
@@ -634,7 +639,11 @@ impl Supervisor {
             let stream = id.to_string();
             let redact = spec.redact.clone();
             let report = tag.and_then(|t| lock(&self.errors).clone().map(|sink| (t, sink)));
-            let hooks = ExitHooks { log, report, owned: owned.clone() };
+            let codex_startup = match mode {
+                LaunchMode::CodexStartup(window) => Some(window),
+                _ => None,
+            };
+            let hooks = ReaderHooks { log, report, owned: owned.clone(), codex_startup };
             match std::thread::Builder::new().name(format!("pty-{id}")).spawn(move || read_loop(&bus, &stream, &redact, reader, child, &session, hooks)) {
                 Ok(h) => h,
                 Err(e) => {
@@ -849,6 +858,14 @@ fn push_line(bus: &Bus, stream: &str, redactor: &Redactor, tail: &mut VecDeque<S
     let _ = bus.push(stream, &clean);
 }
 
+const CODEX_TRUST_NOTICE: &str = "Codex asks: Trust this folder? To answer, choose Take over. Use the arrow keys to select Trust and continue or Quit, then press Enter. Continue only if you trust this project's files.";
+
+fn codex_trust_menu(pending: &[u8]) -> bool {
+    let text = ansi::sanitize(&String::from_utf8_lossy(pending)).to_ascii_lowercase();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    text.contains("trust this folder?") && text.contains("1. trust and continue") && text.contains("2. quit")
+}
+
 fn read_loop(
     bus: &Bus,
     stream: &str,
@@ -856,9 +873,10 @@ fn read_loop(
     mut reader: Box<dyn Read + Send>,
     mut child: Box<dyn Child + Send + Sync>,
     session: &Session,
-    exit: ExitHooks,
+    hooks: ReaderHooks,
 ) {
-    let ExitHooks { log, report, owned } = exit;
+    let ReaderHooks { log, report, owned, codex_startup } = hooks;
+    let mut trust_deadline = codex_startup.and_then(|window| Instant::now().checked_add(window));
     let log = log.as_deref();
     let mut tail: VecDeque<String> = VecDeque::with_capacity(errors::TAIL_LINES);
     let mut pending: Vec<u8> = Vec::new();
@@ -868,6 +886,15 @@ fn read_loop(
             Ok(0) => break,
             Ok(n) => {
                 pending.extend_from_slice(&buf[..n]);
+                if let Some(deadline) = trust_deadline {
+                    if Instant::now() >= deadline {
+                        trust_deadline = None;
+                    } else if codex_trust_menu(&pending) {
+                        // TUI frames can wait here without a newline. Publish fixed text only, never any bytes from the frame.
+                        let _ = bus.push(stream, CODEX_TRUST_NOTICE);
+                        trust_deadline = None;
+                    }
+                }
                 let mut start = 0;
                 while let Some(i) = pending[start..].iter().position(|&b| b == b'\n') {
                     push_line(bus, stream, redactor, &mut tail, &pending[start..start + i]);
