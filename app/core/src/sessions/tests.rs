@@ -71,9 +71,9 @@ fn classic_codex_reports_a_buffered_startup_menu_without_sending_keys_or_reveali
     let (sup, bus, dir) = setup("codex-startup");
     let stream = "run-fixture";
     let script = r#"stty -echo
-printf 'synthetic-private-text \033[2JTrust this folder? '
+printf 'synthetic-private-text \033[2JTr\033[1must\033[22m\033[1Cthis\033[1Cfolder? '
 sleep 0.1
-printf '\033[3;1H1. Trust and continue    \033[4;1H2. Quit'
+printf '\033[3;1H1.\033[1CTrust\033[1Cand\033[1Ccontinue\033[4;1H2.\033[1CQuit'
 IFS= read -r choice
 printf '\noperator choice: %s\n' "$choice"
 "#;

@@ -861,7 +861,7 @@ fn push_line(bus: &Bus, stream: &str, redactor: &Redactor, tail: &mut VecDeque<S
 const CODEX_TRUST_NOTICE: &str = "Codex asks: Trust this folder? To answer, choose Take over. Use the arrow keys to select Trust and continue or Quit, then press Enter. Continue only if you trust this project's files.";
 
 fn codex_trust_menu(pending: &[u8]) -> bool {
-    let text = ansi::sanitize(&String::from_utf8_lossy(pending)).to_ascii_lowercase();
+    let text = ansi::menu_text(&String::from_utf8_lossy(pending)).to_ascii_lowercase();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     text.contains("trust this folder?") && text.contains("1. trust and continue") && text.contains("2. quit")
 }

@@ -30,6 +30,15 @@ fn keep_csi(params: &str, intermediates: bool, fin: char) -> bool {
 }
 
 pub fn sanitize(input: &str) -> String {
+    render(input, true)
+}
+
+/// Text for detecting a startup menu. Styling does not separate text, while a cursor move can skip blank cells.
+pub(super) fn menu_text(input: &str) -> String {
+    render(input, false)
+}
+
+fn render(input: &str, preserve_csi: bool) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(c) = chars.next() {
@@ -59,10 +68,14 @@ pub fn sanitize(input: &str) -> String {
                 }
                 if let Some(fin) = fin {
                     if keep_csi(&params, intermediates, fin) {
-                        out.push(ESC);
-                        out.push('[');
-                        out.push_str(&params);
-                        out.push(fin);
+                        if preserve_csi {
+                            out.push(ESC);
+                            out.push('[');
+                            out.push_str(&params);
+                            out.push(fin);
+                        } else if fin != 'm' {
+                            out.push(' ');
+                        }
                     }
                 }
             }
