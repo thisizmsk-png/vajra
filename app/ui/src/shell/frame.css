@@ -64,6 +64,9 @@
 .v-pcol__none { margin: 0; padding: 2px var(--space-sm) 6px; color: var(--c-text-muted); font: 400 12px/16px var(--font-ui); }
 .v-w2 { display: grid; gap: 2px; width: 100%; padding: 6px var(--space-sm); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--c-text); font: inherit; text-align: left; }
 .v-w2:hover, .v-w2.is-active { background: var(--c-accent); }
+/* The Run lead sits above its workers, which are indented under it with a rule. */
+.v-w2--lead .v-w2__name { font-weight: 600; }
+.v-pcol__nest { margin-left: var(--space-sm); padding-left: var(--space-xs); border-left: 1px solid var(--c-border); }
 .v-w2:focus-visible, .v-srow:focus-visible { outline: 2px solid var(--c-focus-ring); outline-offset: -2px; }
 .v-w2__a { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; }
 .v-w2__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 13px/16px var(--font-ui); }

@@ -13,7 +13,7 @@ import { ProviderMark } from "../screens/ProviderLine";
 
 const isActive = (w: WorkerRow) => w.status === "in_progress" || w.status === "claimed" || w.status === "question";
 
-export function ProjectColumn({ project, campaigns, crews, route, onOrch, onWorker, onSession, liveCampaigns = null }: {
+export function ProjectColumn({ project, campaigns, crews, route, onOrch, onWorker, onRunLead, onSession, liveCampaigns = null }: {
   project: Project;
   campaigns: Campaign[];
   /** The campaigns a process of this app runs now (null: not known), so an old "running" run reads Stalled. */
@@ -23,6 +23,8 @@ export function ProjectColumn({ project, campaigns, crews, route, onOrch, onWork
   route: Route;
   onOrch: () => void;
   onWorker: (w: WorkerRow, crew: ActiveCrew) => void;
+  /** Opens a live run's tree (its Run lead and workers). */
+  onRunLead?: (c: ActiveCrew) => void;
   onSession: (slug: string) => void;
 }) {
   const [q, setQ] = useState("");
@@ -122,14 +124,25 @@ export function ProjectColumn({ project, campaigns, crews, route, onOrch, onWork
               )}
             </div>
             {/* One group per live run when there are several, so each worker shows which run it is in (ADR-15 D5a). */}
-            {many ? crews.map((c) => (
-              <div key={c.runId} role="group" aria-label={S.column.runGroup(c.runId)} className="v-pcol__run">
-                <div className="v-day" aria-hidden="true"><span>{S.column.runGroup(c.runId)}</span><em>{S.column.workersActive(c.workers.filter(isActive).length, c.workers.length)}</em></div>
-                {c.workers.length > 0 ? c.workers.map((w) => row(c, w)) : <p className="v-pcol__none">{S.column.noWorkers}</p>}
-              </div>
-            ))
-              : crew && crew.workers.length > 0 ? crew.workers.map((w) => row(crew, w))
-              : <p className="v-pcol__none">{crew ? S.column.noWorkers : S.column.workersHint}</p>}
+            {/* The chain of command, top down: the Director-General (above), each live run's Run lead, and that run's
+                workers nested under it. */}
+            {crews.length > 0 ? crews.map((c) => {
+              const leadOn = route.screen === "crew" && (!route.params.id || route.params.id === c.runId);
+              return (
+                <div key={c.runId} role="group" aria-label={S.column.runGroup(c.runId)} className="v-pcol__run">
+                  {many && <div className="v-day" aria-hidden="true"><span>{S.column.runGroup(c.runId)}</span><em>{S.column.workersActive(c.workers.filter(isActive).length, c.workers.length)}</em></div>}
+                  {onRunLead && (
+                    <button type="button" className={leadOn ? "v-w2 v-w2--lead is-active" : "v-w2 v-w2--lead"} onClick={() => onRunLead(c)} aria-current={leadOn ? "page" : undefined} aria-label={S.column.runLeadLabel(c.runId)}>
+                      <span className="v-w2__a"><span className="v-w2__name">{S.column.runLeadRow}</span></span>
+                      <span className="v-w2__b"><span className="v-w2__t">{S.column.runGroup(c.runId)}</span></span>
+                    </button>
+                  )}
+                  <div className="v-pcol__nest">
+                    {c.workers.length > 0 ? c.workers.map((w) => row(c, w)) : <p className="v-pcol__none">{S.column.noWorkers}</p>}
+                  </div>
+                </div>
+              );
+            }) : <p className="v-pcol__none">{S.column.workersHint}</p>}
           </section>
         )}
         <section aria-labelledby="v-pcol-sessions">
