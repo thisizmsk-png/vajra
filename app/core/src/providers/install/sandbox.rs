@@ -1408,30 +1408,59 @@ fn restore(home: &Path, before: Option<&[u8]>, written: &[u8], owner: &std::fs::
         // always exists. What was swapped out must be our write (L5); if a save landed since the check above, it is
         // what got swapped out, so it is swapped straight back and kept.
         Some(b) => {
+            // The staged file stays open: its descriptor is how the side name and, after the swap, the settings name
+            // are proven to hold this file and not one put there since (bhishma-335 N7).
             let staged = fsx::create_new(&side).and_then(|mut f| {
                 use std::io::Write;
                 f.write_all(b)?;
-                f.sync_all()
+                f.sync_all()?;
+                Ok(f)
             });
-            if staged.is_err() {
+            let Ok(staged) = staged else {
                 let _ = std::fs::remove_file(&side);
                 return Restored::Failed;
-            }
+            };
             #[cfg(test)]
             if let Some(hook) = BEFORE_RESTORE_SWAP.with(|h| h.borrow_mut().take()) {
                 hook();
             }
-            if swap(&side, &path).is_err() {
-                let _ = std::fs::remove_file(&side);
+            if !still_our_write(&side, &staged, b) {
                 return Restored::Failed;
+            }
+            #[cfg(test)]
+            if let Some(hook) = AT_RESTORE_SWAP_BOUNDARY.with(|h| h.borrow_mut().take()) {
+                hook();
+            }
+            // Validate the staged source at the exchange boundary. A substituted source stays at the side name.
+            if !still_our_write(&side, &staged, b) {
+                return Restored::Failed;
+            }
+            if swap(&side, &path).is_err() {
+                if still_our_write(&side, &staged, b) {
+                    let _ = std::fs::remove_file(&side);
+                }
+                return Restored::Failed;
+            }
+            #[cfg(test)]
+            if let Some(hook) = AFTER_RESTORE_SWAP.with(|h| h.borrow_mut().take()) {
+                hook();
+            }
+            // A failed check here could be a newer save after the exchange. Leave the settings entry in place.
+            if !still_our_write(&path, &staged, b) {
+                if still_our_write(&side, owner, written) {
+                    let _ = std::fs::remove_file(&side);
+                }
+                return Restored::Kept;
             }
             if still_our_write(&side, owner, written) {
                 let _ = std::fs::remove_file(&side);
-                return if fsx::read_nofollow_capped(&path, SETTINGS_CAP).is_ok_and(|now| now == b) { Restored::Back } else { Restored::Failed };
+                return Restored::Back;
             }
-            // Not ours: exchange back, so theirs is the settings file again and the staged old bytes go.
-            if swap(&side, &path).is_ok() {
-                let _ = std::fs::remove_file(&side);
+            // A save before the exchange is under the side name. Put it back only while settings is still staged.
+            if still_our_write(&path, &staged, b) && swap(&side, &path).is_ok() {
+                if still_our_write(&side, &staged, b) {
+                    let _ = std::fs::remove_file(&side);
+                }
                 return Restored::Kept;
             }
             Restored::Failed
@@ -1464,6 +1493,10 @@ fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
 thread_local! {
     /// Model a save landing after the old bytes are staged, immediately before the restore's swap.
     pub static BEFORE_RESTORE_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Model a file put under the side name at the final validation before the swap.
+    pub static AT_RESTORE_SWAP_BOUNDARY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Model an external save immediately after the first rollback swap.
+    pub static AFTER_RESTORE_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// How a rollback ended.

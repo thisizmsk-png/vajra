@@ -1411,6 +1411,106 @@ fn a_file_planted_at_a_predictable_side_name_is_never_used() {
     }
 }
 
+/// The rollback's side file in the settings folder, if one is left.
+fn side_files(h: &Home) -> Vec<PathBuf> {
+    std::fs::read_dir(h.home().join(".claude")).unwrap().flatten().map(|e| e.path()).filter(|p| p.file_name().unwrap().to_string_lossy().ends_with(".side")).collect()
+}
+
+/// bhishma-335 N7: a file put under the side name after the old bytes are staged (the staged file replaced by a
+/// rename) is never swapped in as the settings file. The apply's own file stays, the outcome is broken, and the
+/// replacement is left where it was put.
+#[test]
+fn a_side_file_replaced_before_the_swap_is_never_published() {
+    let h = Home::new();
+    h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let dir = h.home().join(".claude");
+    let r = apply(&h.home(), &h.data(), &p, 1, &|| {
+        let dir = dir.clone();
+        BEFORE_RESTORE_SWAP.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            let side = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with(".side")).expect("the staged side file");
+            let other = dir.join("planted.json");
+            std::fs::write(&other, b"{\"planted\":true}").unwrap();
+            std::fs::rename(&other, &side).unwrap();
+        })));
+        neither()
+    });
+    assert_eq!(r.outcome, "broken");
+    assert!(r.backup.is_some(), "the backup is named for a manual restore");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), p.after, "the apply's own file stays; the planted one is never published");
+    let left = side_files(&h);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(std::fs::read(&left[0]).unwrap(), b"{\"planted\":true}", "a file that isn't ours is never deleted");
+}
+
+/// bhishma-335 N7: the staged file's bytes changed in place (same inode) before the swap: refused the same way.
+#[test]
+fn a_side_file_rewritten_in_place_before_the_swap_is_never_published() {
+    let h = Home::new();
+    h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let dir = h.home().join(".claude");
+    let r = apply(&h.home(), &h.data(), &p, 1, &|| {
+        let dir = dir.clone();
+        BEFORE_RESTORE_SWAP.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            let side = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with(".side")).expect("the staged side file");
+            std::fs::OpenOptions::new().write(true).truncate(true).open(&side).unwrap();
+            std::fs::write(&side, b"{\"edited\":true}").unwrap();
+        })));
+        neither()
+    });
+    assert_eq!(r.outcome, "broken");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), p.after);
+}
+
+/// A substitution at the exchange boundary is refused by the final source check.
+#[test]
+fn a_side_file_replaced_at_the_swap_boundary_is_never_published() {
+    let h = Home::new();
+    h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let dir = h.home().join(".claude");
+    let r = apply(&h.home(), &h.data(), &p, 1, &|| {
+        let dir = dir.clone();
+        AT_RESTORE_SWAP_BOUNDARY.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            let side = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with(".side")).expect("the staged side file");
+            let other = dir.join("planted.json");
+            std::fs::write(&other, b"{\"planted\":true}").unwrap();
+            std::fs::rename(&other, &side).unwrap();
+        })));
+        neither()
+    });
+    assert_eq!(r.outcome, "broken");
+    assert_eq!(std::fs::read(h.settings()).unwrap(), p.after, "the apply file stays in place");
+    let left = side_files(&h);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(std::fs::read(&left[0]).unwrap(), b"{\"planted\":true}");
+}
+
+#[test]
+fn an_atomic_save_after_the_restore_swap_stays_in_settings() {
+    let h = Home::new();
+    let old = h.write_settings(&json!({"model": "a"}));
+    let p = h.prepared();
+    let path = h.settings();
+    let saved = br#"{"model":"saved after exchange"}"#;
+    let r = apply(&h.home(), &h.data(), &p, 1, &|| {
+        let path = path.clone();
+        let old = old.clone();
+        AFTER_RESTORE_SWAP.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            assert_eq!(std::fs::read(&path).unwrap(), old);
+            let save = path.with_extension("new");
+            std::fs::write(&save, saved).unwrap();
+            std::fs::rename(save, path).unwrap();
+        })));
+        neither()
+    });
+    assert_eq!((r.outcome, r.reason), ("broken", Some("settings_changed")));
+    assert_eq!(std::fs::read(h.settings()).unwrap(), saved);
+    assert_eq!(std::fs::read(r.backup.unwrap()).unwrap(), old);
+    assert!(side_files(&h).is_empty());
+}
+
 /// bhishma-332 L10: the crashed apply's bytes are there but the file can't be shown to be its write (a hard link):
 /// recovery reports broken, never drops the journal silently, and writes nothing.
 #[test]

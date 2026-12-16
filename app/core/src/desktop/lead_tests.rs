@@ -2419,6 +2419,34 @@ fn a_doctor_that_still_fails_rolls_the_settings_back() {
     assert!(audit.contains("DENY desktop-control reason=\"sandbox-settings outcome=rolled_back"), "{audit}");
 }
 
+/// bhishma-335 N5: an apply that did not land is kept across a relaunch, so the plan a fresh app reads carries it
+/// (never On from the plan alone); a later apply that lands clears it.
+#[test]
+fn a_failed_apply_is_kept_across_a_relaunch_until_one_lands() {
+    let t = Tmp::new();
+    let app = t.app();
+    app.set_terminals_live(Arc::new(|| false));
+    let settings = sandbox_home(&t, Some("#!/bin/sh\necho 'WARN  Vajra Desktop denyWrite not active'\nexit 0\n"));
+    std::fs::write(&settings, "{\"model\": \"a\"}").unwrap();
+    assert!(app.sandbox_plan().unwrap().get("last_apply").is_none(), "nothing kept before any apply");
+    let r = app.sandbox_apply(&sandbox_token(&app)).unwrap();
+    assert_eq!(r["outcome"], "rolled_back", "{r}");
+    drop(app);
+    // A fresh app on the same data folder: the plan carries the kept result.
+    let app = t.app();
+    app.set_terminals_live(Arc::new(|| false));
+    let p = app.sandbox_plan().unwrap();
+    assert_eq!((p["last_apply"]["outcome"].as_str(), p["last_apply"]["reason"].as_str()), (Some("rolled_back"), Some("doctor_failed")), "{p}");
+    // The doctor passes now: the apply lands and the kept result is gone.
+    sandbox_home(&t, None);
+    let r = app.sandbox_apply(&sandbox_token(&app)).unwrap();
+    assert_eq!(r["outcome"], "applied", "{r}");
+    assert!(app.sandbox_plan().unwrap().get("last_apply").is_none());
+    // A planted link in its place is never followed.
+    std::os::unix::fs::symlink(&settings, t.data().join("sandbox-last-apply.json")).unwrap();
+    assert!(app.sandbox_plan().unwrap().get("last_apply").is_none());
+}
+
 #[test]
 fn the_sandbox_change_is_refused_while_a_terminal_is_live() {
     let t = Tmp::new();
