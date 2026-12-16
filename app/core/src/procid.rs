@@ -61,9 +61,30 @@ pub fn zombie_stamp(pid: u32) -> Option<u64> {
 /// exited, the stamp of its zombie. On macOS `proc_pidinfo` cannot read a zombie, so a child that exits at once (`true`)
 /// would otherwise look unreadable. Only for the caller's own unreaped child: its pid cannot be reused until it is reaped,
 /// so the zombie is that very child. Not for pids read from a record (use `start_stamp` and `zombie_stamp` there).
+///
+/// A child caught mid-exit (macOS: past the point `proc_pidinfo` answers, not yet marked a zombie) reads as neither for
+/// a moment. Under load that moment was long enough to refuse a launch ("its start time could not be read", seen on CI
+/// for a resumed `printf`). It is read again for up to `CHILD_STAMP_WAIT`: an unreaped child's pid cannot be reused, so
+/// any stamp read in that time is still this child's.
 pub fn child_stamp(pid: u32) -> Option<u64> {
-    start_stamp(pid).or_else(|| zombie_stamp(pid))
+    let read = || start_stamp(pid).or_else(|| zombie_stamp(pid));
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return None;
+    }
+    let deadline = std::time::Instant::now() + CHILD_STAMP_WAIT;
+    loop {
+        if let Some(s) = read() {
+            return Some(s);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
+
+/// How long `child_stamp` keeps reading a child caught between its live and zombie states.
+const CHILD_STAMP_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// `p_stat` of a zombie (sys/proc.h).
 #[cfg(target_os = "macos")]
