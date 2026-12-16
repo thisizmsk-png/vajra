@@ -93,6 +93,34 @@ pub fn engine_version(package_json: &[u8]) -> Option<(String, bool)> {
     Some((s.clone(), (ENGINE_MIN..=ENGINE_MAX).contains(&mm)))
 }
 
+/// The harness catalog, relative to the core crate, whose `engine_scripts.verification_ref` names the reviewed hashes.
+pub const CATALOG: &str = "src/providers/harness_catalog.json";
+/// The engine files the one-click install runs, each pinned by the security review's `<file> sha256 <hex>` in that ref.
+pub const REVIEWED: [&str; 2] = ["scripts/install.sh", "hooks/session-start.sh"];
+
+/// The `REVIEWED` files under `repo` whose sha256 is not the one the catalog's review line names (bhishma L1 on #314),
+/// as `file: why`. Empty when every one matches. A catalog with no review line, a file the line doesn't name, or a file
+/// that can't be read is listed too: nothing unreviewed passes.
+pub fn reviewed_mismatches(repo: &Path, catalog: &[u8]) -> Vec<String> {
+    let line = serde_json::from_slice::<serde_json::Value>(catalog)
+        .ok()
+        .and_then(|v| v.get("engine_scripts")?.get("verification_ref")?.as_str().map(str::to_string));
+    REVIEWED
+        .iter()
+        .filter_map(|file| {
+            let Some(line) = &line else { return Some(format!("{file}: the catalog has no engine review line")) };
+            let Some(want) = line.split_once(&format!("{file} sha256 ")).map(|(_, rest)| rest.chars().take(64).collect::<String>()) else {
+                return Some(format!("{file}: the review line names no sha256 for it"));
+            };
+            match std::fs::read(repo.join(file)) {
+                Ok(bytes) if sha256_hex(&bytes) == want => None,
+                Ok(_) => Some(format!("{file}: changed since the security review")),
+                Err(e) => Some(format!("{file}: {e}")),
+            }
+        })
+        .collect()
+}
+
 /// Pack the engine from the repository at `repo`. A listed name that is unsafe, missing, a symlink, not a regular file,
 /// or that resolves outside the repository is an error (the build fails); a file whose bytes differ from the manifest
 /// only clears `tree_ok`.
