@@ -342,7 +342,9 @@ From `vajra-4/billing.md` (not legal advice):
 - The app launches the stock, unmodified `claude` and `codex` binaries in a PTY, under the user's own login.
 - It never reads, stores, proxies or offers credentials or a claude.ai login. Sign-in happens only in the
   agent's own `/login` or `codex login`, which the user runs.
-- No `--bare`, and no Agent SDK with plan credentials. Runs never use `-p` (VD-13).
+- No `--bare`, and no Agent SDK with plan credentials. Runs never use `-p` (VD-13). Owner decision 2026-12-02:
+  the rule covers runs (workers and Run leads) only. The Director-General runs the user's chosen agent CLI in
+  its headless mode, billed as that provider bills headless use (for Claude Code, `claude -p`), and its card says so.
 - Each agent row shows its billing source: plan login or API key. When an API key is present it wins (Claude
   Code's precedence), and the row says so.
 - An optional API-key mode for big crews: the user sets their own key in their own environment or
