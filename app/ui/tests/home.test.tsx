@@ -480,6 +480,14 @@ describe("Home", () => {
     expect(screen.getByText(msg)).toBeTruthy();
   });
 
+  it("shows a Codex profile verification failure after the run leaves the live list", async () => {
+    const message = "Vajra ended this Codex Lead (profile_not_applied): no sessions folder in the Codex home";
+    await open({ preflight: rows(true), list_campaigns: { campaigns: [] }, active_runs: { count: 0, runs: [] },
+      run_failures: { runs: [{ run_id: "20261205-1842", campaign: "deliver-20261205-1842", message, project: null }] } });
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.queryByText(S.home.campaignsEmpty)).toBeNull();
+  });
+
   it("starts a run with the entered values and opens the Run view", async () => {
     const f = await open({ preflight: rows(true), list_campaigns: { campaigns: [] }, act_start_run: started });
     await screen.findByText("registered");

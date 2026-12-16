@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it } from "vitest";
 import { setTransport } from "../src/ipc";
 import { History } from "../src/screens/history/History";
+import { CurrentProject } from "../src/projects/current";
 import { ProjectsProvider } from "../src/projects/store";
 import { Settings } from "../src/screens/settings/Settings";
 import { S } from "../strings";
@@ -74,6 +75,23 @@ describe("History", () => {
     setTransport(fakeIpc({ list_campaigns: { campaigns: [] } }).transport);
     render(<History />);
     expect(await screen.findByText(S.history.empty)).toBeTruthy();
+  });
+
+  it("shows a failed Codex launch without a campaign and keeps it in its project", async () => {
+    const project = { schema: "vajra.project/1", id: "p_demo", name: "sample", rev: 1, root: "/sample", registered: true, created: null, archived: null } as const;
+    const run = { run_id: "20261205-1842", campaign: "deliver-20261205-1842", project: project.id,
+      message: "Vajra ended this Codex Lead (profile_not_applied): no sessions folder in the Codex home" };
+    setTransport(fakeIpc({ list_campaigns: { campaigns: [] }, run_failures: { runs: [
+      run, { ...run, run_id: "20261205-1832", project: "p_other" },
+    ] } }).transport);
+    window.location.hash = "#/p/p_demo/history";
+    render(<CurrentProject.Provider value={{ project, campaigns: [], focus: null, runId: null }}><History /></CurrentProject.Provider>);
+    const failures = await screen.findByRole("list", { name: S.home.failedRuns });
+    expect(within(failures).getByText(run.message)).toBeTruthy();
+    expect(within(failures).queryByText(S.home.failedRun("20261205-1832"))).toBeNull();
+    expect(screen.queryByText(S.history.empty)).toBeNull();
+    fireEvent.click(within(failures).getByRole("button", { name: S.home.failedRun(run.run_id) }));
+    expect(window.location.hash).toContain("review?slug=deliver-20261205-1842");
   });
 
   const search = async (kb: unknown) => {

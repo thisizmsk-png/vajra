@@ -101,6 +101,7 @@ fn invalid_input(e: InvalidInput) -> Value {
 /// session file, the user's Codex home it writes to, and when it launched.
 #[derive(Clone, Debug)]
 struct LeadCheck {
+    run_id: String,
     want: crate::adapter::profiles::CodexWant,
     marker: PathBuf,
     codex_home: PathBuf,
@@ -1117,7 +1118,7 @@ impl App {
                         LeadVerdict::NotApplied("the Lead's Codex session file vanished or changed right after its Vajra profile was shown in force".into())
                     }
                     LeadVerdict::Pending if !found.sessions_seen && waited(LEAD_NO_SESSIONS_WAIT) => LeadVerdict::NotApplied(
-                        "Codex keeps its session files somewhere Vajra doesn't look (no sessions folder in the Codex home), so the Lead's Vajra profile can't be shown in force".into(),
+                        "Codex did not create a session in the expected location (no sessions folder in the Codex home), so Vajra could not verify the Lead's permission profile".into(),
                     ),
                     LeadVerdict::Pending if waited(LEAD_PROOF_WAIT) => {
                         LeadVerdict::NotApplied("the Lead's Codex session file never showed its first turn, so its Vajra profile can't be shown in force".into())
@@ -1150,7 +1151,9 @@ impl App {
                 LeadVerdict::NotApplied(why) => {
                     lock(&self.lead_checks).remove(&stream);
                     let _ = self.sup.kill(&stream);
-                    let _ = self.bus.push(&stream, &format!("\r\nVajra ended this Codex Lead ({}): {why}\r\n", crate::adapter::profiles::PROFILE_NOT_APPLIED));
+                    let message = format!("Vajra ended this Codex Lead ({}): {why}", crate::adapter::profiles::PROFILE_NOT_APPLIED);
+                    self.write_run_failure(&c.run_id, &message);
+                    let _ = self.bus.push(&stream, &format!("\r\n{message}\r\n"));
                     self.note("lead_profile_not_applied", &[]);
                 }
             }
@@ -1874,7 +1877,7 @@ impl App {
                 if PANIC_AFTER_MARKER.with(|p| p.replace(false)) {
                     panic!("test: a panic between publishing the marker and binding it");
                 }
-                *check.borrow_mut() = Some(LeadCheck { want, marker, codex_home: self.home.join(".codex"), since: std::time::SystemTime::now(), after_applied: None });
+                *check.borrow_mut() = Some(LeadCheck { run_id: run_id.clone(), want, marker, codex_home: self.home.join(".codex"), since: std::time::SystemTime::now(), after_applied: None });
                 Ok(a)
             }
         }, false, workers);
