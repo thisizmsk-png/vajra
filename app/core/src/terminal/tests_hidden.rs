@@ -292,7 +292,8 @@ fn a_pane_that_was_never_on_the_alternate_screen_is_never_nudged() {
     let (info, out) = open_root(&t, &f);
     out.until("$", 5);
     let ready = f.dir.join("noalt-ready");
-    t.write(info.id, format!("trap 'echo GOT_WINCH' WINCH; touch {}; {BUSY}\n", ready.display(), BUSY = BUSY).as_bytes()).unwrap();
+    // The PTY can echo the setup command after the ready file is visible. Only the trap should emit the full marker.
+    t.write(info.id, format!("trap 'printf \"GOT_%s\\n\" WINCH' WINCH; touch {}; {BUSY}\n", ready.display(), BUSY = BUSY).as_bytes()).unwrap();
     assert!(wait_file(&ready, 10));
     out.now();
     t.set_visible(info.id, false, false).unwrap();

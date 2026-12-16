@@ -68,6 +68,7 @@
 .v-run__phases li .v-text { display: block; }
 /* The one-time line on the Run screen after the first run from the welcome */
 .v-run__first { display: flex; align-items: center; gap: var(--space-md); margin-bottom: var(--space-lg); padding: var(--space-sm) var(--space-md); border-left: 2px solid var(--c-border-strong); background: var(--c-surface); border-radius: 0 var(--radius-md) var(--radius-md) 0; }
+.v-run__startup-path { overflow-wrap: anywhere; }
 .v-run__first > :first-child { flex: 1; min-width: 0; }
 .v-run__row { display: flex; flex-direction: column; justify-content: center; gap: 2px; height: 100%; min-width: 0; border-bottom: 1px solid var(--c-border); }
 .v-run__count { margin-bottom: var(--space-sm); }
