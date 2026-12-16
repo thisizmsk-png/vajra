@@ -1,6 +1,7 @@
 // Shell B (FG-03): project tabs in the title bar, the project column, view tabs, the inspector, the status bar.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { useSyncExternalStore } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTransport } from "../src/ipc";
@@ -452,6 +453,33 @@ describe("Shell B frame (FG-03)", () => {
     await screen.findByRole("heading", { name: S.welcome.title });
     fireEvent.click(screen.getByRole("button", { name: S.frame.addProject }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(S.home.repo)));
+  });
+
+  // A focus request that hasn't landed is dropped when you leave the launcher: coming back later must not take focus.
+  it("leaving the launcher before its field appears drops the Add project focus request", async () => {
+    let open = false;
+    const listeners = new Set<() => void>();
+    const setOpen = (v: boolean) => { open = v; listeners.forEach((l) => l()); };
+    const orig = REGISTRY.orch;
+    // A launcher whose Repository folder field mounts only when the test says, like a lazy chunk still loading.
+    REGISTRY.orch = function SlowLauncher() {
+      const shown = useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => open);
+      return shown ? <div className="v-launch__repo"><input aria-label="slow repo" /></div> : null;
+    };
+    try {
+      boot("", { ...EMPTY, project_discover: { found: [], truncated: false }, "plugin:dialog|open": () => { throw { error: "unavailable" }; } });
+      await screen.findByRole("heading", { name: S.welcome.title });
+      fireEvent.click(screen.getByRole("button", { name: S.frame.addProject }));
+      await waitFor(() => expect(window.location.hash).toContain("new=1"));
+      act(() => { window.location.hash = "#/history"; window.dispatchEvent(new HashChangeEvent("hashchange")); });
+      act(() => { window.location.hash = "#/orch?new=1"; window.dispatchEvent(new HashChangeEvent("hashchange")); });
+      act(() => setOpen(true));
+      const field = await screen.findByLabelText("slow repo");
+      await new Promise((r) => setTimeout(r, 50));
+      expect(document.activeElement).not.toBe(field);
+    } finally {
+      REGISTRY.orch = orig;
+    }
   });
 
   it("picking the same folder again after the field was edited applies it again, and keeps the other fields", async () => {
