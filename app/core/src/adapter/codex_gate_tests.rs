@@ -29,6 +29,8 @@ fn worker(prompt: &'static str, deny: &'static [PathBuf], model: Option<&'static
 fn builder_argvs() -> Vec<(&'static str, Vec<String>)> {
     // As `App::open` does: the folders every profile must deny (the test state folder and app data folder).
     require_denied(Path::new("/h"), Path::new("/h/data"));
+    // As `profiles::codex_profile_name` does for each launch's fresh name.
+    note_minted(PROFILE);
     let deny: &'static [PathBuf] = Box::leak(deny().into_boxed_slice());
     let mut out = vec![
         ("plain lead", profiles::codex_run_lead_argv(Path::new("/opt/bin/codex"), "do the thing well", PROFILE, deny, Path::new("/p"), Path::new("/tmp")).unwrap()),
@@ -403,11 +405,118 @@ fn app_sources() -> Vec<(String, String)> {
         })
         .map(|p| {
             let text = std::fs::read_to_string(&p).unwrap();
-            let lines: Vec<&str> = text.lines().collect();
-            let cut = lines.windows(3).position(|w| w[0].trim() == "#[cfg(test)]" && (w[1].starts_with("mod ") || w[2].starts_with("mod "))).unwrap_or(lines.len());
-            (p.strip_prefix(&root).unwrap().display().to_string(), lines[..cut].join("\n"))
+            (p.strip_prefix(&root).unwrap().display().to_string(), without_test_mods(&text))
         })
         .collect()
+}
+
+/// A source file without its `#[cfg(test)]` modules: an inline one up to its closing brace, or a `mod x;` line. Only the
+/// module is cut, so app code after a mid-file test module is still scanned (bhishma #303 L3).
+fn without_test_mods(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let m = (i + 1..(i + 3).min(lines.len())).find(|&j| lines[j].trim_start().starts_with("mod ") || lines[j].trim_start().starts_with("pub mod ") || lines[j].trim_start().starts_with("pub(crate) mod "));
+        match m.filter(|_| lines[i].trim() == "#[cfg(test)]") {
+            Some(j) if lines[j].trim_end().ends_with(';') => i = j + 1,
+            Some(j) => {
+                let mut depth = 0i32;
+                let mut k = j;
+                while k < lines.len() {
+                    depth += lines[k].matches('{').count() as i32 - lines[k].matches('}').count() as i32;
+                    k += 1;
+                    if depth <= 0 && lines[k - 1].contains('}') {
+                        break;
+                    }
+                }
+                i = k;
+            }
+            None => {
+                out.push(lines[i]);
+                i += 1;
+            }
+        }
+    }
+    out.join("\n")
+}
+
+/// The extern functions a local `extern "C"` block could declare to start a process around the spawn lock.
+const RAW_STARTS: [&str; 14] = [
+    "fork", "vfork", "execl", "execle", "execlp", "execv", "execve", "execvp", "execvP", "fexecve", "posix_spawn",
+    "posix_spawnp", "system", "popen",
+];
+
+/// bhishma #303 L4 and L5: a builder argv with one more config key a Vajra launch never sets, in any spelling, is
+/// refused; so is one whose profile name has the right shape but was not made by this app.
+#[test]
+fn an_unlisted_config_key_or_an_unmade_profile_is_refused() {
+    for (what, good) in builder_argvs() {
+        let dd = good.iter().position(|w| w == "--").unwrap();
+        for kv in [
+            "mcp_servers={x={command=\"/bin/sh\"}}",
+            "mcp_servers.x.command=\"/bin/sh\"",
+            "notify=[\"/bin/sh\",\"-c\",\"x\"]",
+            "sandbox_mode = \"danger-full-access\"",
+            "shell_environment_policy.inherit=\"all\"",
+            "approval_policy=\"on-request\"",
+            "model_provider=\"other\"",
+        ] {
+            let mut a = good.clone();
+            a.splice(dd..dd, ["-c".to_string(), kv.to_string()]);
+            assert!(check(&a).is_err(), "{what} plus {kv}");
+        }
+        let unmade = good.iter().map(|w| w.replace(PROFILE, "vajra-fedcba9876543210")).collect::<Vec<_>>();
+        assert!(check(&unmade).is_err_and(|e| e.0.contains("not made by this app")), "{what}: a name this app never made");
+    }
+}
+
+/// bhishma #303 L3: the source scan catches what the ban list alone can't: a group allow that lifts the spawn ban
+/// (`disallowed_methods` is in clippy's style group), a local extern block declaring a raw start, and app code after a
+/// mid-file test module.
+#[test]
+fn the_source_scan_sees_group_allows_local_externs_and_code_after_a_test_mod() {
+    let mid = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() {\n    }\n}\nfn after() { libc::system(x) }\n";
+    let kept = without_test_mods(mid);
+    assert!(kept.contains("fn after()") && !kept.contains("fn t()"), "{kept}");
+    assert!(without_test_mods("#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod tests;\nfn b() {}\n").contains("fn b()"));
+    assert_eq!(spawn_ban_lifts("#![allow(clippy::style)]"), vec!["#![allow(clippy::style)]".to_string()]);
+    assert_eq!(spawn_ban_lifts("#[expect(clippy::all)]\nfn x() {}"), vec!["#[expect(clippy::all)]".to_string()]);
+    assert!(spawn_ban_lifts("#[allow(clippy::too_many_arguments)]").is_empty());
+    assert_eq!(raw_start_externs("extern \"C\" {\n    fn execv(p: *const c_char, a: *const *const c_char) -> c_int;\n}\n"), vec!["execv".to_string()]);
+    assert!(raw_start_externs("extern \"C\" {\n    fn proc_pidinfo(pid: c_int) -> c_int;\n}\n").is_empty());
+}
+
+/// Attributes that lift the spawn ban: one naming `disallowed_methods`, or clippy's style, all or restriction group.
+fn spawn_ban_lifts(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("#") && (l.contains("allow(") || l.contains("expect(")))
+        .filter(|l| ["disallowed_methods", "clippy::style", "clippy::all", "clippy::restriction"].iter().any(|g| l.contains(g)))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The raw process starts a local `extern` block declares.
+fn raw_start_externs(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for l in text.lines().map(str::trim) {
+        if l.starts_with("extern") || l.starts_with("unsafe extern") {
+            inside = l.ends_with('{');
+            continue;
+        }
+        if inside && l.starts_with('}') {
+            inside = false;
+        }
+        if let Some(name) = inside.then(|| l.trim_start_matches("pub ").trim_start_matches("safe ").trim_start_matches("unsafe ").strip_prefix("fn ")).flatten() {
+            let name = name.split(['(', '<']).next().unwrap_or("").trim();
+            if RAW_STARTS.contains(&name) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// The gate holds only while every start goes through the spawn lock. This fails if a new file lifts clippy's spawn
@@ -423,6 +532,9 @@ fn no_app_code_can_start_a_process_around_the_gate() {
         for l in text.lines().filter(|l| l.contains("disallowed_methods")) {
             assert!(f == "lib.rs" && l.trim() == "#![cfg_attr(test, allow(clippy::disallowed_methods))]", "{f} lifts the spawn ban outside tests: {l}");
         }
+        let groups: Vec<String> = spawn_ban_lifts(text).into_iter().filter(|l| !l.contains("disallowed_methods")).collect();
+        assert!(groups.is_empty(), "{f} lifts the spawn ban with a clippy group: {groups:?}");
+        assert!(raw_start_externs(text).is_empty(), "{f} declares a raw process start: {:?}", raw_start_externs(text));
     }
     let lock = &srcs.iter().find(|(f, _)| f == "spawnlock.rs").unwrap().1;
     for f in ["pub fn spawn(", "pub fn spawn_pty("] {
@@ -435,7 +547,8 @@ fn no_app_code_can_start_a_process_around_the_gate() {
     for m in [
         "std::process::Command::spawn", "std::process::Command::output", "std::process::Command::status",
         "portable_pty::SlavePty::spawn_command", "std::os::unix::process::CommandExt::exec", "libc::fork",
-        "libc::execv", "libc::execve", "libc::execvp", "libc::posix_spawn", "libc::posix_spawnp",
+        "libc::execv", "libc::execve", "libc::execvp", "libc::posix_spawn", "libc::posix_spawnp", "libc::execl",
+        "libc::execle", "libc::execlp", "libc::system", "libc::popen",
     ] {
         assert!(clippy.contains(&format!("path = \"{m}\"")), "clippy.toml bans {m}");
     }

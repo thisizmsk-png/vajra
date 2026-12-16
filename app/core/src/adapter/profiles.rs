@@ -344,7 +344,10 @@ pub fn codex_project_outside(worktree: &Path) -> Option<String> {
 /// table of the same name would merge into ours and could add write roots (S11 hostile-config check), so the name is
 /// one the user can't know in advance.
 pub fn codex_profile_name() -> std::io::Result<String> {
-    Ok(format!("vajra-{}", crate::control::nonce::random_hex(8)?))
+    let name = format!("vajra-{}", crate::control::nonce::random_hex(8)?);
+    // The Codex gate accepts only names made here (bhishma #303 L5).
+    super::codex_gate::note_minted(&name);
+    Ok(name)
 }
 
 pub(crate) fn valid_profile_name(n: &str) -> bool {

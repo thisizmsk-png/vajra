@@ -9,7 +9,8 @@
 //! Anything else that would start Codex is refused before the spawn. Three non-agent forms pass: `codex --version` and
 //! `codex login status` (the provider probe) and `codex login` (the sign-in terminal).
 //!
-//! What this gate proves is only the argv's shape. Which folders the session really could not read is what each launch's
+//! It sees only starts made by the app: a Codex the user, a session's own tools or another program start never passes
+//! here. What this gate proves is only the argv's shape. Which folders the session really could not read is what each launch's
 //! read-back checks in the session's own `turn_context`, and a session whose deny is missing is ended there.
 
 use std::ffi::OsStr;
@@ -237,6 +238,40 @@ fn key_of(kv: &str) -> (String, &str) {
     (k.chars().filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'').collect(), v.trim())
 }
 
+/// The profile names `profiles::codex_profile_name` made in this app's life.
+static MINTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Record a profile name this app made; the gate accepts only these.
+pub(crate) fn note_minted(name: &str) {
+    MINTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(name.to_string());
+}
+
+fn minted(name: &str) -> bool {
+    MINTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|n| n == name)
+}
+
+/// A config key (as `key_of` gives it) and value a Vajra Codex launch sets: the approval and notify values fixed, the
+/// only MCP server the run's own `vajra_run` with its one argument, and the gateway provider's retry counts.
+fn config_allowed(k: &str, v: &str) -> bool {
+    let id = crate::providers::codex_home::PROVIDER_ID;
+    match k {
+        "approval_policy" => v == "\"never\"",
+        "notify" => v == "[]",
+        "web_search" | "features.multi_agent" | "features.goals" | "model_reasoning_effort" | "default_permissions" => true,
+        "mcp_servers" => run_server_only(v),
+        _ => k == format!("model_providers.{id}.request_max_retries") || k == format!("model_providers.{id}.stream_max_retries"),
+    }
+}
+
+/// `mcp_servers={vajra_run={command="<abs>",args=["--mcp-run"],...}}` and nothing else.
+fn run_server_only(v: &str) -> bool {
+    let Ok(doc) = format!("t={v}").parse::<toml::Table>() else { return false };
+    let Some(toml::Value::Table(t)) = doc.get("t") else { return false };
+    let Some(toml::Value::Table(s)) = t.get(crate::control::mcp::RUN_SERVER_NAME).filter(|_| t.len() == 1) else { return false };
+    let args = s.get("args").and_then(toml::Value::as_array).map(|a| a.iter().map(toml::Value::as_str).collect::<Vec<_>>());
+    s.get("command").and_then(toml::Value::as_str).is_some_and(|c| Path::new(c).is_absolute()) && args == Some(vec![Some("--mcp-run")])
+}
+
 /// Exactly one `default_permissions` naming a fresh Vajra profile, whose file-system table is given once and denies at
 /// least one folder; no other key under `permissions`, and no user profile selected by config.
 fn profile_selected(config: &[&str]) -> Result<(), Refused> {
@@ -248,8 +283,19 @@ fn profile_selected(config: &[&str]) -> Result<(), Refused> {
     if !profiles::valid_profile_name(profile) {
         return no("the selected permission profile is not a fresh Vajra one");
     }
+    // bhishma #303 L5: fresh means made by this app (`profiles::codex_profile_name`), not only shaped like one, so a
+    // table someone wrote under that name in the user's Codex config can't merge into it.
+    if !minted(profile) {
+        return no("the selected permission profile was not made by this app");
+    }
     if keys.iter().any(|(k, _)| k == "profile" || k.starts_with("profiles.") || k == "profiles") {
         return no("a config key that selects a user profile");
+    }
+    // bhishma #303 L4: only the keys a Vajra launch sets, in any spelling (`sandbox_mode = "x"` with spaces too).
+    for (k, v) in &keys {
+        if !k.starts_with("permissions") && !config_allowed(k, v) {
+            return no("a config key a Vajra Codex launch never sets");
+        }
     }
     let (fs_key, net_key) = (format!("permissions.{profile}.filesystem"), format!("permissions.{profile}.network"));
     let mut fs: Vec<&str> = Vec::new();
