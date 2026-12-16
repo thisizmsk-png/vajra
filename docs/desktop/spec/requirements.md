@@ -1,7 +1,9 @@
 # Vajra Desktop: Requirements (spec Phase 1)
 
 Status: draft, returned as `needs_decision`. Phase 1 of 3 (Requirements, Design, Tasks). Owner: Product Owner role. Date: 2026-11-05.
-Sources: `docs/commands/deliver.md`, `docs/commands/campaign.md`, the shared brief. Terms: "Lead", "Backend", "Verifier" etc. are the UI names of engine agents (mapping lives in design.md only).
+Sources: `docs/commands/deliver.md`, `docs/commands/campaign.md`, the shared brief. Terms: "Backend", "Verifier" etc. are the UI names of engine agents (mapping lives in design.md only).
+
+**Names in the shipped app (2 Dec 2026).** This document was written before the shell changed, so read its words with this key: every "Lead" in a job, story or criterion below means the **Director-General** when it is the per-project orchestrator you chat with (J3, US-3.x, the control tools), and the **Run lead** when it is the lead of one run. "Crew view" is **Workers** (the project column, plus one tab per opened worker). "Approvals" and "the inbox" are the **Inbox**. "Chat" and "the chat dock" are the **Director-General** view. The Cmd-1 to Cmd-6 section keys (for example Cmd-5 in AC-5.1.4) no longer exist; Cmd-1 to Cmd-9 now pick the Nth project, and UX.md section 7 has the shipped key map. Criteria that name a removed control (the chat dock, Cmd-L, Cmd-J, Cmd-5) are superseded in wording only: the behavior they ask for stays required. Where the Director-General turn differs from a run (it is headless), AC-1.1.7 says so.
 
 ## 0. Open assumptions (owner to confirm or correct)
 
@@ -83,7 +85,7 @@ Jobs: J1 start/resume, J2 crew, J3 Lead chat and control, J4 run view, J5 approv
 ### J2 Crew
 
 **US-2.1** As a Dev, I want a crew tree with status, so that I see who is doing what at a glance.
-- AC-2.1.1 GIVEN a run is active, WHEN I open Crew view, THEN the tree shows Lead -> Run -> agents (one node per task owner per round) -> sub-workers (verifier and reviewer passes, fix-round reruns), each node with role name, a status dot AND a text status (pending, ready, claimed, in_progress, done, blocked, question, failed).
+- AC-2.1.1 GIVEN a run is active, WHEN I open Workers (formerly Crew view), THEN the tree shows Director-General -> Run lead -> Run -> agents (one node per task owner per round) -> sub-workers (verifier and reviewer passes, fix-round reruns), each node with role name, a status dot AND a text status (pending, ready, claimed, in_progress, done, blocked, question, failed).
 - AC-2.1.2 GIVEN `tasks.json` status of a task changes, WHEN the file changes, THEN the node's status updates within 2 s without user action.
 - AC-2.1.3 GIVEN an agent id not in the mapping, WHEN it is rendered, THEN it shows the id title-cased, and no mahabharat name appears anywhere in the UI except the inspector's "engine id" field.
 - AC-2.1.4 (VD-1) GIVEN a run with 10 workers, WHEN the crew view is open, THEN the status bar shows the app's own memory and the run node shows the memory of its `claude` process tree, labelled separately; the app never shows one combined number. (Workers are subagents inside one `claude` process, so per-worker memory is not available and is not invented.)
@@ -164,7 +166,7 @@ Jobs: J1 start/resume, J2 crew, J3 Lead chat and control, J4 run view, J5 approv
 **US-4.2** As a Dev, I want a task graph with owners, so that I see dependencies and waves.
 - AC-4.2.1 GIVEN `tasks.json`, WHEN the graph renders, THEN each node shows task id, owner role name and status text, and edges follow `deps`.
 - AC-4.2.2 GIVEN a graph of 200 tasks, WHEN scrolled or zoomed, THEN the list is virtualized and meets NFR-PERF-3.
-- AC-4.2.3 GIVEN I select a node, WHEN I press Enter, THEN focus jumps to that worker in Crew view.
+- AC-4.2.3 GIVEN I select a node, WHEN I press Enter, THEN focus jumps to that worker in Workers (its worker tab).
 
 **US-4.3** As a Dev, I want acceptance criteria with pass or fail evidence, so that I trust "done".
 - AC-4.3.1 GIVEN a criterion, WHEN it shows "pass", THEN the row lists the command, exit code 0, evidence file path and commit, taken from signed `evidence.json` or the Verifier result.
@@ -178,7 +180,7 @@ Jobs: J1 start/resume, J2 crew, J3 Lead chat and control, J4 run view, J5 approv
 - AC-5.1.1 GIVEN items exist, WHEN I open the inbox, THEN it lists `pending_approval` plans, `need_input` questions, tasks in blocked or question, and sessions waiting on a Claude Code permission prompt, each with source, age and a link.
 - AC-5.1.2 GIVEN a session waits on a permission prompt, WHEN I choose its item, THEN the app focuses that terminal; it does not answer the prompt.
 - AC-5.1.3 GIVEN a new item arrives, WHEN the app is in the background, THEN the Dock badge count updates within 2 s.
-- AC-5.1.4 (VD-9) GIVEN 3 items waiting on me, WHEN I open the inbox (Cmd-5), THEN they are listed oldest first with how long each has waited and the last 3 lines of context, and Enter opens the item's worker or plan.
+- AC-5.1.4 (VD-9) GIVEN 3 items waiting on me, WHEN I open the Inbox (its view tab; the Cmd-5 key is superseded), THEN they are listed oldest first with how long each has waited and the last 3 lines of context, and Enter opens the item's worker or plan.
 - AC-5.1.5 (VD-24) GIVEN 5 workers finish turns and 1 waits for a permission prompt while the app is in the background, WHEN notifications fire, THEN exactly 1 notification appears (the permission wait); worker turn ends never notify; a finished or stuck run notifies once.
 - AC-5.1.6 (STRIDE S2) GIVEN agent output that looks like an inbox item or an app notice, WHEN rendered, THEN it appears only inside that worker's stream as text; inbox items come only from the workflow result, task status or a permission wait.
 
