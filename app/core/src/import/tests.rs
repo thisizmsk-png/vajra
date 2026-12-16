@@ -12,6 +12,63 @@ fn tmp(name: &str) -> PathBuf {
     d.canonicalize().unwrap()
 }
 
+type Hook = Box<dyn Fn(&Path)>;
+
+thread_local! {
+    static AFTER_SLUG_OPEN: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Seam: runs right after a slug folder is opened and before it is read.
+pub(super) fn after_slug_open(p: &Path) {
+    AFTER_SLUG_OPEN.with(|h| {
+        if let Some(f) = h.borrow_mut().take() {
+            f(p);
+        }
+    });
+}
+
+/// bhishma-319 L3: the slug folder is swapped for a link to another folder between its open and its read. The scan
+/// and the confirm both still read the folder they opened (now renamed away), never the link's target.
+#[test]
+fn a_slug_folder_swapped_for_a_link_after_its_open_redirects_nothing() {
+    let d = tmp("slugrace");
+    let wt = d.join("wt");
+    fs::create_dir_all(wt.join(".git/objects")).unwrap();
+    fs::write(wt.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let projects = d.join("projects");
+    let s = projects.join(slug(&wt));
+    fs::create_dir_all(&s).unwrap();
+    fs::write(s.join(format!("{S1}.jsonl")), line(&wt, S1, "t1")).unwrap();
+    // Another folder whose transcript also names `wt`: the link would point the read here.
+    let elsewhere = d.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join(format!("{S2}.jsonl")), line(&wt, S2, "t2")).unwrap();
+    let swap = {
+        let (elsewhere, moved) = (elsewhere.clone(), d.join("moved"));
+        move || {
+            let (elsewhere, moved) = (elsewhere.clone(), moved.clone());
+            AFTER_SLUG_OPEN.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move |p: &Path| {
+                    fs::rename(p, &moved).unwrap();
+                    std::os::unix::fs::symlink(&elsewhere, p).unwrap();
+                }))
+            });
+        }
+    };
+    swap();
+    let mut t = Transcripts::open(&projects);
+    let mut trunc = false;
+    let got: Vec<String> = t.sessions_in(&wt, &|_| false, &mut trunc).into_iter().map(|x| x.session_id).collect();
+    assert_eq!(got, vec![S1.to_string()], "the opened folder is read, not the link's target");
+    // Put the real folder back, then race the confirm the same way.
+    fs::remove_file(&s).unwrap();
+    fs::rename(d.join("moved"), &s).unwrap();
+    let guard = Guard { home: tmp("slugrace-home"), data: tmp("slugrace-data") };
+    assert_eq!(verify_session(&d, &guard, S1, &wt).unwrap(), wt, "the real transcript verifies");
+    swap();
+    assert!(verify_session(&d, &guard, S2, &wt).is_err(), "S2 lives only behind the link");
+}
+
 fn line(cwd: &Path, sid: &str, ts: &str) -> String {
     format!("{{\"type\":\"user\",\"cwd\":\"{}\",\"sessionId\":\"{sid}\",\"timestamp\":\"{ts}\",\"message\":{{\"content\":\"secret words\"}}}}\n", cwd.display())
 }

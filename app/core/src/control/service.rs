@@ -261,11 +261,19 @@ impl Service {
     /// the bounded retired set the redactor still carries, and its dir is retired for removal.
     pub(super) fn retire_core_session(&mut self, sid: &str) {
         let Some(n) = self.core_dirs.remove(sid) else { return };
+        self.retire_nonce(n);
+        self.retired_dirs.insert(sid.to_string());
+    }
+
+    /// Add `n` to the bounded retired set every redactor read carries (once).
+    pub(super) fn retire_nonce(&mut self, n: String) {
+        if self.retired_nonces.contains(&n) {
+            return;
+        }
         self.retired_nonces.push_back(n);
         while self.retired_nonces.len() > RETIRED_NONCES {
             self.retired_nonces.pop_front();
         }
-        self.retired_dirs.insert(sid.to_string());
     }
 
     /// At start, before any agent: every `<control>/<sid>` dir that is not live (a run session or a core worker's),

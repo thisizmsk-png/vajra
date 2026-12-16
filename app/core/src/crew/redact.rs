@@ -167,17 +167,43 @@ fn key_like(tok: &str) -> bool {
     tok.len() >= 32 && tok.chars().any(|c| c.is_ascii_digit()) && tok.chars().any(|c| c.is_ascii_alphabetic())
 }
 
+/// Credentials and key-shaped strings in agent transcript text, after its nonces are gone (bhishma on #300, L3): a Run
+/// lead's tool results can carry an environment dump or a file's contents. The field pass of `redact_provider_text`,
+/// then its key-like pass with two changes for transcript text: a path is checked one folder name at a time (`/` ends
+/// a token), so a long path is not taken for a key, and a git object id or a UUID (the ids a Run lead's thread is full
+/// of) is kept. URLs are left whole. A pure-hex secret of exactly 40 or 64 characters therefore stays; any other
+/// length of hex is still cut.
+pub fn scrub_secrets(text: &str) -> String {
+    let fields = FIELDS.iter().fold(text.to_string(), |s, f| redact_field(&s, f));
+    redact_tokens(&fields, |c| is_token_char(c) && c != '/', |t| key_like(t) && !is_object_id(t))
+}
+
+/// A git object id (40 or 64 hex) or a UUID (8-4-4-4-12 hex).
+fn is_object_id(t: &str) -> bool {
+    let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if hex(t) {
+        return t.len() == 40 || t.len() == 64;
+    }
+    let parts: Vec<&str> = t.split('-').collect();
+    parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12]) && parts.iter().all(|p| hex(p))
+}
+
 fn redact_key_like(s: &str) -> String {
+    redact_tokens(s, is_token_char, key_like)
+}
+
+/// Every maximal run of `is_tok` characters that `secret` says is a secret becomes `<redacted>`.
+fn redact_tokens(s: &str, is_tok: impl Fn(char) -> bool, secret: impl Fn(&str) -> bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut tok = String::new();
     let flush = |tok: &mut String, out: &mut String| {
         if !tok.is_empty() {
-            out.push_str(if key_like(tok) { SECRET } else { tok });
+            out.push_str(if secret(tok) { SECRET } else { tok });
             tok.clear();
         }
     };
     for c in s.chars() {
-        if is_token_char(c) {
+        if is_tok(c) {
             tok.push(c);
         } else {
             flush(&mut tok, &mut out);
@@ -319,6 +345,19 @@ mod tests {
 
     fn red() -> Redactor {
         Redactor::new(Some(N))
+    }
+
+    #[test]
+    fn transcript_scrub_cuts_keys_and_fields_but_keeps_ids_and_paths() {
+        let out = scrub_secrets("GITHUB_TOKEN=ghp_FAKE0123456789abcd and secret: s3cr3tvalue");
+        assert!(!out.contains("ghp_FAKE0123456789abcd") && !out.contains("s3cr3tvalue"), "{out}");
+        let oid = "0123456789abcdef0123456789abcdef01234567";
+        let uuid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let path = "/Users/someone/Development/a-rather-long-project-name-2026/src/main.rs";
+        let out = scrub_secrets(&format!("commit {oid} session {uuid} at {path}"));
+        assert!(out.contains(oid) && out.contains(uuid) && out.contains(path), "{out}");
+        // Hex of any other length is still taken for a key.
+        assert!(!scrub_secrets(N).contains(N));
     }
 
     #[test]

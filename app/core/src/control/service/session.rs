@@ -18,6 +18,10 @@ impl Service {
             Err(_) => nonce::rotate(&dir.root)?,
         };
         dir.sweep_temp();
+        // bhishma on #308, N2: every nonce this session rotated out, across app restarts, is redacted again.
+        for old in nonce::read_retired(&dir.root) {
+            self.retire_nonce(old);
+        }
         self.seq = self.seq.max(dir.max_seq());
         let s = Session {
             id: session_id.into(),
@@ -57,16 +61,19 @@ impl Service {
         relay::sweep_session_entries(&dir, session_id)?;
         relay::clear_core_marker(&dir.root)?;
         let s = self.sessions.get_mut(session_id).ok_or(ControlError::ControlDisabled)?;
+        // bhishma on #308, N2: the outgoing nonce is written to the session's retired file before the rotation, so a
+        // later app restart still knows it. A failed write only loses that redaction (the hook honours no retired
+        // nonce), so it is logged, never a refused resume.
+        let persisted = s.nonce.is_empty() || nonce::retire(&s.dir.root, &s.nonce).is_ok();
         let old = std::mem::take(&mut s.nonce);
         s.nonce = nonce::rotate(&s.dir.root)?;
+        if !persisted {
+            self.log("control_retired_nonce_unsaved", &[]);
+        }
         // bhishma on #300, L2: the rotated-out nonce is still in the Run lead's transcript (its slash command and every
-        // workflow input before the resume). After an app restart nothing else remembers it, so it joins the bounded
-        // retired set every redactor read carries.
+        // workflow input before the resume). It joins the bounded retired set every redactor read carries.
         if !old.is_empty() {
-            self.retired_nonces.push_back(old);
-            while self.retired_nonces.len() > RETIRED_NONCES {
-                self.retired_nonces.pop_front();
-            }
+            self.retire_nonce(old);
         }
         self.log("control_nonce_rotated", &[]);
         Ok(self.nonce(session_id).unwrap_or_default())
