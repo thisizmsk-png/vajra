@@ -85,4 +85,19 @@ describe("the run log's own lines", () => {
     expect(what(log[0])).toBe("t1 used 4.4k tokens");
     expect(what(log[2])).toBe("The run used 5.6k tokens across 2 workers");
   });
+
+  it("names a worker still running at the end as not counted in the run's total (#301 R5)", () => {
+    const gone = entry(9, "worker_unreported", { task: "t9", ticket: "r1.t9.r1", why: "still running at the run's end" });
+    expect(what(gone)).toBe("t9 was still running at the end; its tokens are not in the run's total");
+    render(<RunTokens entries={[...log, gone]} />);
+    expect(screen.getByText(S.tokens.unreported("t9"))).toBeTruthy();
+    cleanup();
+    render(<RunTokens entries={log} />);
+    expect(screen.queryByText(/Not counted/)).toBeNull();
+  });
+  it("names an unreported worker even when there are no receipts", () => {
+    const gone = entry(1, "worker_unreported", { task: "t9" });
+    render(<RunTokens entries={[gone]} />);
+    expect(screen.getByText(S.tokens.unreported("t9"))).toBeTruthy();
+  });
 });

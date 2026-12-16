@@ -527,3 +527,10 @@ Batch 6 R12 installer reports.
 | String | Where | Note |
 |---|---|---|
 | Finish any open run, finish or close any open campaign, and close any open session or terminal before trying the engine install again. | Welcome and Settings engine install refusal | Names open campaigns as a separate blocker. |
+
+vajra-175 run log end (bhishma R5 on #301).
+
+| String | Where | Note |
+|---|---|---|
+| {task} was still running at the end; its tokens are not in the run's total | run log line, worker_unreported | a worker past the end wait stored no figures |
+| Not counted: {tasks}, still running when the run ended. | Tokens used, under the run total | the total leaves those workers out |

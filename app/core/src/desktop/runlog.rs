@@ -85,6 +85,9 @@ pub enum Kind {
     Receipt { scope: String, model: String, tokens: Tokens, usd_micros: u64, weight: Option<Weight> },
     /// One agent session's token use, as its CLI reported it; a field it did not report is null ("not reported"), never 0.
     WorkerReceipt { task: String, ticket: String, tokens: WorkerTokens },
+    /// A worker that reported no token use because it was still running when the run's end wait ran out (#301 R5): the
+    /// run's total does not include it. Logged in its place, before the `RunReceipt`.
+    WorkerUnreported { task: String, ticket: String, why: String },
     /// The run's token use: the field-by-field sum of its `WorkerReceipt` entries, logged after them (`run_total`).
     RunReceipt { workers: u32, tokens: WorkerTokens },
     /// The chain head at `seq` (with `hash`) was sent to the signed record.
@@ -131,6 +134,7 @@ impl Kind {
             Kind::StatusSet { status, reason } => Kind::StatusSet { status: c(status), reason: c(reason) },
             Kind::Receipt { scope, model, tokens, usd_micros, weight } => Kind::Receipt { scope: c(scope), model: c(model), tokens, usd_micros, weight },
             Kind::WorkerReceipt { task, ticket, tokens } => Kind::WorkerReceipt { task: c(task), ticket: c(ticket), tokens },
+            Kind::WorkerUnreported { task, ticket, why } => Kind::WorkerUnreported { task: c(task), ticket: c(ticket), why: c(why) },
             Kind::Anchored { seq, hash } => Kind::Anchored { seq, hash: c(hash) },
             Kind::Noop { what, why } => Kind::Noop { what: c(what), why: c(why) },
             k @ (Kind::ChecksStarted { .. } | Kind::LeadTurn { .. } | Kind::Recovered { .. } | Kind::RunReceipt { .. }) => k,

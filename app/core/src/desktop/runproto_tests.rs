@@ -1707,6 +1707,45 @@ fn a_check_ticket_still_running_at_the_stop_is_waited_for_before_the_token_recei
     assert!(entries.iter().any(|e| matches!(&e.kind, LogKind::RunReceipt { workers: 1, tokens } if *tokens == used)));
 }
 
+/// #301 R5: a worker still running when the end wait runs out stores no usage. Its place in the log says so, inside the
+/// signed prefix, and the run total covers only the workers that reported.
+#[test]
+fn a_worker_still_running_at_the_end_wait_is_logged_as_not_reported() {
+    use crate::control::token_receipt::WorkerTokens as T;
+    let (r, rec, log) = logged_with(Limits { end_wait: Duration::from_millis(300), ..Limits::default() });
+    r.p.plan_tasks(plan1()).unwrap();
+    let t1 = r.dispatch("t1");
+    let used = T { fresh: Some(5), cache_write: None, cache_read: Some(1), output: Some(2) };
+    r.w.report_tokens(&t1, used);
+    r.w.end(&t1, Outcome::Done);
+    // A check ticket the kill does not end (the fake leaves `.verify.` tickets to the test) and that never ends: a
+    // worker idling past the end wait.
+    let (spec, seat) = r.w.spec(&t1);
+    let check = "r1.verify.r1".to_string();
+    {
+        let mut b = crate::lock(&r.w.tickets);
+        let mut t = b[&t1].0.clone();
+        t.id = check.clone();
+        t.state = State::Running;
+        t.tokens = None;
+        b.insert(check.clone(), (t, spec, seat));
+    }
+    let started = std::time::Instant::now();
+    r.p.stop();
+    r.p.flush_record();
+    assert!(started.elapsed() < Duration::from_secs(10), "the end wait is bounded by the limit");
+    let entries = log.since(0, 500).0;
+    let missing: Vec<String> = entries.iter().filter_map(|e| match &e.kind {
+        LogKind::WorkerUnreported { ticket, why, .. } => Some(format!("{ticket}: {why}")),
+        _ => None,
+    }).collect();
+    assert_eq!(missing, vec![format!("{check}: still running at the run's end")], "{entries:?}");
+    assert!(entries.iter().any(|e| matches!(&e.kind, LogKind::RunReceipt { workers: 1, tokens } if *tokens == used)));
+    let at = entries.iter().find(|e| matches!(e.kind, LogKind::WorkerUnreported { .. })).unwrap().seq;
+    let s = crate::desktop::runlog::signed("r1", &entries, &crate::desktop::runlog::anchors("r1", &progress_text(&rec)));
+    assert!(s.verified() && s.signed_to >= at, "the marker (seq {at}) is inside the signed prefix {s:?}");
+}
+
 #[test]
 fn a_run_no_worker_reported_tokens_for_logs_no_token_receipt() {
     let (r, _rec, log) = logged_with(Limits::default());

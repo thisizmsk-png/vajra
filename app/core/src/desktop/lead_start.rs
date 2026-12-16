@@ -64,6 +64,13 @@ pub struct LeadShutdown {
     pub left: Vec<String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Fail `launch_lead` at its start: the launch error paths after the log holds RunStarted (#301 R4) that a test
+    /// can't reach with a real lead (an env, path or watch-thread failure, a quit racing the launch).
+    pub(super) static FAIL_LAUNCH_AFTER_LOG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn quitting() -> Value {
     fail("quitting", "the app is quitting; no new run starts")
 }
@@ -218,6 +225,26 @@ impl App {
         // refuses the launch, so no run goes without the log its receipts are written to.
         let log = self.run_log(run).map_err(|e| fail("io", e))?;
         let proto = RunProtocol::new(cfg, Arc::new(CoreWorkers { rt, gw }), gate, Arc::new(SystemClock::default())).with_record(record).with_log(log, None).with_plan_store(store);
+        // #301 R4: the log now holds RunStarted. A launch that fails from here ends the run in its log too (lead_lost,
+        // with the error's code) and waits for the last anchor, so no RunStarted is left with nothing after it signed.
+        let ended = proto.clone();
+        let launched = self.launch_lead(project, input, run, repo, roles, lead_seat, proto);
+        if let Err(e) = &launched {
+            ended.lead_refused(&format!("the launch failed: {}", e["error"].as_str().unwrap_or("unknown")));
+            ended.flush_record();
+        }
+        launched
+    }
+
+    /// `launch_recorded` once the run's protocol and log exist: register, start and watch the lead.
+    #[allow(clippy::too_many_arguments)]
+    fn launch_lead(
+        &self, project: &str, input: RunInput, run: &str, repo: PathBuf, roles: Vec<String>, lead_seat: LeadSeat, proto: RunProtocol,
+    ) -> Result<Value, Value> {
+        #[cfg(test)]
+        if FAIL_LAUNCH_AFTER_LOG.with(|f| f.replace(false)) {
+            return Err(fail("io", "a test failed the launch after the log was attached"));
+        }
         // The first launch writes the run's token and rotates this placeholder, which no client holds.
         self.run_leads.register(run, proto.clone(), crate::control::sha256::digest(crate::control::nonce::random_hex(32).map_err(|e| fail("io", e))?.as_bytes()));
         let env = self.lead_env(project, &repo)?;
